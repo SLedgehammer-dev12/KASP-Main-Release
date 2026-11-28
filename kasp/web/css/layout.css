@@ -85,6 +85,27 @@ html, body {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+@media (max-width: 1180px) {
+  .kasp-header-actions .btn-label-collapsible {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .kasp-header {
+    height: auto;
+    min-height: 48px;
+    padding: 6px var(--space-2);
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .kasp-header-actions {
+    flex-wrap: wrap;
+  }
 }
 
 /* Tab Navigation Bar */

@@ -13,6 +13,7 @@
 import { uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 import { escapeHtml } from "../store/projectStore.js";
+import { uiIcon } from "../utils/uiIcons.js";
 
 const OVERLAY_ID = "kasp-equipment-teardown";
 
@@ -170,7 +171,7 @@ export function openEquipmentTeardown(key, context = {}) {
     <div class="kt-modal-card" style="width:min(1420px,98vw);height:min(880px,94vh);background:linear-gradient(145deg,#0b1220 0%,#0d1728 48%,#08111d 100%);border:1px solid #1e3a5f;border-radius:16px;box-shadow:0 28px 90px rgba(0,0,0,.7);display:flex;flex-direction:column;overflow:hidden;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 18px;border-bottom:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.72);">
         <div>
-          <div id="kt-dialog-title" style="font-size:16px;font-weight:900;color:#f8fafc;letter-spacing:.3px;">🔧 ${escapeHtml(titleText)}</div>
+          <div id="kt-dialog-title" style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;color:#f8fafc;letter-spacing:.3px;">${uiIcon("settings", 16, "text-primary")} <span>${escapeHtml(titleText)}</span></div>
           <div style="font-size:11px;color:#94a3b8;margin-top:2px;">${escapeHtml(subtitleText)}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
@@ -197,10 +198,11 @@ export function openEquipmentTeardown(key, context = {}) {
           <div class="kt-toolbar" style="position:absolute;left:14px;bottom:14px;right:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(8,15,28,.82);border:1px solid rgba(148,163,184,.18);backdrop-filter:blur(8px);">
             <label id="kt-slider-label" for="kt-explode" style="font-size:10px;font-weight:800;color:#94a3b8;letter-spacing:.08em;">${escapeHtml(t("teardown_slider_label", currentLang))}</label>
             <input id="kt-explode" type="range" min="0" max="1" step="0.01" value="0.35" aria-label="${escapeHtml(t("teardown_slider_label", currentLang))}" style="flex:1;min-width:120px;accent-color:#38bdf8;" />
-            <button id="kt-explode-btn" type="button" class="kt-ctrl" style="background:#0284c7;border-color:#38bdf8;color:#fff;">⏏ ${escapeHtml(t("teardown_btn_explode", currentLang))}</button>
-            <button id="kt-assemble-btn" type="button" class="kt-ctrl">🧩 ${escapeHtml(t("teardown_btn_assemble", currentLang))}</button>
-            <button id="kt-rotate-btn" type="button" class="kt-ctrl" aria-pressed="true" style="background:rgba(56,189,248,.15);border-color:#38bdf8;color:#bae6fd;"></button>
-            <button id="kt-reset-btn" type="button" class="kt-ctrl">⌂ ${escapeHtml(t("teardown_btn_reset", currentLang))}</button>
+            <span id="kt-explode-pct" class="tabular-nums" style="font-size:11px;font-weight:700;color:#38bdf8;font-family:var(--font-mono,monospace);min-width:34px;text-align:right;">%35</span>
+            <button id="kt-explode-btn" type="button" class="kt-ctrl" style="background:#0284c7;border-color:#38bdf8;color:#fff;display:inline-flex;align-items:center;gap:5px;">${uiIcon("layers", 13)} <span>${escapeHtml(t("teardown_btn_explode", currentLang))}</span></button>
+            <button id="kt-assemble-btn" type="button" class="kt-ctrl" style="display:inline-flex;align-items:center;gap:5px;">${uiIcon("cube", 13)} <span>${escapeHtml(t("teardown_btn_assemble", currentLang))}</span></button>
+            <button id="kt-rotate-btn" type="button" class="kt-ctrl" aria-pressed="true" style="background:rgba(56,189,248,.15);border-color:#38bdf8;color:#bae6fd;display:inline-flex;align-items:center;gap:5px;"></button>
+            <button id="kt-reset-btn" type="button" class="kt-ctrl" style="display:inline-flex;align-items:center;gap:5px;">${uiIcon("refreshCw", 13)} <span>${escapeHtml(t("teardown_btn_reset", currentLang))}</span></button>
           </div>
           <div id="kt-hint" style="position:absolute;top:14px;right:14px;padding:6px 9px;border-radius:8px;background:rgba(8,15,28,.7);border:1px solid rgba(148,163,184,.16);font-size:10px;color:#94a3b8;"></div>
         </section>
@@ -838,18 +840,20 @@ export function openEquipmentTeardown(key, context = {}) {
     if (sliderLbl) sliderLbl.textContent = sliderTxt;
     explodeSlider.setAttribute("aria-label", sliderTxt);
     const expBtn = overlay.querySelector("#kt-explode-btn");
-    if (expBtn) expBtn.textContent = `⏏ ${t("teardown_btn_explode", currentLang)}`;
+    if (expBtn) expBtn.innerHTML = `${uiIcon("layers", 13)} <span>${escapeHtml(t("teardown_btn_explode", currentLang))}</span>`;
     const asmBtn = overlay.querySelector("#kt-assemble-btn");
-    if (asmBtn) asmBtn.textContent = `🧩 ${t("teardown_btn_assemble", currentLang)}`;
+    if (asmBtn) asmBtn.innerHTML = `${uiIcon("cube", 13)} <span>${escapeHtml(t("teardown_btn_assemble", currentLang))}</span>`;
     const rstBtn = overlay.querySelector("#kt-reset-btn");
-    if (rstBtn) rstBtn.textContent = `⌂ ${t("teardown_btn_reset", currentLang)}`;
-    rotateBtn.textContent = autoRotate
-      ? isEn
-        ? "⟳ Auto-Rotate: On"
-        : "⟳ Döndür: Açık"
-      : isEn
-        ? "⟳ Auto-Rotate: Off"
-        : "⟳ Döndür: Kapalı";
+    if (rstBtn) rstBtn.innerHTML = `${uiIcon("refreshCw", 13)} <span>${escapeHtml(t("teardown_btn_reset", currentLang))}</span>`;
+    rotateBtn.innerHTML = `${uiIcon("refreshCw", 13)} <span>${escapeHtml(
+      autoRotate
+        ? isEn
+          ? "Auto-Rotate: On"
+          : "Döndür: Açık"
+        : isEn
+          ? "Auto-Rotate: Off"
+          : "Döndür: Kapalı"
+    )}</span>`;
     rotateBtn.setAttribute("aria-pressed", String(autoRotate));
     if (hintBox) {
       hintBox.textContent = isEn
@@ -900,16 +904,21 @@ export function openEquipmentTeardown(key, context = {}) {
     });
   });
 
+  const explodePctEl = overlay.querySelector("#kt-explode-pct");
+  function setExplodeTarget(val) {
+    targetExplode = Math.max(0, Math.min(1, Number(val) || 0));
+    explodeSlider.value = String(targetExplode);
+    if (explodePctEl) explodePctEl.textContent = `%${Math.round(targetExplode * 100)}`;
+  }
+
   explodeSlider.addEventListener("input", () => {
-    targetExplode = Number(explodeSlider.value);
+    setExplodeTarget(explodeSlider.value);
   });
   overlay.querySelector("#kt-explode-btn").addEventListener("click", () => {
-    targetExplode = 1;
-    explodeSlider.value = "1";
+    setExplodeTarget(1);
   });
   overlay.querySelector("#kt-assemble-btn").addEventListener("click", () => {
-    targetExplode = 0;
-    explodeSlider.value = "0";
+    setExplodeTarget(0);
   });
   rotateBtn.addEventListener("click", () => {
     autoRotate = !autoRotate;
@@ -917,8 +926,7 @@ export function openEquipmentTeardown(key, context = {}) {
     syncLocalizedUi(currentLang);
   });
   overlay.querySelector("#kt-reset-btn").addEventListener("click", () => {
-    targetExplode = 0.35;
-    explodeSlider.value = "0.35";
+    setExplodeTarget(0.35);
     root.rotation.set(0, 0, 0);
     camera.position.copy(initialCamPos);
     if (controls) {

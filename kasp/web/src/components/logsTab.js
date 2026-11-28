@@ -3,9 +3,10 @@
  * Real-time SSE log streamer connected to MemoryRingLogHandler.
  */
 
-import { icon } from "../../vendor/icons.js";
+import { uiIcon } from "../utils/uiIcons.js";
 import { api } from "../api/client.js";
-import { showToast } from "../store/uiStore.js";
+import { uiStore, showToast } from "../store/uiStore.js";
+import { t } from "../i18n/locales.js";
 
 function escapeHtml(str) {
   if (!str) return "";
@@ -73,20 +74,21 @@ export function renderLogsTab(container) {
   }
 
   function render() {
+    const lang = uiStore.getState().lang || "tr";
     const filteredLogs = filterLevel === "ALL" ? logs : logs.filter(l => l.level === filterLevel);
 
     container.innerHTML = `
       <div style="flex: 1; padding: 20px; overflow: hidden; display: flex; flex-direction: column; gap: 12px; height: 100%;">
         <div class="card" style="padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;">
           <div style="display: flex; align-items: center; gap: 8px;">
-            ${icon("terminal", 16, "text-primary")}
-            <span style="font-weight: 600; font-size: 13px;">Sistem ve Termodinamik Motor Logları</span>
-            <span class="badge badge-info">${filteredLogs.length} Kayıt</span>
+            ${uiIcon("terminal", 16, "text-primary")}
+            <span style="font-weight: 600; font-size: 13px;">${escapeHtml(t("logs_title", lang))}</span>
+            <span class="badge badge-info">${filteredLogs.length}</span>
           </div>
 
           <div style="display: flex; align-items: center; gap: 10px;">
-            <select id="log-level-filter" class="form-select" style="width: auto; height: 26px; font-size: 11px; padding: 0 6px;">
-              <option value="ALL" ${filterLevel === "ALL" ? "selected" : ""}>Tüm Seviyeler</option>
+            <select id="log-level-filter" class="form-select" aria-label="${escapeHtml(t("logs_all_levels", lang))}" style="width: auto; height: 28px; font-size: 11px; padding: 0 6px;">
+              <option value="ALL" ${filterLevel === "ALL" ? "selected" : ""}>${escapeHtml(t("logs_all_levels", lang))}</option>
               <option value="INFO" ${filterLevel === "INFO" ? "selected" : ""}>INFO</option>
               <option value="WARNING" ${filterLevel === "WARNING" ? "selected" : ""}>WARNING</option>
               <option value="ERROR" ${filterLevel === "ERROR" ? "selected" : ""}>ERROR</option>
@@ -95,12 +97,12 @@ export function renderLogsTab(container) {
 
             <label style="display: flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; user-select: none;">
               <input type="checkbox" id="cb-autoscroll" ${autoScroll ? "checked" : ""} />
-              <span>Oto-Kaydır</span>
+              <span>${escapeHtml(t("logs_autoscroll", lang))}</span>
             </label>
 
-            <button id="btn-clear-logs" class="btn btn-sm btn-danger" title="Logları Temizle">
-              ${icon("trash", 12)}
-              <span>Temizle</span>
+            <button id="btn-clear-logs" class="btn btn-sm btn-danger" title="${escapeHtml(t("logs_clear", lang))}">
+              ${uiIcon("trash", 12)}
+              <span>${escapeHtml(t("logs_clear", lang))}</span>
             </button>
           </div>
         </div>
@@ -161,5 +163,13 @@ export function renderLogsTab(container) {
     }
   }
 
+  let lastLang = uiStore.getState().lang || "tr";
+  uiStore.subscribe((ui) => {
+    const nextLang = ui.lang || "tr";
+    if (nextLang !== lastLang) {
+      lastLang = nextLang;
+      render();
+    }
+  });
   init();
 }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr" data-theme="light">
+<html lang="tr" data-theme="engineering">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -12,15 +12,15 @@
   <link rel="stylesheet" href="/static/css/components.css" />
 
   <!-- Offline Vendored Plotly.js -->
-  <script src="/static/vendor/plotly.min.js"></script>
+  <script src="/static/vendor/plotly.min.js" defer></script>
 
   <!-- Offline Vendored 3D WebGL Engine (Three.js & OrbitControls) -->
-  <script src="/static/vendor/three.min.js"></script>
-  <script src="/static/vendor/OrbitControls.js"></script>
+  <script src="/static/vendor/three.min.js" defer></script>
+  <script src="/static/vendor/OrbitControls.js" defer></script>
 </head>
 <body>
   <div id="app">
-    <div style="display: flex; align-items: center; justify-content: center; height: 100vh; font-family: sans-serif; color: #64748B;">
+    <div style="display: flex; align-items: center; justify-content: center; height: 100vh; padding: 24px; font-family: sans-serif; background: #0B111B; color: #9FB0C7;">
       <span>KASP Web Platformu Başlatılıyor...</span>
     </div>
   </div>
@@ -29,11 +29,11 @@
   <script type="importmap">
     {
       "imports": {
-        "/static/src/i18n/locales.js": "/static/src/i18n/locales.js?v=4.1.6"
+        "/static/src/i18n/locales.js": "/static/src/i18n/locales.js?v=4.2.0"
       }
     }
   </script>
-  <script type="module" src="/static/src/main.js?v=4.1.6"></script>
+  <script type="module" src="/static/src/main.js?v=4.2.0"></script>
 
   <!-- Legacy API Token & Protected Endpoint Compatibility Helper -->
   <script>

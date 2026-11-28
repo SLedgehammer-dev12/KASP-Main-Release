@@ -14,6 +14,7 @@
  */
 
 import { icon } from "../../vendor/icons.js";
+import { uiIcon } from "../utils/uiIcons.js";
 import {
   projectStore,
   setModuleResult,
@@ -419,7 +420,8 @@ export function renderStationTab(container) {
   let isPfdModalOpen = false;
   let viewMode = "3d"; // "3d" (default WebGL model), "2d", "split"
   let active3dInstance = null;
-  let isParamsPanelOpen = true;
+  let isParamsPanelOpen = false;
+  let isAdvancedParamsOpen = false;
   let provenanceSourceFilter = "all";
   let provenanceSearchQuery = "";
   let debounceTimer = null;
@@ -468,6 +470,7 @@ export function renderStationTab(container) {
     max_velocity_ms: 20.0,
     suction_equiv_length_m: 120.0,
     discharge_equiv_length_m: 150.0,
+    common_header_pipe_size: "",
     cyclone_inlet_pipe_size: "",
     cyclone_outlet_pipe_size: "",
     filter_inlet_pipe_size: "",
@@ -588,6 +591,9 @@ export function renderStationTab(container) {
 
       if (stationInputs.cooler_bays_count > 0) mergedInputs.cooler_bays_count = stationInputs.cooler_bays_count;
       else delete mergedInputs.cooler_bays_count;
+
+      if (stationInputs.common_header_pipe_size) mergedInputs.common_header_pipe_size = stationInputs.common_header_pipe_size;
+      else delete mergedInputs.common_header_pipe_size;
 
       if (stationInputs.cyclone_inlet_pipe_size) mergedInputs.cyclone_inlet_pipe_size = stationInputs.cyclone_inlet_pipe_size;
       else delete mergedInputs.cyclone_inlet_pipe_size;
@@ -844,6 +850,10 @@ export function renderStationTab(container) {
       updateLiveParamsMount();
     });
 
+    container.querySelector(".station-advanced-details")?.addEventListener("toggle", (e) => {
+      isAdvancedParamsOpen = Boolean(e.currentTarget.open);
+    });
+
     const activeGas = projectStore.getState().inputs?.gas_comp;
 
     const flowSlider = container.querySelector("#slider-param-flow");
@@ -1007,6 +1017,11 @@ export function renderStationTab(container) {
       triggerLiveUpdateDebounced();
     });
 
+    container.querySelector("#select-param-common-header")?.addEventListener("change", (e) => {
+      stationInputs.common_header_pipe_size = e.target.value;
+      fetchStationData();
+    });
+
     container.querySelector("#select-param-cyc-in")?.addEventListener("change", (e) => {
       stationInputs.cyclone_inlet_pipe_size = e.target.value;
       fetchStationData();
@@ -1129,6 +1144,7 @@ export function renderStationTab(container) {
         max_velocity_ms: 20.0,
         suction_equiv_length_m: 120.0,
         discharge_equiv_length_m: 150.0,
+        common_header_pipe_size: "",
         cyclone_inlet_pipe_size: "",
         cyclone_outlet_pipe_size: "",
         filter_inlet_pipe_size: "",
@@ -1158,7 +1174,7 @@ export function renderStationTab(container) {
     if (!paramsMount) return;
     const projInputs = projectStore.getState().inputs || {};
     const lang = uiStore.getState().lang || "tr";
-    paramsMount.innerHTML = renderLiveParamsBar(stationInputs, isParamsPanelOpen, projInputs.gas_comp, lang, stationData, projInputs);
+    paramsMount.innerHTML = renderLiveParamsBar(stationInputs, isParamsPanelOpen, projInputs.gas_comp, lang, stationData, projInputs, isAdvancedParamsOpen);
     bindLiveParamsControls();
     bindProvenanceControls();
   }
@@ -1285,84 +1301,87 @@ export function renderStationTab(container) {
     const isStationStale = !!lastProcessSig && lastProcessSig !== currentDesignSig;
 
     container.innerHTML = `
-      <div style="flex: 1; padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
+      <div style="flex: 1; padding: 12px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
         ${
           isStationStale
-            ? `<div id="station-stale-banner" role="status" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: var(--radius-md); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #d97706; font-size: 12px; font-weight: 600;">
-                <span>${escapeHtml(t("station_stale_msg", lang))}</span>
+            ? `<div id="station-stale-banner" role="status" class="status-banner status-banner-warning" style="margin-bottom: 0; font-size: 12px; font-weight: 600;">
+                <span style="display: inline-flex; align-items: center; gap: 6px;">
+                  ${uiIcon("alertTriangle", 15, "text-warning")}
+                  <span>${escapeHtml(t("station_stale_msg", lang).replace(/^⚠️\s*/, ""))}</span>
+                </span>
                 <button type="button" id="btn-station-sync-recalc" class="btn btn-sm btn-primary">${escapeHtml(t("station_stale_btn", lang))}</button>
               </div>`
             : ""
         }
         <!-- Top Summary Cards -->
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
-          <div class="card" style="padding: 10px 14px;">
-            <div style="font-size: 11px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 8px;">
+          <div class="card" style="padding: 8px 12px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
               ${escapeHtml(t("station_card_flow", lang))}
             </div>
-            <div style="font-size: 18px; font-weight: 700; color: var(--color-primary); margin-top: 4px;">
-              ${escapeHtml(sm.total_mass_flow_kgs)} <span style="font-size: 12px; font-weight: 400;">kg/s</span>
+            <div class="tabular-nums text-primary" style="font-size: 17px; font-weight: 700; margin-top: 2px; font-family: var(--font-mono);">
+              ${escapeHtml(sm.total_mass_flow_kgs)} <span style="font-size: 11px; font-weight: 400;">kg/s</span>
             </div>
-            <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 2px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); margin-top: 1px;">
               ${escapeHtml(sm.volumetric_flow_mmscmd)} MMSCMD • MW: ${escapeHtml(sm.gas_mw)} g/mol
             </div>
           </div>
 
-          <div class="card" style="padding: 10px 14px;">
-            <div style="font-size: 11px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
+          <div class="card" style="padding: 8px 12px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
               ${escapeHtml(t("station_card_pr", lang))}
             </div>
-            <div style="font-size: 18px; font-weight: 700; color: #0ea5e9; margin-top: 4px;">
+            <div class="tabular-nums text-primary" style="font-size: 17px; font-weight: 700; margin-top: 2px; font-family: var(--font-mono);">
               ${escapeHtml(sm.pressure_ratio)} : 1
             </div>
-            <div id="station-pr-subline" style="font-size: 11px; color: var(--color-text-secondary); margin-top: 2px;">
+            <div id="station-pr-subline" style="font-size: 10.5px; color: var(--color-text-secondary); margin-top: 1px;">
               ${stationPressureDisplay(sm.suction_pressure_bar, stationInputs.p_in_unit)} ${escapeHtml(stationInputs.p_in_unit)} → ${stationPressureDisplay(sm.discharge_pressure_bar, stationInputs.p_out_unit)} ${escapeHtml(stationInputs.p_out_unit)} • T_in: ${stationInputs.t_in.toFixed(1)}°C
             </div>
           </div>
 
-          <div class="card" style="padding: 10px 14px;">
-            <div style="font-size: 11px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
+          <div class="card" style="padding: 8px 12px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
               ${escapeHtml(t("station_card_power", lang))}
             </div>
-            <div style="font-size: 18px; font-weight: 700; color: #f59e0b; margin-top: 4px;">
-              ${escapeHtml(sm.total_power_mw)} <span style="font-size: 12px; font-weight: 400;">MW</span>
+            <div class="tabular-nums text-warning" style="font-size: 17px; font-weight: 700; margin-top: 2px; font-family: var(--font-mono);">
+              ${escapeHtml(sm.total_power_mw)} <span style="font-size: 11px; font-weight: 400;">MW</span>
             </div>
-            <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 2px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); margin-top: 1px;">
               ${(sm.total_power_kw * 1.34102 / 1000).toFixed(1)}k HP • ${escapeHtml(eq.turbo_compressors.configuration)}
             </div>
           </div>
 
-          <div class="card" style="padding: 10px 14px;">
-            <div style="font-size: 11px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
+          <div class="card" style="padding: 8px 12px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
               ${escapeHtml(t("station_card_cooler", lang))}
             </div>
-            <div style="font-size: 18px; font-weight: 700; color: #10b981; margin-top: 4px;">
-              ${escapeHtml(sm.cooler_heat_duty_mw)} <span style="font-size: 12px; font-weight: 400;">MWth</span>
+            <div class="tabular-nums text-success" style="font-size: 17px; font-weight: 700; margin-top: 2px; font-family: var(--font-mono);">
+              ${escapeHtml(sm.cooler_heat_duty_mw)} <span style="font-size: 11px; font-weight: 400;">MWth</span>
             </div>
-            <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 2px;">
+            <div style="font-size: 10.5px; color: var(--color-text-secondary); margin-top: 1px;">
               ${escapeHtml(eq.air_coolers.bay_count)} Fin-Fan Bay • ${escapeHtml(t("station_card_outlet", lang))}: ${escapeHtml(eq.air_coolers.outlet_temp_c)}°C
             </div>
           </div>
 
-          <div class="card" style="padding: 10px 14px; display: flex; flex-direction: column; justify-content: space-between;">
+          <div class="card" style="padding: 8px 12px; display: flex; flex-direction: column; justify-content: space-between;">
             <div>
-              <div style="font-size: 11px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
+              <div style="font-size: 10.5px; color: var(--color-text-secondary); text-transform: uppercase; font-weight: 600;">
                 ${escapeHtml(t("station_card_dynamic", lang))}
               </div>
-              <div style="font-size: 12px; font-weight: 600; color: var(--color-text); margin-top: 4px;">
+              <div style="font-size: 11.5px; font-weight: 600; color: var(--color-text); margin-top: 2px;">
                 ${escapeHtml(eq.cyclones.operating_count)}+1 ${escapeHtml(t("station_unit_cyclones", lang))} • ${escapeHtml(eq.cartridge_filters.operating_count)}+1 ${escapeHtml(t("station_unit_filters", lang))}
               </div>
-              <div style="font-size: 11px; color: var(--color-text-secondary);">
+              <div style="font-size: 10.5px; color: var(--color-text-secondary);">
                 ${escapeHtml(eq.turbo_compressors.operating_count)}+1 ${escapeHtml(t("station_unit_trains", lang))} • ${escapeHtml(eq.compressor_building.area_m2)} m² ${escapeHtml(t("station_unit_building", lang))}
               </div>
             </div>
-            <div style="display: flex; gap: 6px; margin-top: 6px;">
-              <button id="btn-recalc-station" class="btn btn-sm btn-secondary" style="flex: 1; padding: 2px 6px; font-size: 11px;" title="${escapeHtml(t("station_btn_recalc_title", lang))}">
-                ${icon("refreshCw", 12)}
+            <div style="display: flex; gap: 6px; margin-top: 4px;">
+              <button type="button" id="btn-recalc-station" class="btn btn-sm btn-secondary" style="flex: 1; padding: 2px 6px; font-size: 11px;" title="${escapeHtml(t("station_btn_recalc_title", lang))}">
+                ${uiIcon("refreshCw", 12)}
                 <span>${escapeHtml(t("station_btn_recalc", lang))}</span>
               </button>
-              <button id="btn-view-botas-pfd" class="btn btn-sm btn-primary" style="flex: 1.4; padding: 2px 6px; font-size: 11px;" title="${escapeHtml(t("station_btn_pfd_title", lang))}">
-                ${icon("fileText", 12)}
+              <button type="button" id="btn-view-botas-pfd" class="btn btn-sm btn-primary" style="flex: 1.4; padding: 2px 6px; font-size: 11px;" title="${escapeHtml(t("station_btn_pfd_title", lang))}">
+                ${uiIcon("fileText", 12)}
                 <span>${escapeHtml(t("station_btn_pfd", lang))}</span>
               </button>
             </div>
@@ -1372,9 +1391,10 @@ export function renderStationTab(container) {
         ${
           stationWarnings.length > 0
             ? `
-            <div id="station-warnings-note" role="note" style="padding: 8px 12px; border-radius: var(--radius-md); background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.30); color: var(--color-text); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-              <div style="font-size: 11.5px; font-weight: 600; color: #f59e0b;">
-                ℹ️ ${escapeHtml(t("station_warnings_title", lang))} (${stationWarnings.length}) — Not: Detaylı liste sayfa sonundadır.
+            <div id="station-warnings-note" role="note" class="status-banner status-banner-warning" style="margin-bottom: 0;">
+              <div class="text-warning" style="font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+                ${uiIcon("info", 14)}
+                <span>${escapeHtml(t("station_warnings_title", lang))} (${stationWarnings.length}) — Not: Detaylı liste sayfa sonundadır.</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <span class="badge badge-warning" style="font-size: 10px;">IEC 60534 / API 520 / API RP 14E</span>
@@ -1387,20 +1407,23 @@ export function renderStationTab(container) {
 
         <!-- Live Station Operating Parameters & Dynamic Pipe Sizing Bar (Natural Gas Flow Calc) -->
         <div id="station-params-mount">
-          ${renderLiveParamsBar(stationInputs, isParamsPanelOpen, activeGasComp, lang, stationData, projectStore.getState().inputs || {})}
+          ${renderLiveParamsBar(stationInputs, isParamsPanelOpen, activeGasComp, lang, stationData, projectStore.getState().inputs || {}, isAdvancedParamsOpen)}
         </div>
 
         <!-- View Mode Selector Bar & Quick Legend -->
         <div style="display: flex; justify-content: space-between; align-items: center; background: var(--color-surface); padding: 8px 14px; border-radius: var(--radius-md); border: 1px solid var(--color-border); flex-wrap: wrap; gap: 8px;">
-          <div style="display: flex; gap: 6px; align-items: center;">
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
             <span style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-right: 4px; text-transform: uppercase;">${escapeHtml(t("station_view_label", lang))}</span>
-            <button id="btn-mode-3d" class="btn btn-sm ${viewMode === '3d' ? 'btn-primary' : 'btn-secondary'}" style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+            <button type="button" id="btn-mode-3d" aria-pressed="${viewMode === '3d' ? 'true' : 'false'}" class="btn btn-sm ${viewMode === '3d' ? 'btn-primary' : 'btn-secondary'}" style="font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+              ${uiIcon("cube", 13)}
               <span>${escapeHtml(t("station_mode_3d", lang))}</span>
             </button>
-            <button id="btn-mode-2d" class="btn btn-sm ${viewMode === '2d' ? 'btn-primary' : 'btn-secondary'}" style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+            <button type="button" id="btn-mode-2d" aria-pressed="${viewMode === '2d' ? 'true' : 'false'}" class="btn btn-sm ${viewMode === '2d' ? 'btn-primary' : 'btn-secondary'}" style="font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+              ${uiIcon("layers", 13)}
               <span>${escapeHtml(t("station_mode_2d", lang))}</span>
             </button>
-            <button id="btn-mode-split" class="btn btn-sm ${viewMode === 'split' ? 'btn-primary' : 'btn-secondary'}" style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+            <button type="button" id="btn-mode-split" aria-pressed="${viewMode === 'split' ? 'true' : 'false'}" class="btn btn-sm ${viewMode === 'split' ? 'btn-primary' : 'btn-secondary'}" style="font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+              ${uiIcon("grid", 13)}
               <span>${escapeHtml(t("station_mode_split", lang))}</span>
             </button>
           </div>
@@ -1418,11 +1441,11 @@ export function renderStationTab(container) {
         <div id="station-main-viewer" data-view-mode="${escapeHtml(viewMode)}" style="position: relative;">
           ${
             viewMode === "3d"
-              ? `<div id="station-3d-mount" style="width: 100%; height: clamp(440px, 74vh, 780px); border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--color-border); background: #7aa0dc;"></div>`
+              ? `<div id="station-3d-mount" style="width: 100%; height: clamp(440px, 74vh, 780px); border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--color-border); background: var(--color-bg);"></div>`
               : viewMode === "2d"
               ? renderStation2dViewport(stationData, lang)
               : `<div class="station-split-grid">
-                   <div id="station-3d-mount" style="height: 100%; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--color-border); background: #7aa0dc;"></div>
+                   <div id="station-3d-mount" style="height: 100%; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--color-border); background: var(--color-bg);"></div>
                    ${renderStation2dViewport(stationData, lang)}
                  </div>`
           }
@@ -1437,12 +1460,13 @@ export function renderStationTab(container) {
         <div class="card" style="padding: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
             <div style="font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px;">
-              ${icon("activity", 14, "text-primary")}
+              ${uiIcon("activity", 14, "text-primary")}
               <span>${escapeHtml(t("station_nodes_title", lang))}</span>
             </div>
             <span style="font-size: 11px; color: var(--color-text-secondary);">${escapeHtml(t("station_doc_no", lang))}</span>
           </div>
 
+          <div style="overflow-x: auto;">
           <table class="kasp-table" style="font-size: 11px;">
             <thead>
               <tr>
@@ -1469,6 +1493,7 @@ export function renderStationTab(container) {
               `).join("")}
             </tbody>
           </table>
+          </div>
         </div>
 
         <!-- ASME B36.10M / API 5L Natural Gas Flow Calc Pipe Sizing Matrix Table -->
@@ -1482,10 +1507,11 @@ export function renderStationTab(container) {
         ${
           stationWarnings.length > 0
             ? `
-            <div id="station-warnings-banner" role="alert" aria-live="polite" style="padding: 10px 14px; border-radius: var(--radius-md); background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.35); color: var(--color-text);">
-              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
-                <div style="font-size: 12px; font-weight: 700; color: #f59e0b;">
-                  ⚠️ ${escapeHtml(t("station_warnings_title", lang))} (${stationWarnings.length})
+            <div id="station-warnings-banner" role="alert" aria-live="polite" class="status-banner status-banner-warning" style="display: block; margin-bottom: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+                <div class="text-warning" style="font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
+                  ${uiIcon("alertTriangle", 14)}
+                  <span>${escapeHtml(t("station_warnings_title", lang))} (${stationWarnings.length})</span>
                 </div>
                 <span class="badge badge-warning" style="font-size: 10px;">IEC 60534 / API 520 / API RP 14E</span>
               </div>
@@ -2668,7 +2694,7 @@ function renderBotasPfdModal(lang = "tr") {
 /**
  * Renders the live interactive parameter control bar for real-time natural gas pipe sizing.
  */
-function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationData = null, designInputs = {}) {
+function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationData = null, designInputs = {}, isAdvancedOpen = false) {
   const mmscmdEst = convertFlowWithMW(inputs.mass_flow, "kg/s", "MMSCMD", gasComp).toFixed(2);
   const mmscmdMin = convertFlowWithMW(20, "kg/s", "MMSCMD", gasComp).toFixed(1);
   const mmscmdMax = convertFlowWithMW(300, "kg/s", "MMSCMD", gasComp).toFixed(1);
@@ -2683,10 +2709,15 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
   const eq = stationData?.equipment_sizing || {};
   const piping = stationData?.station_piping || {};
   const pLines = piping?.lines || {};
-  const commonHeaderNps = piping?.header_sizing_rule?.common_nominal_size_in || pLines?.suction_header?.nominal_size_in || "-";
+  const headerRule = piping?.header_sizing_rule || {};
+  const commonHeaderNps = headerRule?.common_nominal_size_in || pLines?.suction_header?.nominal_size_in || "-";
+  const autoHeaderNps = headerRule?.auto_nominal_size_in || commonHeaderNps;
+  const autoHeaderKey = headerRule?.auto_nominal_key || pLines?.suction_header?.nominal_key || "";
+  const suctionHeader = pLines?.suction_header || {};
   const compDischTempC = eq?.air_coolers?.inlet_temp_c ?? stationData?.nodes?.[4]?.temp_c ?? "-";
   const maxVelDisplay = Number(inputs.max_velocity_ms ?? 20.0).toFixed(1);
   const COMMERCIAL_NPS_KEYS = ["2", "3", "4", "6", "8", "10", "12", "14", "16", "18", "20", "24", "26", "28", "30", "32", "36", "40", "42", "48"];
+  const COMMON_HEADER_NPS_KEYS = COMMERCIAL_NPS_KEYS.filter((k) => Number(k) >= 6);
   const renderBranchPipeSelect = (selectId, labelText, selectedRaw, lineObj) => {
     const cleanSelected = String(selectedRaw || "").replace(/"/g, "").trim();
     const minKey = String(lineObj?.velocity_min_key || "");
@@ -2720,109 +2751,105 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
     `;
   };
   return `
-    <div class="card" style="padding: 12px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md);">
+    <div class="card" style="padding: 10px 12px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md);">
       
       <!-- Collapsible Top Summary Bar -->
       <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
         <div style="display: flex; align-items: center; gap: 8px;">
-          ${icon("sliders", 16, "text-primary")}
+          ${uiIcon("sliders", 15, "text-primary")}
           <div style="font-size: 12px; font-weight: 700; color: var(--color-text);">
             ${escapeHtml(t("station_params_title", lang))}
           </div>
           <span class="badge badge-success" style="font-size: 10px;">${escapeHtml(t("station_params_badge", lang))}</span>
         </div>
 
-        <div style="display: flex; align-items: center; gap: 12px; font-size: 11px; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 10px; font-size: 11px; flex-wrap: wrap;">
           <div style="color: var(--color-text-secondary);">
-            ${escapeHtml(t("station_params_flow", lang))}: <strong style="color: #38bdf8; font-family: var(--font-mono);">${flowDisplay} ${escapeHtml(flowUnit)}</strong> <span style="opacity: 0.7;">(~${mmscmdEst} MMSCMD)</span>
+            ${escapeHtml(t("station_params_flow", lang))}: <strong class="tabular-nums text-primary" style="font-family: var(--font-mono);">${flowDisplay} ${escapeHtml(flowUnit)}</strong> <span style="opacity: 0.75;">(~${mmscmdEst} MMSCMD)</span>
           </div>
           <div style="color: var(--color-text-secondary);">
-            ${escapeHtml(t("station_params_suction", lang))}: <strong style="color: #34d399; font-family: var(--font-mono);">${pinDisplay} ${escapeHtml(pinUnit)}</strong>
+            ${escapeHtml(t("station_params_suction", lang))}: <strong class="tabular-nums text-success" style="font-family: var(--font-mono);">${pinDisplay} ${escapeHtml(pinUnit)}</strong>
           </div>
           <div style="color: var(--color-text-secondary);">
-            ${escapeHtml(t("station_params_discharge", lang))}: <strong style="color: #f59e0b; font-family: var(--font-mono);">${poutDisplay} ${escapeHtml(poutUnit)}</strong>
+            ${escapeHtml(t("station_params_discharge", lang))}: <strong class="tabular-nums text-warning" style="font-family: var(--font-mono);">${poutDisplay} ${escapeHtml(poutUnit)}</strong>
           </div>
           <div style="color: var(--color-text-secondary);">
-            v_maks: <strong style="color: #facc15; font-family: var(--font-mono);">${Number(inputs.max_velocity_ms || 20).toFixed(1)} m/s</strong>
+            v_maks: <strong class="tabular-nums text-warning" style="font-family: var(--font-mono);">${Number(inputs.max_velocity_ms || 20).toFixed(1)} m/s</strong>
           </div>
           <div style="color: var(--color-text-secondary);">
-            Ortak Header: <strong style="color: #38bdf8; font-family: var(--font-mono);">${escapeHtml(commonHeaderNps)}</strong>
+            Ortak Header: <strong class="tabular-nums text-primary" style="font-family: var(--font-mono);">${escapeHtml(commonHeaderNps)}</strong>
           </div>
-          <button id="btn-toggle-params-panel" class="btn btn-sm btn-secondary" style="font-size: 11px; padding: 2px 8px;">
+          <button type="button" id="btn-toggle-params-panel" aria-expanded="${isExpanded ? "true" : "false"}" class="btn btn-sm btn-secondary" style="font-size: 11px; padding: 2px 10px;">
             ${escapeHtml(t(isExpanded ? "station_params_collapse" : "station_params_expand", lang))}
           </button>
         </div>
       </div>
 
-      <!-- Expanded Interactive Controls Grid -->
+      <!-- Expanded Interactive Controls (3-Tier Compact Grid) -->
       ${isExpanded ? `
-        <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-border); display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px;">
+        <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--color-border);">
           
-          <!-- Mass Flow Controller -->
-          <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Gaz Debisi</label>
-              <div style="display: flex; gap: 4px; align-items: center;">
-                <input type="number" id="input-param-flow" step="any" value="${flowDisplay}" style="width: 80px; font-size: 11px; padding: 2px 4px; text-align: right; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                <select id="select-param-flow-unit" class="form-select" style="width: 78px; height: 24px; font-size: 10px; padding: 0 4px;" aria-label="Debi birimi">
-                  ${STATION_FLOW_UNITS.map((u) => `<option value="${u}" ${flowUnit === u ? "selected" : ""}>${u}</option>`).join("")}
-                </select>
+          <!-- Tier 1: Core Process Flow & Pressures (Equal Height, Zero Stretch) -->
+          <div class="station-params-core-grid">
+            <div class="station-param-box">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px;">
+                <label for="input-param-flow" style="font-size: 11px; font-weight: 600; color: var(--color-text);">Gaz Debisi</label>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                  <input type="number" id="input-param-flow" class="tabular-nums" step="any" value="${flowDisplay}" style="width: 78px; height: 24px; font-size: 11px; padding: 0 5px; text-align: right; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); color: var(--color-text); font-family: var(--font-mono);" />
+                  <select id="select-param-flow-unit" class="form-select" style="width: 74px; height: 24px; font-size: 10px; padding: 0 4px;" aria-label="Debi birimi">
+                    ${STATION_FLOW_UNITS.map((u) => `<option value="${u}" ${flowUnit === u ? "selected" : ""}>${u}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+              <input type="range" id="slider-param-flow" min="20" max="300" step="5" value="${inputs.mass_flow}" style="width: 100%; cursor: pointer;" aria-label="Debi kaydırıcısı (kg/s)" />
+              <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: var(--color-text-secondary); margin-top: 2px;">
+                <span>20–300 kg/s</span>
+                <span>${mmscmdMin}–${mmscmdMax} MMSCMD</span>
               </div>
             </div>
-            <input type="range" id="slider-param-flow" min="20" max="300" step="5" value="${inputs.mass_flow}" style="width: 100%; cursor: pointer;" aria-label="Debi kaydırıcısı (kg/s)" />
-            <div style="display: flex; justify-content: space-between; font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">
-              <span>20 kg/s</span>
-              <span>150 kg/s</span>
-              <span>300 kg/s</span>
+
+            <div class="station-param-box">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px;">
+                <label for="input-param-pin" style="font-size: 11px; font-weight: 600; color: var(--color-text);">Emiş Basıncı P_in</label>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                  <input type="number" id="input-param-pin" class="tabular-nums" step="any" value="${pinDisplay}" style="width: 70px; height: 24px; font-size: 11px; padding: 0 5px; text-align: right; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); color: var(--color-text); font-family: var(--font-mono);" />
+                  <select id="select-param-pin-unit" class="form-select" style="width: 68px; height: 24px; font-size: 10px; padding: 0 4px;" aria-label="Emiş basıncı birimi">
+                    ${STATION_PRESSURE_UNITS.map((u) => `<option value="${u}" ${pinUnit === u ? "selected" : ""}>${u}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+              <input type="range" id="slider-param-pin" min="25" max="60" step="1" value="${inputs.p_in}" style="width: 100%; cursor: pointer;" aria-label="Emiş basıncı kaydırıcısı (bar a)" />
+              <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: var(--color-text-secondary); margin-top: 2px;">
+                <span>25 bar(a)</span>
+                <span>45 bar(a)</span>
+                <span>60 bar(a)</span>
+              </div>
             </div>
-            <div style="font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">
-              Kaydırıcı: kg/s • ${mmscmdMin}–${mmscmdMax} MMSCMD
+
+            <div class="station-param-box">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px;">
+                <label for="input-param-pout" style="font-size: 11px; font-weight: 600; color: var(--color-text);">Basma Basıncı P_out</label>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                  <input type="number" id="input-param-pout" class="tabular-nums" step="any" value="${poutDisplay}" style="width: 70px; height: 24px; font-size: 11px; padding: 0 5px; text-align: right; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); color: var(--color-text); font-family: var(--font-mono);" />
+                  <select id="select-param-pout-unit" class="form-select" style="width: 68px; height: 24px; font-size: 10px; padding: 0 4px;" aria-label="Basma basıncı birimi">
+                    ${STATION_PRESSURE_UNITS.map((u) => `<option value="${u}" ${poutUnit === u ? "selected" : ""}>${u}</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+              <input type="range" id="slider-param-pout" min="50" max="90" step="1" value="${inputs.p_out}" style="width: 100%; cursor: pointer;" aria-label="Basma basıncı kaydırıcısı (bar a)" />
+              <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: var(--color-text-secondary); margin-top: 2px;">
+                <span>50 bar(a)</span>
+                <span>75 bar(a)</span>
+                <span>90 bar(a)</span>
+              </div>
             </div>
           </div>
 
-          <!-- Suction Pressure Controller -->
-          <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Emiş Basıncı P_in</label>
-              <div style="display: flex; gap: 4px; align-items: center;">
-                <input type="number" id="input-param-pin" step="any" value="${pinDisplay}" style="width: 72px; font-size: 11px; padding: 2px 4px; text-align: right; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                <select id="select-param-pin-unit" class="form-select" style="width: 70px; height: 24px; font-size: 10px; padding: 0 4px;" aria-label="Emiş basıncı birimi">
-                  ${STATION_PRESSURE_UNITS.map((u) => `<option value="${u}" ${pinUnit === u ? "selected" : ""}>${u}</option>`).join("")}
-                </select>
-              </div>
-            </div>
-            <input type="range" id="slider-param-pin" min="25" max="60" step="1" value="${inputs.p_in}" style="width: 100%; cursor: pointer;" aria-label="Emiş basıncı kaydırıcısı (bar a)" />
-            <div style="display: flex; justify-content: space-between; font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">
-              <span>25 bar(a)</span>
-              <span>45 bar(a) (Standart)</span>
-              <span>60 bar(a)</span>
-            </div>
-          </div>
-
-          <!-- Discharge Pressure Controller -->
-          <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 6px;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Basma Basıncı P_out</label>
-              <div style="display: flex; gap: 4px; align-items: center;">
-                <input type="number" id="input-param-pout" step="any" value="${poutDisplay}" style="width: 72px; font-size: 11px; padding: 2px 4px; text-align: right; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                <select id="select-param-pout-unit" class="form-select" style="width: 70px; height: 24px; font-size: 10px; padding: 0 4px;" aria-label="Basma basıncı birimi">
-                  ${STATION_PRESSURE_UNITS.map((u) => `<option value="${u}" ${poutUnit === u ? "selected" : ""}>${u}</option>`).join("")}
-                </select>
-              </div>
-            </div>
-            <input type="range" id="slider-param-pout" min="50" max="90" step="1" value="${inputs.p_out}" style="width: 100%; cursor: pointer;" aria-label="Basma basıncı kaydırıcısı (bar a)" />
-            <div style="display: flex; justify-content: space-between; font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">
-              <span>50 bar(a)</span>
-              <span>75 bar(a) (Standart)</span>
-              <span>90 bar(a)</span>
-            </div>
-          </div>
-
-          <!-- Equipment Counts & Pipe Steel Selection -->
-          <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 6px;">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Kompresör Trenleri:</label>
-              <select id="select-param-comps" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+          <!-- Tier 2: Equipment Counts & Pipe Steel Strip -->
+          <div class="station-params-equip-grid">
+            <div class="station-param-field">
+              <label for="select-param-comps">Kompresör Trenleri</label>
+              <select id="select-param-comps">
                 <option value="0" ${inputs.comp_op_count === 0 ? "selected" : ""}>Otomatik (Debiye Göre)</option>
                 <option value="1" ${inputs.comp_op_count === 1 ? "selected" : ""}>1+1 Tren</option>
                 <option value="2" ${inputs.comp_op_count === 2 ? "selected" : ""}>2+1 Tren</option>
@@ -2833,31 +2860,31 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
               </select>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">MFS Siklon Sayısı:</label>
-              <select id="select-param-cyclones" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+            <div class="station-param-field">
+              <label for="select-param-cyclones">MFS Siklon Sayısı</label>
+              <select id="select-param-cyclones">
                 <option value="0" ${inputs.cyclone_op_count === 0 ? "selected" : ""}>Otomatik (PFD 2+1 · %50)</option>
-                <option value="2" ${inputs.cyclone_op_count === 2 ? "selected" : ""}>2+1 Ünite (PFD / BOTAŞ · %50)</option>
+                <option value="2" ${inputs.cyclone_op_count === 2 ? "selected" : ""}>2+1 Ünite (%50)</option>
                 <option value="3" ${inputs.cyclone_op_count === 3 ? "selected" : ""}>3+1 Ünite (%33.3)</option>
                 <option value="4" ${inputs.cyclone_op_count === 4 ? "selected" : ""}>4+1 Ünite (%25)</option>
                 <option value="5" ${inputs.cyclone_op_count === 5 ? "selected" : ""}>5+1 Ünite (%20)</option>
               </select>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">CFS Filtre Sayısı:</label>
-              <select id="select-param-filters" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+            <div class="station-param-field">
+              <label for="select-param-filters">CFS Filtre Sayısı</label>
+              <select id="select-param-filters">
                 <option value="0" ${inputs.filter_op_count === 0 ? "selected" : ""}>Otomatik (PFD 2+1 · %50)</option>
-                <option value="2" ${inputs.filter_op_count === 2 ? "selected" : ""}>2+1 Ünite (PFD / BOTAŞ · %50)</option>
+                <option value="2" ${inputs.filter_op_count === 2 ? "selected" : ""}>2+1 Ünite (%50)</option>
                 <option value="3" ${inputs.filter_op_count === 3 ? "selected" : ""}>3+1 Ünite (%33.3)</option>
                 <option value="4" ${inputs.filter_op_count === 4 ? "selected" : ""}>4+1 Ünite (%25)</option>
                 <option value="5" ${inputs.filter_op_count === 5 ? "selected" : ""}>5+1 Ünite (%20)</option>
               </select>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Hava Soğutucu Bay:</label>
-              <select id="select-param-coolers" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+            <div class="station-param-field">
+              <label for="select-param-coolers">Hava Soğutucu Bay</label>
+              <select id="select-param-coolers">
                 <option value="0" ${inputs.cooler_bays_count === 0 ? "selected" : ""}>Otomatik (Isıl Yüke Göre)</option>
                 <option value="2" ${inputs.cooler_bays_count === 2 ? "selected" : ""}>2 Bay (4 Fan)</option>
                 <option value="4" ${inputs.cooler_bays_count === 4 ? "selected" : ""}>4 Bay (8 Fan)</option>
@@ -2867,9 +2894,9 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
               </select>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Boru Çelik Sınıfı:</label>
-              <select id="select-param-material" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+            <div class="station-param-field">
+              <label for="select-param-material">Boru Çelik Sınıfı</label>
+              <select id="select-param-material">
                 <option value="API 5L X70" ${inputs.pipe_material === "API 5L X70" ? "selected" : ""}>API 5L X70 (485 MPa)</option>
                 <option value="API 5L X65" ${inputs.pipe_material === "API 5L X65" ? "selected" : ""}>API 5L X65 (450 MPa)</option>
                 <option value="API 5L X52" ${inputs.pipe_material === "API 5L X52" ? "selected" : ""}>API 5L X52 (360 MPa)</option>
@@ -2877,192 +2904,211 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
               </select>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">Boru Standardı:</label>
-              <select id="select-param-standard" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+            <div class="station-param-field">
+              <label for="select-param-standard">Boru Standardı</label>
+              <select id="select-param-standard">
                 <option value="BOTAŞ" ${inputs.pipe_standard === "BOTAŞ" ? "selected" : ""}>BOTAŞ 5120_R7</option>
                 <option value="ASME B31.8 / ASME B31.4" ${inputs.pipe_standard === "ASME B31.8 / ASME B31.4" ? "selected" : ""}>API 5L / ASME B31.8</option>
                 <option value="ASME B31.3" ${inputs.pipe_standard === "ASME B31.3" ? "selected" : ""}>ASME B31.3</option>
               </select>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-              <label style="font-size: 11px; font-weight: 600; color: var(--color-text);">PSL Seviyesi:</label>
-              <select id="select-param-psl" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+            <div class="station-param-field">
+              <label for="select-param-psl">PSL Seviyesi</label>
+              <select id="select-param-psl">
                 <option value="PSL2" ${inputs.psl_level === "PSL2" ? "selected" : ""}>PSL2</option>
                 <option value="PSL1" ${inputs.psl_level === "PSL1" ? "selected" : ""}>PSL1</option>
               </select>
             </div>
           </div>
 
-          <!-- Pipe Max Velocity + Gas Cooler User Inputs + PSV + ESD/BDV Cards -->
-          <div style="grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px;">
-
-            <!-- 1. Pipe Max Velocity & Common Header Sizing Card -->
-            <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                <span style="font-size: 11px; font-weight: 700; color: var(--color-text);">📏 Boru Hız Sınırı &amp; Ortak Header Çapı</span>
-                <span class="badge badge-primary" style="font-size: 9px;">Default: 20 m/s</span>
-              </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  ${escapeHtml(t("station_param_max_vel", lang))}
-                  <input type="number" id="input-param-max-vel" step="0.5" min="3" max="50" value="${inputs.max_velocity_ms ?? 20.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Tasarım Faktörü (F)
-                  <input type="number" id="input-param-design-f" step="0.05" min="0.3" max="0.72" value="${inputs.design_factor_F ?? 0.50}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  ${escapeHtml(t("station_param_suct_len", lang))}
-                  <input type="number" id="input-param-suct-len" step="10" min="1" max="50000" value="${inputs.suction_equiv_length_m ?? 120.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  ${escapeHtml(t("station_param_disch_len", lang))}
-                  <input type="number" id="input-param-disch-len" step="10" min="1" max="50000" value="${inputs.discharge_equiv_length_m ?? 150.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-              </div>
-              <div style="margin-top: 6px; font-size: 9.5px; color: var(--color-text-secondary); line-height: 1.4;">
-                Ekipman bağlantı boruları hariç tüm headerlarda hesaplanan en büyük çap esas alınır:
-                <strong style="color: #facc15; font-family: var(--font-mono);">Station/Unit Suction &amp; Discharge = ${escapeHtml(commonHeaderNps)}</strong>
-              </div>
-            </div>
-
-            <!-- 1b. MFS Cyclone & CFS Filter Inlet/Outlet Pipe Size Selection + Velocity Min Diameter Check -->
-            <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; gap: 6px;">
-                <span style="font-size: 11px; font-weight: 700; color: var(--color-text);">🛢️ ${escapeHtml(t("station_param_pipe_diam_card", lang))}</span>
-                <span class="badge badge-primary" style="font-size: 9px;">Min Çap Kontrolü: v ≤ ${escapeHtml(maxVelDisplay)} m/s</span>
-              </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                ${renderBranchPipeSelect("select-param-cyc-in", t("station_param_cyc_in", lang), inputs.cyclone_inlet_pipe_size, pLines.cyclone_branch)}
-                ${renderBranchPipeSelect("select-param-cyc-out", t("station_param_cyc_out", lang), inputs.cyclone_outlet_pipe_size, pLines.cyclone_outlet_branch)}
-                ${renderBranchPipeSelect("select-param-flt-in", t("station_param_flt_in", lang), inputs.filter_inlet_pipe_size, pLines.filter_branch)}
-                ${renderBranchPipeSelect("select-param-flt-out", t("station_param_flt_out", lang), inputs.filter_outlet_pipe_size, pLines.filter_outlet_branch)}
-              </div>
-            </div>
-
-            <!-- 2. Gas Cooler Air Temp & Max Gas Outlet Temp Card -->
-            <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                <span style="font-size: 11px; font-weight: 700; color: var(--color-text);">❄️ Gaz Soğutucu (E-101) Kullanıcı Girdileri</span>
-                <span class="badge badge-success" style="font-size: 9px;">T_in = Kompresör T_çıkış (${escapeHtml(compDischTempC)}°C)</span>
-              </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  ${escapeHtml(t("station_param_cooler_air", lang))}
-                  <input type="number" id="input-param-cooler-air" step="0.5" min="-40" max="55" value="${inputs.cooler_air_temp_c ?? ""}" placeholder="Tasarım: ${designTatmC}°C" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  ${escapeHtml(t("station_param_cooler_max_out", lang))}
-                  <input type="number" id="input-param-cooler-max-out" step="0.5" min="15" max="90" value="${inputs.cooler_max_outlet_temp_c ?? 45.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-              </div>
-              <div style="margin-top: 6px; font-size: 9.5px; color: var(--color-text-secondary); line-height: 1.4;">
-                Kompresör basma sıcaklığı (<b>${escapeHtml(compDischTempC)}°C</b>) doğrudan soğutucu girişi alınır • Çıkış: <strong style="color:#34d399;">${escapeHtml(eq?.air_coolers?.outlet_temp_c ?? "-")}°C</strong>
-              </div>
-            </div>
-
-            <!-- 3. PSV Safety Valve Sizing Card -->
-            <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                <span style="font-size: 11px; font-weight: 700; color: var(--color-text);">🛡️ PSV Sayı &amp; Çap Hesabı</span>
-                <span class="badge badge-info" style="font-size: 9px;" title="Tasarım Sekmesi Saha Şartlarından Alınır">P_atm=${designPatmBar.toFixed(3)} bar • T_atm=${designTatmC}°C</span>
-              </div>
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  PSV Set (bar g)
-                  <input type="number" id="input-param-psv-set" step="0.1" value="${inputs.psv_set_pressure_bar ?? ""}" placeholder="Oto: ${roundDisplay(Math.max(1, inputs.p_out - designPatmBar) * 1.1)}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Aşırı Basınç (%)
-                  <input type="number" id="input-param-psv-overpressure" step="1" min="1" max="25" value="${inputs.psv_overpressure_pct}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Karşı Basınç (bar a)
-                  <input type="number" id="input-param-psv-backpressure" step="0.01" value="${inputs.psv_back_pressure_bar ?? ""}" placeholder="P_atm: ${designPatmBar.toFixed(4)}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Toplam PSV Adedi
-                  <select id="select-param-psv-count" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
-                    ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(inputs.psv_count) === n ? "selected" : ""}>${n} Adet</option>`).join("")}
-                  </select>
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Eşzamanlı Duty PSV
-                  <select id="select-param-psv-duty" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
-                    ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(inputs.psv_duty_count) === n ? "selected" : ""}>${n} Duty</option>`).join("")}
-                  </select>
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  PSV Tipi
-                  <select id="select-param-psv-type" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
-                    <option value="conventional" ${inputs.psv_valve_type === "conventional" ? "selected" : ""}>Conventional</option>
-                    <option value="balanced_bellows" ${inputs.psv_valve_type === "balanced_bellows" ? "selected" : ""}>Balanced Bellows</option>
-                    <option value="pilot" ${inputs.psv_valve_type === "pilot" ? "selected" : ""}>Pilot Operated</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-
-            <!-- 4. ESD / BDV Volume & Valve Sizing Card -->
-            <div style="background: var(--color-surface-hover); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border);">
-              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-                <span style="font-size: 11px; font-weight: 700; color: var(--color-text);">🚨 ESD / BDV Hacim &amp; Çap Hesabı</span>
-                <span class="badge badge-warning" style="font-size: 9px;" title="Tasarım Sekmesi Atmosfer Şartlarına Bağlı">P_atm=${designPatmBar.toFixed(3)} bar • T_atm=${designTatmC}°C</span>
-              </div>
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;" title="Yüksek Basınç = Kompresör Çıkış Basıncı (P_out)">
-                  YB Hacim m³ (@P_out)
-                  <input type="number" id="input-param-esd-hp-vol" step="5" min="1" max="5000" value="${inputs.esd_hp_volume_m3 ?? 50.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;" title="Düşük Basınç = Kompresör Giriş Basıncı (P_in)">
-                  DB Hacim m³ (@P_in)
-                  <input type="number" id="input-param-esd-lp-vol" step="5" min="1" max="5000" value="${inputs.esd_lp_volume_m3 ?? 40.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Boşaltma Süresi (dk)
-                  <input type="number" id="input-param-esd-bdv-time" step="1" min="1" max="60" value="${inputs.bdv_depressurization_time_min ?? 15}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  Toplam / Duty ESD
-                  <div style="display: flex; gap: 3px;">
-                    <select id="select-param-esd-count" style="width: 50%; font-size: 10.5px; padding: 2px 2px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Toplam ESD">
-                      ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_count || 2) === n ? "selected" : ""}>${n}Top</option>`).join("")}
+          <!-- Tier 3: Collapsible Advanced Pipe Sizing, Cooler, PSV & ESD/BDV -->
+          <details class="station-advanced-details" ${isAdvancedOpen ? "open" : ""}>
+            <summary class="station-advanced-summary">
+              <span style="display: inline-flex; align-items: center; gap: 6px;">
+                ${uiIcon("settings", 13, "text-primary")}
+                <span>Gelişmiş Boru Çapları, Soğutucu, PSV &amp; ESD/BDV Parametreleri</span>
+              </span>
+              <span style="font-size: 10px; opacity: 0.8;">v ≤ ${escapeHtml(maxVelDisplay)} m/s • Header: ${escapeHtml(commonHeaderNps)}</span>
+            </summary>
+            <div class="station-advanced-grid">
+              <!-- 1. Pipe Max Velocity & Common Header Sizing Card -->
+              <div class="station-param-box">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                  <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("gauge", 12, "text-primary")} Boru Hız Sınırı &amp; Ortak Header</span>
+                  <span class="badge ${headerRule?.mode === "manual" ? "badge-warning" : "badge-primary"}" style="font-size: 9px;">${headerRule?.mode === "manual" ? "Manuel Çap" : `Oto • ${escapeHtml(maxVelDisplay)} m/s`}</span>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                  <label style="grid-column: 1 / -1; font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_common_header", lang))}
+                    <select id="select-param-common-header" style="font-size: 11px; padding: 3px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);">
+                      <option value="" ${!inputs.common_header_pipe_size ? "selected" : ""}>${escapeHtml(t("station_param_header_auto", lang))} (${escapeHtml(autoHeaderNps)})</option>
+                      ${COMMON_HEADER_NPS_KEYS.map((k) => {
+                        const belowMin = Number(autoHeaderKey) > 0 && Number(k) < Number(autoHeaderKey);
+                        const selected = String(inputs.common_header_pipe_size || "") === k ? "selected" : "";
+                        const minNote = belowMin ? ` (< Min ${escapeHtml(autoHeaderNps)})` : "";
+                        return `<option value="${k}" ${selected}>${k}" NPS${minNote}</option>`;
+                      }).join("")}
                     </select>
-                    <select id="select-param-esd-duty" style="width: 50%; font-size: 10.5px; padding: 2px 2px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Aktif ESD">
-                      ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_duty_count || 1) === n ? "selected" : ""}>${n}Akt</option>`).join("")}
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_max_vel", lang))}
+                    <input type="number" id="input-param-max-vel" step="0.5" min="3" max="50" value="${inputs.max_velocity_ms ?? 20.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Tasarım Faktörü (F)
+                    <input type="number" id="input-param-design-f" step="0.05" min="0.3" max="0.72" value="${inputs.design_factor_F ?? 0.50}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_suct_len", lang))}
+                    <input type="number" id="input-param-suct-len" step="10" min="1" max="50000" value="${inputs.suction_equiv_length_m ?? 120.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_disch_len", lang))}
+                    <input type="number" id="input-param-disch-len" step="10" min="1" max="50000" value="${inputs.discharge_equiv_length_m ?? 150.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                </div>
+                <div style="margin-top: 6px; font-size: 9.5px; color: var(--color-text-secondary); line-height: 1.4; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
+                  <span>Ortak Header Çapı: <strong class="${headerRule?.mode === "manual" && suctionHeader?.meets_min_velocity_diameter === false ? "text-danger" : "text-primary"}" style="font-family: var(--font-mono);">${escapeHtml(commonHeaderNps)}${suctionHeader?.id_mm != null ? ` (ID ${Number(suctionHeader.id_mm).toFixed(1)} mm)` : ""}</strong></span>
+                  ${suctionHeader?.actual_velocity_ms != null ? `<span class="${headerRule?.mode === "manual" && suctionHeader?.meets_min_velocity_diameter === false ? "text-danger" : ""}" style="font-family: var(--font-mono);">v=${Number(suctionHeader.actual_velocity_ms).toFixed(1)} m/s</span>` : ""}
+                </div>
+              </div>
+
+              <!-- 1b. MFS Cyclone & CFS Filter Inlet/Outlet Pipe Size Selection -->
+              <div class="station-param-box">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; gap: 6px;">
+                  <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("layers", 12, "text-primary")} ${escapeHtml(t("station_param_pipe_diam_card", lang))}</span>
+                  <span class="badge badge-primary" style="font-size: 9px;">v ≤ ${escapeHtml(maxVelDisplay)} m/s</span>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                  ${renderBranchPipeSelect("select-param-cyc-in", t("station_param_cyc_in", lang), inputs.cyclone_inlet_pipe_size, pLines.cyclone_branch)}
+                  ${renderBranchPipeSelect("select-param-cyc-out", t("station_param_cyc_out", lang), inputs.cyclone_outlet_pipe_size, pLines.cyclone_outlet_branch)}
+                  ${renderBranchPipeSelect("select-param-flt-in", t("station_param_flt_in", lang), inputs.filter_inlet_pipe_size, pLines.filter_branch)}
+                  ${renderBranchPipeSelect("select-param-flt-out", t("station_param_flt_out", lang), inputs.filter_outlet_pipe_size, pLines.filter_outlet_branch)}
+                </div>
+              </div>
+
+              <!-- 2. Gas Cooler Air Temp & Max Gas Outlet Temp Card -->
+              <div class="station-param-box">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                  <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("snowflake", 12, "text-primary")} Gaz Soğutucu (E-101)</span>
+                  <span class="badge badge-success" style="font-size: 9px;">T_in=${escapeHtml(compDischTempC)}°C</span>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_cooler_air", lang))}
+                    <input type="number" id="input-param-cooler-air" step="0.5" min="-40" max="55" value="${inputs.cooler_air_temp_c ?? ""}" placeholder="Tasarım: ${designTatmC}°C" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_cooler_max_out", lang))}
+                    <input type="number" id="input-param-cooler-max-out" step="0.5" min="15" max="90" value="${inputs.cooler_max_outlet_temp_c ?? 45.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                </div>
+                <div style="margin-top: 6px; font-size: 9.5px; color: var(--color-text-secondary); line-height: 1.4;">
+                  Çıkış Sıcaklığı: <strong class="text-success">${escapeHtml(eq?.air_coolers?.outlet_temp_c ?? "-")}°C</strong>
+                </div>
+              </div>
+
+              <!-- 3. PSV Safety Valve Sizing Card -->
+              <div class="station-param-box">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                  <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("shield", 12, "text-primary")} PSV Sayı &amp; Çap</span>
+                  <span class="badge badge-info" style="font-size: 9px;" title="Tasarım Sekmesi Saha Şartlarından Alınır">P_atm=${designPatmBar.toFixed(3)} bar</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    PSV Set (bar g)
+                    <input type="number" id="input-param-psv-set" step="0.1" value="${inputs.psv_set_pressure_bar ?? ""}" placeholder="Oto: ${roundDisplay(Math.max(1, inputs.p_out - designPatmBar) * 1.1)}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Aşırı Basınç (%)
+                    <input type="number" id="input-param-psv-overpressure" step="1" min="1" max="25" value="${inputs.psv_overpressure_pct}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Karşı Basınç
+                    <input type="number" id="input-param-psv-backpressure" step="0.01" value="${inputs.psv_back_pressure_bar ?? ""}" placeholder="P_atm" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Toplam PSV
+                    <select id="select-param-psv-count" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+                      ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(inputs.psv_count) === n ? "selected" : ""}>${n} Adet</option>`).join("")}
                     </select>
-                  </div>
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  İzin Verilen ΔP (bar)
-                  <input type="number" id="input-param-esd-dp" step="0.05" min="0.05" value="${inputs.esd_allowable_dp_bar}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                </label>
-                <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                  ESD Vana Tipi
-                  <select id="select-param-esd-type" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
-                    <option value="full_bore_ball" ${inputs.esd_valve_type === "full_bore_ball" ? "selected" : ""}>Full-Bore Ball</option>
-                    <option value="ball" ${inputs.esd_valve_type === "ball" ? "selected" : ""}>Ball</option>
-                    <option value="butterfly" ${inputs.esd_valve_type === "butterfly" ? "selected" : ""}>Butterfly</option>
-                    <option value="gate" ${inputs.esd_valve_type === "gate" ? "selected" : ""}>Gate</option>
-                  </select>
-                </label>
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Duty PSV
+                    <select id="select-param-psv-duty" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+                      ${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(inputs.psv_duty_count) === n ? "selected" : ""}>${n} Duty</option>`).join("")}
+                    </select>
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    PSV Tipi
+                    <select id="select-param-psv-type" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+                      <option value="conventional" ${inputs.psv_valve_type === "conventional" ? "selected" : ""}>Conventional</option>
+                      <option value="balanced_bellows" ${inputs.psv_valve_type === "balanced_bellows" ? "selected" : ""}>Balanced Bellows</option>
+                      <option value="pilot" ${inputs.psv_valve_type === "pilot" ? "selected" : ""}>Pilot Operated</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <!-- 4. ESD / BDV Volume & Valve Sizing Card -->
+              <div class="station-param-box">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                  <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("alertTriangle", 12, "text-warning")} ESD / BDV Hacim &amp; Çap</span>
+                  <span class="badge badge-warning" style="font-size: 9px;" title="Tasarım Sekmesi Atmosfer Şartlarına Bağlı">T_atm=${designTatmC}°C</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;" title="Yüksek Basınç = Kompresör Çıkış Basıncı (P_out)">
+                    YB Hacim m³
+                    <input type="number" id="input-param-esd-hp-vol" step="5" min="1" max="5000" value="${inputs.esd_hp_volume_m3 ?? 50.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;" title="Düşük Basınç = Kompresör Giriş Basıncı (P_in)">
+                    DB Hacim m³
+                    <input type="number" id="input-param-esd-lp-vol" step="5" min="1" max="5000" value="${inputs.esd_lp_volume_m3 ?? 40.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Süre (dk)
+                    <input type="number" id="input-param-esd-bdv-time" step="1" min="1" max="60" value="${inputs.bdv_depressurization_time_min ?? 15}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Top / Akt ESD
+                    <div style="display: flex; gap: 3px;">
+                      <select id="select-param-esd-count" style="width: 50%; font-size: 10.5px; padding: 2px 2px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Toplam ESD">
+                        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_count || 2) === n ? "selected" : ""}>${n}Top</option>`).join("")}
+                      </select>
+                      <select id="select-param-esd-duty" style="width: 50%; font-size: 10.5px; padding: 2px 2px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Aktif ESD">
+                        ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_duty_count || 1) === n ? "selected" : ""}>${n}Akt</option>`).join("")}
+                      </select>
+                    </div>
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ΔP (bar)
+                    <input type="number" id="input-param-esd-dp" step="0.05" min="0.05" value="${inputs.esd_allowable_dp_bar}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    Vana Tipi
+                    <select id="select-param-esd-type" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
+                      <option value="full_bore_ball" ${inputs.esd_valve_type === "full_bore_ball" ? "selected" : ""}>Full-Bore Ball</option>
+                      <option value="ball" ${inputs.esd_valve_type === "ball" ? "selected" : ""}>Ball</option>
+                      <option value="butterfly" ${inputs.esd_valve_type === "butterfly" ? "selected" : ""}>Butterfly</option>
+                      <option value="gate" ${inputs.esd_valve_type === "gate" ? "selected" : ""}>Gate</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             </div>
+          </details>
+
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
+            <button type="button" id="btn-reset-station-params" class="btn btn-sm btn-secondary" style="font-size: 11px;">
+              ${uiIcon("refreshCw", 12)}
+              <span>${escapeHtml(t("station_params_reset", lang))}</span>
+            </button>
+            <button type="button" id="btn-apply-station-params" class="btn btn-sm btn-primary" style="font-size: 11px;">
+              ${uiIcon("play", 12)}
+              <span>${escapeHtml(t("station_params_apply", lang))}</span>
+            </button>
           </div>
-
-        </div>
-
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px;">
-          <button id="btn-reset-station-params" class="btn btn-sm btn-secondary" style="font-size: 11px;">
-            ${icon("refreshCw", 12)}
-            <span>${escapeHtml(t("station_params_reset", lang))}</span>
-          </button>
-          <button id="btn-apply-station-params" class="btn btn-sm btn-primary" style="font-size: 11px;">
-            ${icon("play", 12)}
-            <span>${escapeHtml(t("station_params_apply", lang))}</span>
-          </button>
         </div>
       ` : ""}
 
@@ -3107,14 +3153,15 @@ function renderPipeSizingTable(piping) {
     const empDHot = dPipe.empirical_hot_dp_bar || {};
     const empDCold = dPipe.empirical_cold_dp_bar || {};
     const empDischWey = Number(empDHot.weymouth || 0) + Number(empDCold.weymouth || 0);
-    const badgeBorder = (ok) => ok ? "#059669" : "#dc2626";
-    const badgeBg = (ok) => ok ? "rgba(16, 185, 129, 0.10)" : "rgba(239, 68, 68, 0.10)";
+    const badgeBorder = (ok) => (ok ? "var(--color-success-border)" : "var(--color-danger-border)");
+    const badgeColor = (ok) => (ok ? "var(--color-success-text)" : "var(--color-danger-text)");
+    const badgeBg = (ok) => (ok ? "var(--color-success-bg)" : "var(--color-danger-bg)");
     const statusLabel = (ok) => ok ? "UYGUN" : "SINIR AŞIMI";
     return `
-      <div id="spec-4500-compliance-panel" style="margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-surface-hover); border: 1px solid ${overallOk ? "rgba(16, 185, 129, 0.45)" : "rgba(239, 68, 68, 0.55)"};">
+      <div id="spec-4500-compliance-panel" style="margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-surface-hover); border: 1px solid ${overallOk ? "var(--color-success-border)" : "var(--color-danger-border)"};">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
           <div style="font-size: 11.5px; font-weight: 700; color: var(--color-text);">
-            📐 ${escapeHtml(t("spec_4500_title", lang))}
+            ${escapeHtml(t("spec_4500_title", lang))}
           </div>
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
             <span class="badge ${overallOk ? "badge-success" : "badge-danger"}" style="font-size: 10px;">
@@ -3124,10 +3171,10 @@ function renderPipeSizingTable(piping) {
           </div>
         </div>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; font-size: 10.5px;">
-          <div style="padding: 8px 10px; border-radius: 6px; background: ${badgeBg(sPipe.compliant)}; border-left: 3px solid ${badgeBorder(sPipe.compliant)};">
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(sPipe.compliant)}; border: 1px solid ${badgeBorder(sPipe.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Emiş ΔP (Scrubber Hariç)</span>
-              <span style="color: ${badgeBorder(sPipe.compliant)};">${statusLabel(sPipe.compliant)}</span>
+              <span style="color: ${badgeColor(sPipe.compliant)};">${statusLabel(sPipe.compliant)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
               ${Number(sPipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(sPipe.limit_bar ?? 1.0).toFixed(1)} bar</span>
@@ -3136,10 +3183,10 @@ function renderPipeSizingTable(piping) {
               L_eq=${Number(sPipe.equiv_length_m ?? 120).toFixed(0)} m (${escapeHtml(sPipe.header_nps || "-")}) • Weymouth: ${Number(empS.weymouth ?? 0).toFixed(3)} bar • Hariç (MFS+CFS): ${Number(sPipe.dp_excluded_scrubber_bar ?? 0).toFixed(2)} bar
             </div>
           </div>
-          <div style="padding: 8px 10px; border-radius: 6px; background: ${badgeBg(dPipe.compliant)}; border-left: 3px solid ${badgeBorder(dPipe.compliant)};">
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(dPipe.compliant)}; border: 1px solid ${badgeBorder(dPipe.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Basma ΔP (Soğutucu Hariç)</span>
-              <span style="color: ${badgeBorder(dPipe.compliant)};">${statusLabel(dPipe.compliant)}</span>
+              <span style="color: ${badgeColor(dPipe.compliant)};">${statusLabel(dPipe.compliant)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
               ${Number(dPipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(dPipe.limit_bar ?? 0.5).toFixed(1)} bar</span>
@@ -3148,10 +3195,10 @@ function renderPipeSizingTable(piping) {
               L_eq=${Number(dPipe.equiv_length_m ?? 150).toFixed(0)} m • Weymouth: ${empDischWey.toFixed(3)} bar • Hariç (E-101): ${Number(dPipe.dp_excluded_cooler_bar ?? 0).toFixed(2)} bar
             </div>
           </div>
-          <div style="padding: 8px 10px; border-radius: 6px; background: ${badgeBg(vChk.compliant)}; border-left: 3px solid ${badgeBorder(vChk.compliant)};">
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(vChk.compliant)}; border: 1px solid ${badgeBorder(vChk.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Maks. Gaz Hızı (4500 §5.1)</span>
-              <span style="color: ${badgeBorder(vChk.compliant)};">${statusLabel(vChk.compliant)}</span>
+              <span style="color: ${badgeColor(vChk.compliant)};">${statusLabel(vChk.compliant)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
               ${Number(vChk.max_actual_ms ?? 0).toFixed(2)} m/s <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(vChk.limit_ms ?? 20.0).toFixed(1)} m/s</span>
@@ -3160,10 +3207,10 @@ function renderPipeSizingTable(piping) {
               Belirleyici Hat: ${escapeHtml(vChk.governing_tag || "-")}
             </div>
           </div>
-          <div style="padding: 8px 10px; border-radius: 6px; background: ${badgeBg(stress.compliant)}; border-left: 3px solid ${badgeBorder(stress.compliant)};">
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(stress.compliant)}; border: 1px solid ${badgeBorder(stress.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>ANSI B31.3 + ASME B31.8</span>
-              <span style="color: ${badgeBorder(stress.compliant)};">${statusLabel(stress.compliant)}</span>
+              <span style="color: ${badgeColor(stress.compliant)};">${statusLabel(stress.compliant)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
               %${Number(stress.b318_max_hoop_pct_smys ?? 0).toFixed(1)} SMYS <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ %${Number(stress.b318_allowable_pct_smys ?? 50).toFixed(0)}</span>
@@ -3172,10 +3219,10 @@ function renderPipeSizingTable(piping) {
               B31.3 S_L=${Number(stress.b313_max_sustained_mpa ?? 0).toFixed(1)}/${Number(stress.b313_allowable_stress_mpa ?? 0).toFixed(1)} MPa • S_E=${Number(stress.b313_max_thermal_mpa ?? 0).toFixed(1)} MPa • Span≤${Number(stress.recommended_support_span_m ?? 7).toFixed(1)} m
             </div>
           </div>
-          <div style="padding: 8px 10px; border-radius: 6px; background: ${badgeBg(ac.compliant)}; border-left: 3px solid ${badgeBorder(ac.compliant)};">
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(ac.compliant)}; border: 1px solid ${badgeBorder(ac.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Akustik / Pulsasyon / FIV</span>
-              <span style="color: ${badgeBorder(ac.compliant)};">${statusLabel(ac.compliant)}</span>
+              <span style="color: ${badgeColor(ac.compliant)};">${statusLabel(ac.compliant)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
               Ma=${Number(ac.max_mach ?? 0).toFixed(3)} • ${escapeHtml(ac.fiv_risk_level || "Düşük")}
@@ -3190,9 +3237,9 @@ function renderPipeSizingTable(piping) {
   })() : "";
 
   const archSummaryHtml = (suctArch || dischArch) ? `
-    <div style="margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.45); border: 1px solid var(--color-border);">
-      <div style="font-size: 11.5px; font-weight: 700; color: var(--color-text-primary); margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-        <span>🧭 ${escapeHtml(t("pipe_arch_title", lang))}</span>
+    <div style="margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-surface); border: 1px solid var(--color-border);">
+      <div style="font-size: 11.5px; font-weight: 700; color: var(--color-text); margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+        <span>${escapeHtml(t("pipe_arch_title", lang))}</span>
         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
           <span class="badge badge-primary" style="font-size: 10px;">v_maks ≤ ${netMaxVel.toFixed(1)} m/s</span>
           <span class="badge badge-neutral" style="font-size: 10px;">4 Ana/Ünite Header Ortak Çap: ${escapeHtml(headerRule.common_nominal_size_in || suctArch?.nominal_size_in || linesMap.suction_header?.nominal_size_in || "-")} (Belirleyici: ${escapeHtml(headerRule.governing_line_key || "-")})</span>
@@ -3200,8 +3247,8 @@ function renderPipeSizingTable(piping) {
       </div>
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px;">
         ${suctArch ? `
-          <div style="padding: 8px 10px; border-radius: 6px; background: rgba(56, 189, 248, 0.08); border-left: 3px solid #38bdf8; font-size: 10.5px;">
-            <div style="font-weight: 700; color: #38bdf8; margin-bottom: 3px;">${escapeHtml(suctArch.name || "Station Suction Header")} (${escapeHtml((suctArch.tags || []).join(" + "))} • ${escapeHtml(suctArch.nominal_size_in || "-")})</div>
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: var(--color-info-bg, var(--color-primary-bg)); border: 1px solid var(--color-info-border, var(--color-border)); font-size: 10.5px;">
+            <div style="font-weight: 700; color: var(--color-primary); margin-bottom: 3px;">${escapeHtml(suctArch.name || "Station Suction Header")} (${escapeHtml((suctArch.tags || []).join(" + "))} • ${escapeHtml(suctArch.nominal_size_in || "-")})</div>
             <div style="color: var(--color-text-secondary); line-height: 1.4;">
               <div><b>Tekil Min:</b> ${escapeHtml(linesMap.suction_header?.individual_nominal_size_in || suctArch.nominal_size_in || "-")} → <b>Ortak:</b> ${escapeHtml(suctArch.nominal_size_in || "-")}</div>
               <div><b>Sınır:</b> ${escapeHtml(suctArch.from_boundary || "-")} ➔ ${escapeHtml(suctArch.to_boundary || "-")}</div>
@@ -3209,8 +3256,8 @@ function renderPipeSizingTable(piping) {
           </div>
         ` : ""}
         ${unitSuctArch ? `
-          <div style="padding: 8px 10px; border-radius: 6px; background: rgba(14, 165, 233, 0.08); border-left: 3px solid #0ea5e9; font-size: 10.5px;">
-            <div style="font-weight: 700; color: #0ea5e9; margin-bottom: 3px;">${escapeHtml(unitSuctArch.name || "Unit Suction Header")} (${escapeHtml((unitSuctArch.tags || []).join(" + "))} • ${escapeHtml(unitSuctArch.nominal_size_in || "-")})</div>
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: var(--color-info-bg, var(--color-primary-bg)); border: 1px solid var(--color-info-border, var(--color-border)); font-size: 10.5px;">
+            <div style="font-weight: 700; color: var(--color-primary); margin-bottom: 3px;">${escapeHtml(unitSuctArch.name || "Unit Suction Header")} (${escapeHtml((unitSuctArch.tags || []).join(" + "))} • ${escapeHtml(unitSuctArch.nominal_size_in || "-")})</div>
             <div style="color: var(--color-text-secondary); line-height: 1.4;">
               <div><b>Tekil Min:</b> ${escapeHtml(linesMap.comp_suction_header?.individual_nominal_size_in || unitSuctArch.nominal_size_in || "-")} → <b>Ortak:</b> ${escapeHtml(unitSuctArch.nominal_size_in || "-")}</div>
               <div><b>Sınır:</b> ${escapeHtml(unitSuctArch.from_boundary || "-")} ➔ ${escapeHtml(unitSuctArch.to_boundary || "-")}</div>
@@ -3218,8 +3265,8 @@ function renderPipeSizingTable(piping) {
           </div>
         ` : ""}
         ${unitDischArch ? `
-          <div style="padding: 8px 10px; border-radius: 6px; background: rgba(239, 68, 68, 0.08); border-left: 3px solid #ef4444; font-size: 10.5px;">
-            <div style="font-weight: 700; color: #f87171; margin-bottom: 3px;">${escapeHtml(unitDischArch.name || "Unit Discharge Header")} (${escapeHtml((unitDischArch.tags || []).join(" + "))} • ${escapeHtml(unitDischArch.nominal_size_in || "-")})</div>
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: var(--color-danger-bg); border: 1px solid var(--color-danger-border); font-size: 10.5px;">
+            <div style="font-weight: 700; color: var(--color-danger-text); margin-bottom: 3px;">${escapeHtml(unitDischArch.name || "Unit Discharge Header")} (${escapeHtml((unitDischArch.tags || []).join(" + "))} • ${escapeHtml(unitDischArch.nominal_size_in || "-")})</div>
             <div style="color: var(--color-text-secondary); line-height: 1.4;">
               <div><b>Tekil Min:</b> ${escapeHtml(linesMap.unit_discharge_header?.individual_nominal_size_in || unitDischArch.nominal_size_in || "-")} → <b>Ortak:</b> ${escapeHtml(unitDischArch.nominal_size_in || "-")}</div>
               <div><b>Sınır:</b> ${escapeHtml(unitDischArch.from_boundary || "-")} ➔ ${escapeHtml(unitDischArch.to_boundary || "-")}</div>
@@ -3227,8 +3274,8 @@ function renderPipeSizingTable(piping) {
           </div>
         ` : ""}
         ${dischArch ? `
-          <div style="padding: 8px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.08); border-left: 3px solid #f59e0b; font-size: 10.5px;">
-            <div style="font-weight: 700; color: #f59e0b; margin-bottom: 3px;">${escapeHtml(dischArch.name || "Station Discharge Header")} (${escapeHtml((dischArch.tags || []).join(" + "))} • ${escapeHtml(dischArch.nominal_size_in || "-")})</div>
+          <div style="padding: 8px 10px; border-radius: var(--radius-md); background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); font-size: 10.5px;">
+            <div style="font-weight: 700; color: var(--color-warning-text); margin-bottom: 3px;">${escapeHtml(dischArch.name || "Station Discharge Header")} (${escapeHtml((dischArch.tags || []).join(" + "))} • ${escapeHtml(dischArch.nominal_size_in || "-")})</div>
             <div style="color: var(--color-text-secondary); line-height: 1.4;">
               <div><b>Tekil Min:</b> ${escapeHtml(linesMap.discharge_header?.individual_nominal_size_in || dischArch.nominal_size_in || "-")} → <b>Ortak:</b> ${escapeHtml(dischArch.nominal_size_in || "-")}</div>
               <div><b>Sınır:</b> ${escapeHtml(dischArch.from_boundary || "-")} ➔ ${escapeHtml(dischArch.to_boundary || "-")}</div>

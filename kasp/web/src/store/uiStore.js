@@ -5,7 +5,7 @@
 
 import { createStore } from "./store.js";
 
-const SAVED_THEME = localStorage.getItem("kasp_theme") || "light";
+const SAVED_THEME = localStorage.getItem("kasp_theme") || "engineering";
 const SAVED_LANG = localStorage.getItem("kasp_lang") || "tr";
 
 export const uiStore = createStore({

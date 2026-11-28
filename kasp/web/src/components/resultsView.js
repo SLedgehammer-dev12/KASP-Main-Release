@@ -4,7 +4,7 @@
  * and 6 Deep-Dive Engineering Analysis Tabs.
  */
 
-import { icon } from "../../vendor/icons.js";
+import { uiIcon } from "../utils/uiIcons.js";
 import {
   projectStore,
   updateInput,
@@ -141,16 +141,17 @@ export function renderResultsView(container) {
     if (!res) {
       if (proj.error) {
         container.innerHTML = `
-          <div class="card" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 400px; text-align: center; border: 1px solid var(--color-danger, #ef4444); background: rgba(239,68,68,0.03); padding: 32px 24px;">
-            <div style="font-size: 44px; margin-bottom: 12px; line-height: 1;">⚠️</div>
-            <div style="font-size: 16px; font-weight: 700; color: var(--color-danger, #ef4444); margin-bottom: 8px;">
-              Hesaplama Başarısız Oldu
+          <div class="card status-banner-danger" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 360px; text-align: center; padding: 32px 24px;">
+            <div class="text-danger" style="margin-bottom: 12px; line-height: 1;">${uiIcon("alertTriangle", 38)}</div>
+            <div class="text-danger" style="font-size: 16px; font-weight: 700; margin-bottom: 8px;">
+              ${escapeHtml(t("results_failed_title", ui.lang))}
             </div>
-            <div style="max-width: 520px; font-size: 13px; line-height: 1.5; color: var(--color-text); margin-bottom: 20px; padding: 12px 16px; background: rgba(0,0,0,0.04); border-radius: 6px; border: 1px solid rgba(0,0,0,0.08); word-break: break-word;">
+            <div style="max-width: 520px; font-size: 13px; line-height: 1.5; color: var(--color-text); margin-bottom: 20px; padding: 12px 16px; background: var(--color-surface); border-radius: var(--radius-md); border: 1px solid var(--color-border); word-break: break-word;">
               ${escapeHtml(proj.error)}
             </div>
             <button id="btn-retry-calculation" class="btn btn-primary" style="font-weight: 600; padding: 8px 20px; cursor: pointer;">
-              🔄 Yeniden Hesapla
+              ${uiIcon("refreshCw", 14)}
+              <span>${escapeHtml(t("results_retry", ui.lang))}</span>
             </button>
           </div>
         `;
@@ -164,14 +165,21 @@ export function renderResultsView(container) {
       }
 
       container.innerHTML = `
-        <div class="card" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 400px; text-align: center; color: var(--color-text-secondary);">
-          <div style="font-size: 40px; margin-bottom: 12px; opacity: 0.5;">⚡</div>
-          <div style="font-size: 15px; font-weight: 600; color: var(--color-text); margin-bottom: 6px;">Hesaplama Bekleniyor</div>
-          <div style="max-width: 360px; font-size: 12px; margin-bottom: 16px;">
-            Sol paneldeki proses şartlarını ve gaz bileşimini kontrol ettikten sonra <b>"Hesapla & Seç"</b> butonuna tıklayın.
+        <div class="card" style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 360px; text-align: center; color: var(--color-text-secondary); padding: 32px 24px;">
+          <div class="text-primary" style="margin-bottom: 12px; opacity: 0.75;">${uiIcon("zap", 36)}</div>
+          <div style="font-size: 15px; font-weight: 600; color: var(--color-text); margin-bottom: 6px;">${escapeHtml(t("results_waiting_title", ui.lang))}</div>
+          <div style="max-width: 400px; font-size: 12px; line-height: 1.5; margin-bottom: 16px;">
+            ${escapeHtml(t("results_waiting_desc", ui.lang))}
           </div>
+          <button type="button" id="btn-empty-run-calc" class="btn btn-primary">
+            ${uiIcon("play", 14)}
+            <span>${escapeHtml(t("results_waiting_cta", ui.lang))}</span>
+          </button>
         </div>
       `;
+      container.querySelector("#btn-empty-run-calc")?.addEventListener("click", () => {
+        runDesignCalculation().catch(() => {});
+      });
       return;
     }
 
@@ -308,9 +316,10 @@ export function renderResultsView(container) {
     switch (ui.activeSubTab) {
       case "thermo":
         subTabContentHtml = `
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); text-transform: uppercase;">
-              🌡️ Termodinamik Değerlendirme & Giriş / Çıkış Durum Matrisi (State 1 → State 2)
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+            <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px;">
+              ${uiIcon("thermometer", 13, "text-primary")}
+              <span>Termodinamik Değerlendirme & Giriş / Çıkış Durum Matrisi (State 1 → State 2)</span>
             </div>
             <span class="badge badge-info" style="font-size: 10px;">ASME PTC-10 & API 617 Doğrulanmış Termodinamik</span>
           </div>
@@ -430,8 +439,9 @@ export function renderResultsView(container) {
 
       case "power_vle":
         subTabContentHtml = `
-          <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-bottom: 6px; text-transform: uppercase;">
-            ⚡ Güç Dağılımı Özeti (${numUnits} Çalışan + ${standbyUnits} Yedek • ${installedUnits} Kurulu Tren Mimarisi)
+          <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-bottom: 6px; text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px;">
+            ${uiIcon("zap", 13, "text-primary")}
+            <span>Güç Dağılımı Özeti (${numUnits} Çalışan + ${standbyUnits} Yedek • ${installedUnits} Kurulu Tren Mimarisi)</span>
           </div>
           <table class="kasp-table" style="margin-bottom: 16px;">
             <thead>
@@ -466,8 +476,9 @@ export function renderResultsView(container) {
           </table>
 
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-            <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); text-transform: uppercase;">
-              🌀 Kademe Bazlı Performans & Faz Ayrışması (VLE)
+            <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px;">
+              ${uiIcon("windTurbine", 13, "text-primary")}
+              <span>Kademe Bazlı Performans & Faz Ayrışması (VLE)</span>
             </div>
             <span class="badge ${Number(res.liquid_knockout_total_kg_h || 0) > 0.01 ? 'badge-warning' : 'badge-success'}" style="font-size: 10px;">
               Toplam Sıvı Ayrıştırma (Knockout): ${Number(res.liquid_knockout_total_kg_h || 0).toFixed(2)} kg/h
@@ -590,38 +601,40 @@ export function renderResultsView(container) {
           </table>
 
           <!-- Economic OPEX & Carbon Tax Projection -->
-          <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-bottom: 8px; text-transform: uppercase;">
-            💰 Yıllık Yakıt Masrafı & Karbon Vergisi Analizörü (OPEX Projeksiyonu @ 8.000 Saat/Yıl)
+          <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-bottom: 8px; text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px;">
+            ${uiIcon("dollarSign", 13, "text-primary")}
+            <span>Yıllık Yakıt Masrafı & Karbon Vergisi Analizörü (OPEX Projeksiyonu @ 8.000 Saat/Yıl)</span>
           </div>
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px;">
-            <div class="card" style="padding: 10px; background: rgba(2, 132, 199, 0.08); border: 1px solid rgba(2, 132, 199, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #0284c7;">Tek Ünite Yıllık Yakıt Masrafı</div>
-              <div style="font-size: 18px; font-weight: 700; color: #0284c7; margin: 4px 0;">$${(annualFuelCostUnitUsd / 1e6).toFixed(2)}M / yıl</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">${(annualFuelUnitSm3 / 1e6).toFixed(2)} M Sm³ yakıt gazı ($0.35/Sm³)</div>
+          <div class="summary-kpi-grid">
+            <div class="summary-kpi-card is-info">
+              <div class="summary-kpi-title">Tek Ünite Yıllık Yakıt Masrafı</div>
+              <div class="summary-kpi-value">$${(annualFuelCostUnitUsd / 1e6).toFixed(2)}M / yıl</div>
+              <div class="summary-kpi-sub">${(annualFuelUnitSm3 / 1e6).toFixed(2)} M Sm³ yakıt gazı ($0.35/Sm³)</div>
             </div>
 
-            <div class="card" style="padding: 10px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #10b981;">İstasyon Yıllık Toplam Yakıt</div>
-              <div style="font-size: 18px; font-weight: 700; color: #10b981; margin: 4px 0;">$${(annualFuelCostTotalUsd / 1e6).toFixed(2)}M / yıl</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">${numUnits} Aktif Tren (${(annualFuelTotalSm3 / 1e6).toFixed(2)} M Sm³/yıl)</div>
+            <div class="summary-kpi-card is-success">
+              <div class="summary-kpi-title">İstasyon Yıllık Toplam Yakıt</div>
+              <div class="summary-kpi-value">$${(annualFuelCostTotalUsd / 1e6).toFixed(2)}M / yıl</div>
+              <div class="summary-kpi-sub">${numUnits} Aktif Tren (${(annualFuelTotalSm3 / 1e6).toFixed(2)} M Sm³/yıl)</div>
             </div>
 
-            <div class="card" style="padding: 10px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #f59e0b;">İstasyon Karbon Vergisi / Bedeli</div>
-              <div style="font-size: 18px; font-weight: 700; color: #f59e0b; margin: 4px 0;">$${(annualCo2CostTotalUsd / 1e3).toFixed(0)}k / yıl</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">${Math.round(annualCo2TotalTon).toLocaleString()} ton CO₂ ($50/ton)</div>
+            <div class="summary-kpi-card is-warning">
+              <div class="summary-kpi-title">İstasyon Karbon Vergisi / Bedeli</div>
+              <div class="summary-kpi-value">$${(annualCo2CostTotalUsd / 1e3).toFixed(0)}k / yıl</div>
+              <div class="summary-kpi-sub">${Math.round(annualCo2TotalTon).toLocaleString()} ton CO₂ ($50/ton)</div>
             </div>
 
-            <div class="card" style="padding: 10px; background: rgba(139, 92, 246, 0.08); border: 1px solid rgba(139, 92, 246, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #8b5cf6;">10 Yıllık Kümülatif OPEX</div>
-              <div style="font-size: 18px; font-weight: 700; color: #8b5cf6; margin: 4px 0;">$${(tenYearOpexUsd / 1e6).toFixed(1)}M</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">Yakıt + Emisyon Toplamı (${(annualTotalOpexUsd / 1e6).toFixed(2)}M $/yıl)</div>
+            <div class="summary-kpi-card">
+              <div class="summary-kpi-title">10 Yıllık Kümülatif OPEX</div>
+              <div class="summary-kpi-value text-primary">$${(tenYearOpexUsd / 1e6).toFixed(1)}M</div>
+              <div class="summary-kpi-sub">Yakıt + Emisyon Toplamı (${(annualTotalOpexUsd / 1e6).toFixed(2)}M $/yıl)</div>
             </div>
           </div>
 
           <!-- Redundancy & Availability: N vs N+1 Standby Architecture -->
-          <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-bottom: 8px; text-transform: uppercase;">
-            🛡️ İstasyon Güvenilirlik & Yedeklilik Mimarisi (N vs. N+1 Standby)
+          <div style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary); margin-bottom: 8px; text-transform: uppercase; display: inline-flex; align-items: center; gap: 6px;">
+            ${uiIcon("shield", 13, "text-primary")}
+            <span>İstasyon Güvenilirlik & Yedeklilik Mimarisi (N vs. N+1 Standby)</span>
           </div>
           <table class="kasp-table">
             <thead>
@@ -714,43 +727,44 @@ export function renderResultsView(container) {
           ? "badge-danger"
           : (hasOemSurge && hasOemChoke ? "badge-success" : "badge-info");
         const headerEnvBadgeText = (surgeBadgeClass === "badge-danger" || chokeBadgeClass === "badge-danger")
-          ? "⚠️ API 617 / PTC 10 Zarf Sınır İhlali"
+          ? "API 617 / PTC 10 Zarf Sınır İhlali"
           : (hasOemSurge && hasOemChoke ? "OEM Haritası Doğrulanmış (API 617 Uyumlu)" : "Tipik Boyutsuz Kompresör Haritası (Parametrik)");
 
         const surgeDisplayStr = surgeMarginVal !== null ? `${surgeMarginVal >= 0 ? "+" : ""}${surgeMarginVal.toFixed(1)}%` : "Veri Yok";
         const chokeDisplayStr = chokeMarginVal !== null ? `${chokeMarginVal >= 0 ? "+" : ""}${chokeMarginVal.toFixed(1)}%` : "Veri Yok";
 
         subTabContentHtml = `
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px;">
-            <div class="card" style="padding: 10px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #10b981;">Surge Emniyet Marjı (SLL)</div>
-              <div style="font-size: 18px; font-weight: 700; color: ${surgeBadgeClass === 'badge-danger' ? '#ef4444' : '#10b981'}; margin: 4px 0;">${surgeDisplayStr}</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">${hasOemSurge ? 'API 617 Min: ≥ %10 (OEM Haritası)' : 'Parametrik Zarf (OEM Eğrisi Yok)'}</div>
+          <div class="summary-kpi-grid">
+            <div class="summary-kpi-card ${surgeBadgeClass === 'badge-danger' ? 'is-danger' : 'is-success'}">
+              <div class="summary-kpi-title">Surge Emniyet Marjı (SLL)</div>
+              <div class="summary-kpi-value">${surgeDisplayStr}</div>
+              <div class="summary-kpi-sub">${hasOemSurge ? 'API 617 Min: ≥ %10 (OEM Haritası)' : 'Parametrik Zarf (OEM Eğrisi Yok)'}</div>
             </div>
 
-            <div class="card" style="padding: 10px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #f59e0b;">Anti-Surge Vana Tetikleme (ASCL)</div>
-              <div style="font-size: 18px; font-weight: 700; color: #f59e0b; margin: 4px 0;">${asclTriggerFlow.toLocaleString('tr-TR')} ACMH</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">SLL + %10 Emniyet Çizgisi</div>
+            <div class="summary-kpi-card is-warning">
+              <div class="summary-kpi-title">Anti-Surge Vana Tetikleme (ASCL)</div>
+              <div class="summary-kpi-value">${asclTriggerFlow.toLocaleString('tr-TR')} ACMH</div>
+              <div class="summary-kpi-sub">SLL + %10 Emniyet Çizgisi</div>
             </div>
 
-            <div class="card" style="padding: 10px; background: rgba(2, 132, 199, 0.08); border: 1px solid rgba(2, 132, 199, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #0284c7;">Mevcut Çalışma Noktası Debisi</div>
-              <div style="font-size: 18px; font-weight: 700; color: #0284c7; margin: 4px 0;">${Math.round(qAcmh).toLocaleString('tr-TR')} ACMH</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">Tek Ünite Giriş Hacmi (${numUnits} Tren)</div>
+            <div class="summary-kpi-card is-info">
+              <div class="summary-kpi-title">Mevcut Çalışma Noktası Debisi</div>
+              <div class="summary-kpi-value">${Math.round(qAcmh).toLocaleString('tr-TR')} ACMH</div>
+              <div class="summary-kpi-sub">Tek Ünite Giriş Hacmi (${numUnits} Tren)</div>
             </div>
 
-            <div class="card" style="padding: 10px; background: rgba(139, 92, 246, 0.08); border: 1px solid rgba(139, 92, 246, 0.3);">
-              <div style="font-size: 11px; font-weight: 600; color: #8b5cf6;">Boğulma / Choke Marjı</div>
-              <div style="font-size: 18px; font-weight: 700; color: ${chokeBadgeClass === 'badge-danger' ? '#ef4444' : '#8b5cf6'}; margin: 4px 0;">${chokeDisplayStr}</div>
-              <div style="font-size: 10px; color: var(--color-text-secondary);">${hasOemChoke ? 'OEM Stonewall Sınırına Mesafe' : 'Parametrik Stonewall Tahmini'}</div>
+            <div class="summary-kpi-card ${chokeBadgeClass === 'badge-danger' ? 'is-danger' : ''}">
+              <div class="summary-kpi-title">Boğulma / Choke Marjı</div>
+              <div class="summary-kpi-value ${chokeBadgeClass === 'badge-danger' ? 'text-danger' : 'text-primary'}">${chokeDisplayStr}</div>
+              <div class="summary-kpi-sub">${hasOemChoke ? 'OEM Stonewall Sınırına Mesafe' : 'Parametrik Stonewall Tahmini'}</div>
             </div>
           </div>
 
           <div style="border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 12px; margin-bottom: 16px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
-              <div style="font-weight: 700; font-size: 12px; color: var(--color-primary);">
-                🌀 Etkileşimli Çalışma Zarfı ve Hız Eğrileri (%70 - %105 MCS Devri)
+              <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
+                ${uiIcon("gauge", 14)}
+                <span>Etkileşimli Çalışma Zarfı ve Hız Eğrileri (%70 - %105 MCS Devri)</span>
               </div>
               <span class="badge ${headerEnvBadgeClass}">${escapeHtml(headerEnvBadgeText)}</span>
             </div>
@@ -872,13 +886,13 @@ export function renderResultsView(container) {
       ${
         proj.isResultsStale
           ? `
-          <div id="stale-results-banner" role="status" aria-live="polite" style="margin-bottom: 12px; padding: 9px 14px; border-radius: var(--radius-md); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+          <div id="stale-results-banner" role="status" aria-live="polite" class="status-banner status-banner-warning">
             <div style="font-size: 12px; font-weight: 600; color: var(--color-text); display: flex; align-items: center; gap: 8px;">
-              <span style="color: #d97706;">⚠️</span>
+              <span class="text-warning" style="display:inline-flex;">${uiIcon("alertTriangle", 15)}</span>
               <span>${escapeHtml(t("stale_results_title", ui.lang))}</span>
             </div>
             <button type="button" id="btn-recalculate-stale" class="btn btn-sm btn-primary" ${proj.isCalculating ? "disabled" : ""}>
-              ${icon("zap", 13)}
+              ${uiIcon("zap", 13)}
               <span>${escapeHtml(t("stale_results_cta", ui.lang))}</span>
             </button>
           </div>
@@ -888,10 +902,11 @@ export function renderResultsView(container) {
       ${
         showWarningBanner
           ? `
-          <div id="results-warnings-banner" role="alert" aria-live="polite" style="margin-bottom: 12px; padding: 10px 14px; border-radius: var(--radius-md); background: ${bannerSeverityDanger ? 'rgba(239, 68, 68, 0.10)' : 'rgba(245, 158, 11, 0.10)'}; border: 1px solid ${bannerSeverityDanger ? 'rgba(239, 68, 68, 0.40)' : 'rgba(245, 158, 11, 0.40)'}; color: var(--color-text);">
+          <div id="results-warnings-banner" role="alert" aria-live="polite" class="status-banner ${bannerSeverityDanger ? 'status-banner-danger' : 'status-banner-warning'}" style="display: block;">
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: ${designWarnings.length > 0 ? '6px' : '0'};">
-              <div style="font-size: 12px; font-weight: 700; color: ${bannerSeverityDanger ? '#ef4444' : '#f59e0b'};">
-                ${bannerSeverityDanger ? '🚨 Kritik Seçilebilirlik / Termodinamik Kapsam Uyarısı' : '⚠️ Tasarım Doğrulama, VLE ve EOS Fallback Uyarıları'}
+              <div class="${bannerSeverityDanger ? 'text-danger' : 'text-warning'}" style="font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
+                ${uiIcon("alertTriangle", 14)}
+                <span>${bannerSeverityDanger ? 'Kritik Seçilebilirlik / Termodinamik Kapsam Uyarısı' : 'Tasarım Doğrulama, VLE ve EOS Fallback Uyarıları'}</span>
               </div>
               <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                 ${isInvalidScope ? `<span class="badge badge-danger">Kapsam: GEÇERSİZ (INVALID)</span>` : ""}
@@ -1003,9 +1018,9 @@ export function renderResultsView(container) {
       </div>
 
       <!-- 3D Station Model Call-to-Action Banner -->
-      <div class="card" style="margin-top: 12px; padding: 10px 16px; background: linear-gradient(90deg, rgba(2, 132, 199, 0.08) 0%, rgba(14, 165, 233, 0.03) 100%); border: 1px solid rgba(2, 132, 199, 0.3); display: flex; justify-content: space-between; align-items: center; border-radius: var(--radius-md);">
+      <div class="card status-banner-info" style="margin-top: 12px; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
         <div style="display: flex; align-items: center; gap: 12px;">
-          <span style="font-size: 26px; line-height: 1;">🧊</span>
+          <span class="text-primary" style="display: inline-flex; padding: 8px; border-radius: var(--radius-md); background: var(--color-primary-bg); border: 1px solid var(--color-primary-border, var(--color-border));">${uiIcon("cube", 22)}</span>
           <div>
             <div style="font-size: 13px; font-weight: 700; color: var(--color-primary);">3D Kompresör İstasyonu & Tesis Modeli Hazır</div>
             <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 2px;">
@@ -1015,12 +1030,12 @@ export function renderResultsView(container) {
         </div>
         <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
           <button type="button" id="btn-copy-results-summary" class="btn btn-sm" style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap;">
-            ${icon("copy", 14)}
+            ${uiIcon("copy", 14)}
             <span>${escapeHtml(t("btn_copy_summary", ui.lang))}</span>
           </button>
           <button id="btn-goto-station-3d" class="btn btn-primary" style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; white-space: nowrap;">
             <span>3D Tesis Modeline Git</span>
-            ${icon("arrowRight", 14)}
+            ${uiIcon("arrowRight", 14)}
           </button>
         </div>
       </div>
@@ -1029,25 +1044,25 @@ export function renderResultsView(container) {
       <div class="card" style="margin-top: 16px;">
         <div class="sub-tabs-bar">
           <button class="sub-tab-btn ${ui.activeSubTab === 'thermo' ? 'active' : ''}" data-subtab="thermo">
-            ${icon("activity", 12)} ${t("subtab_thermo", ui.lang)}
+            ${uiIcon("activity", 12)} ${t("subtab_thermo", ui.lang)}
           </button>
           <button class="sub-tab-btn ${ui.activeSubTab === 'power_vle' ? 'active' : ''}" data-subtab="power_vle">
-            ${icon("zap", 12)} ${t("subtab_power_vle", ui.lang)}
+            ${uiIcon("zap", 12)} ${t("subtab_power_vle", ui.lang)}
           </button>
           <button class="sub-tab-btn ${ui.activeSubTab === 'fuel' ? 'active' : ''}" data-subtab="fuel">
-            ${icon("sliders", 12)} ${t("subtab_fuel", ui.lang)}
+            ${uiIcon("sliders", 12)} ${t("subtab_fuel", ui.lang)}
           </button>
           <button class="sub-tab-btn ${ui.activeSubTab === 'envelope' ? 'active' : ''}" data-subtab="envelope">
-            ${icon("activity", 12)} ${t("subtab_envelope", ui.lang)}
+            ${uiIcon("activity", 12)} ${t("subtab_envelope", ui.lang)}
           </button>
           <button class="sub-tab-btn ${ui.activeSubTab === 'dimensionless' ? 'active' : ''}" data-subtab="dimensionless">
-            ${icon("grid", 12)} ${t("subtab_dimensionless", ui.lang)}
+            ${uiIcon("grid", 12)} ${t("subtab_dimensionless", ui.lang)}
           </button>
           <button class="sub-tab-btn ${ui.activeSubTab === 'asme_ptc10' ? 'active' : ''}" data-subtab="asme_ptc10">
-            ${icon("check", 12)} ${t("subtab_ptc10_uncertainty", ui.lang)}
+            ${uiIcon("check", 12)} ${t("subtab_ptc10_uncertainty", ui.lang)}
           </button>
           <button class="sub-tab-btn ${ui.activeSubTab === 'fallback' ? 'active' : ''}" data-subtab="fallback">
-            ${icon("refreshCw", 12)} ${t("subtab_fallback", ui.lang)}
+            ${uiIcon("refreshCw", 12)} ${t("subtab_fallback", ui.lang)}
           </button>
         </div>
         <div class="sub-tab-content">
@@ -1059,7 +1074,7 @@ export function renderResultsView(container) {
       <div class="card" style="margin-top: 16px;">
         <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
           <div class="card-title">
-            ${icon("sliders", 16, "text-primary")}
+            ${uiIcon("sliders", 16, "text-primary")}
             <span>${t("turbines_title", ui.lang)} (<span id="turbine-count-label">${units.length}</span> Uygun Model)</span>
           </div>
           <div style="font-size: 11px; color: var(--color-text-secondary);">
@@ -1068,13 +1083,14 @@ export function renderResultsView(container) {
         </div>
 
         <!-- Clarification Banner: Single Unit vs Station Total Sizing -->
-        <div style="background: rgba(2, 132, 199, 0.08); border: 1px solid rgba(2, 132, 199, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-          <div style="font-size: 12px; color: var(--color-text);">
-            🎯 <b>Boyutlandırma Esası:</b> Belirlenen <b>${numUnits}+${standbyUnits} Tren (${numUnits} Çalışan + ${standbyUnits} Yedek = ${installedUnits} Kurulu)</b> mimarisinde, aşağıdaki türbinler <b>HER BİR ÇALIŞAN TEKİL KOMPRESÖR TRENİNİ</b> sürmek üzere tekil olarak eşleştirilmiştir:
+        <div class="status-banner status-banner-info">
+          <div style="font-size: 12px; color: var(--color-text); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            ${uiIcon("compass", 14, "text-primary")}
+            <span><b>Boyutlandırma Esası:</b> Belirlenen <b>${numUnits}+${standbyUnits} Tren (${numUnits} Çalışan + ${standbyUnits} Yedek = ${installedUnits} Kurulu)</b> mimarisinde, aşağıdaki türbinler <b>HER BİR ÇALIŞAN TEKİL KOMPRESÖR TRENİNİ</b> sürmek üzere tekil olarak eşleştirilmiştir:</span>
           </div>
           <div style="font-size: 12px; font-weight: 700; color: var(--color-primary); display: flex; gap: 14px;">
-            <span>Tek Ünite İhtiyacı: <b style="color: #0284c7;">${powerUnitKw.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW</b></span>
-            <span>İstasyon Toplamı (${numUnits} Çalışan Tren): <b style="color: #f59e0b;">${(powerUnitTotalKw / 1000).toFixed(2)} MW</b></span>
+            <span>Tek Ünite İhtiyacı: <b class="text-primary">${powerUnitKw.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW</b></span>
+            <span>İstasyon Toplamı (${numUnits} Çalışan Tren): <b class="text-warning">${(powerUnitTotalKw / 1000).toFixed(2)} MW</b></span>
           </div>
         </div>
 
@@ -1233,10 +1249,11 @@ export function renderResultsView(container) {
         </div>
 
         <!-- ISO 2314 Ambient Derating Chart Mount -->
-        <div style="border-top: 1px solid var(--color-border); padding: 14px 16px; margin-top: 14px; background: rgba(2, 132, 199, 0.02); border-radius: var(--radius-sm);">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <div style="font-weight: 700; font-size: 13px; color: var(--color-primary);">
-              🌡️ Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314: -20°C ila +50°C)
+        <div style="border-top: 1px solid var(--color-border); padding: 14px 16px; margin-top: 14px; background: var(--color-surface); border-radius: var(--radius-sm);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+            <div style="font-weight: 700; font-size: 13px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
+              ${uiIcon("thermometer", 14)}
+              <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314: -20°C ila +50°C)</span>
             </div>
             <span class="badge badge-info">
               Tasarım Ortam Sıcaklığı: ${proj.inputs?.ambient_temp ?? proj.inputs?.t_amb ?? 19}°C • Rakım: ${proj.inputs?.altitude ?? 0} m
@@ -1418,10 +1435,11 @@ export function renderResultsView(container) {
     });
 
     function buildResultsPlotlyLayout(rawLayout, leftMargin = 50) {
+      const styles = getComputedStyle(document.documentElement);
       const isDark = ui.theme === "dark" || ui.theme === "engineering";
-      const bg = isDark ? (ui.theme === "engineering" ? "#1A2332" : "#1E293B") : "#FFFFFF";
-      const text = isDark ? "#E2E8F0" : "#1C1917";
-      const grid = isDark ? "#334155" : "#E5E7EB";
+      const bg = styles.getPropertyValue("--chart-bg").trim() || (isDark ? "#121B29" : "#FFFFFF");
+      const text = styles.getPropertyValue("--color-text").trim() || (isDark ? "#EDF2F7" : "#111827");
+      const grid = styles.getPropertyValue("--chart-grid").trim() || (isDark ? "#263549" : "#E5E7EB");
       return {
         ...(rawLayout || {}),
         title: undefined,

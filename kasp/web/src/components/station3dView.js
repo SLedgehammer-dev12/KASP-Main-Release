@@ -217,25 +217,25 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
 
   // Root DOM with LNG-style Glassmorphic HUD, Legend, Layer Controls & Pill Camera Bar
   container.innerHTML = `
-    <div id="station-3d-root" style="position: relative; width: 100%; height: 100%; min-height: 420px; overflow: hidden; background: #7aa0dc; border-radius: var(--radius-md); user-select: none; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+    <div id="station-3d-root" style="position: relative; width: 100%; height: 100%; min-height: 420px; overflow: hidden; background: var(--color-bg, #0B111B); border-radius: var(--radius-md); user-select: none; font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);">
       
       <style>
         #station-3d-root { container-type: inline-size; container-name: s3d; }
         #station-3d-root[data-inspect="1"] .hud-legend { display: none !important; }
         #station-3d-root.station-3d-expanded { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 9999 !important; border-radius: 0 !important; }
         #station-3d-root button { transition: filter 120ms ease, transform 120ms ease; }
-        #station-3d-root button:hover { filter: brightness(1.18); }
+        #station-3d-root button:hover { filter: brightness(1.15); }
         #station-3d-root button:active { transform: translateY(1px); }
-        #station-3d-root button:focus-visible { outline: 2px solid #facc15; outline-offset: 2px; }
+        #station-3d-root button:focus-visible { outline: 2px solid var(--color-primary, #38bdf8); outline-offset: 2px; }
         #station-3d-root .hud-presets, #station-3d-root .hud-toolbar { scrollbar-width: none; }
         #station-3d-root .hud-presets::-webkit-scrollbar, #station-3d-root .hud-toolbar::-webkit-scrollbar { display: none; }
-        @container s3d (max-width: 980px) {
+        @container s3d (max-width: 1180px) {
           .hud-legend { display: none !important; }
-          .hud-panel { min-width: 0 !important; max-width: 250px; font-size: 10px !important; padding: 8px 10px !important; }
-          .hud-toolbar { top: auto !important; bottom: 58px !important; flex-wrap: nowrap !important; overflow-x: auto; max-width: 96%; }
+          .hud-panel { min-width: 0 !important; max-width: 260px; font-size: 10px !important; padding: 8px 10px !important; }
+          .hud-toolbar { top: auto !important; bottom: 56px !important; flex-wrap: nowrap !important; overflow-x: auto; max-width: 96%; }
           .hud-toolbar button, .hud-presets button { white-space: nowrap; flex-shrink: 0; }
-          .hud-presets { flex-wrap: nowrap !important; overflow-x: auto; border-radius: 18px !important; }
-          #pipe-section-overlay { bottom: 108px !important; }
+          .hud-presets { flex-wrap: nowrap !important; overflow-x: auto; border-radius: 8px !important; }
+          #pipe-section-overlay { bottom: 106px !important; }
         }
         @container s3d (max-width: 620px) {
           .hud-panel .hud-extra { display: none !important; }
@@ -246,70 +246,70 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       <!-- WebGL Canvas Mount -->
       <div id="three-canvas-mount" style="width: 100%; height: 100%; min-height: 420px; cursor: grab;"></div>
 
-      <!-- Top-Left LNG-Style Telemetry HUD Panel -->
-      <div class="hud-panel" style="position: absolute; top: 12px; left: 12px; z-index: 20; background: rgba(14, 19, 28, 0.88); border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 11px 14px; min-width: 265px; backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,0.45); color: #e6edf3; font-size: 11px;">
-        <div style="font-size: 12px; font-weight: 700; color: #38bdf8; letter-spacing: 0.4px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 5px;">
-          <span>⚡ KOMPRESÖR İSTASYONU DİJİTAL İKİZ (3D)</span>
-          <span style="background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid #10b981; padding: 1px 6px; border-radius: 8px; font-size: 9px;">CANLI</span>
+      <!-- Top-Left Industrial Telemetry HUD Panel -->
+      <div class="hud-panel" style="position: absolute; top: 12px; left: 12px; z-index: 20; background: rgba(11, 17, 27, 0.90); border: 1px solid #263549; border-radius: 6px; padding: 10px 13px; min-width: 255px; backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,0.45); color: #EDF2F7; font-size: 11px;">
+        <div style="font-size: 11.5px; font-weight: 700; color: #38BDF8; letter-spacing: 0.4px; display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; border-bottom: 1px solid #263549; padding-bottom: 5px;">
+          <span>KOMPRESÖR İSTASYONU DİJİTAL İKİZ (3D)</span>
+          <span style="background: rgba(34,197,94,0.16); color: #4ADE80; border: 1px solid rgba(34,197,94,0.4); padding: 1px 6px; border-radius: 4px; font-size: 9px;">CANLI</span>
         </div>
-        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #94a3b8;">
+        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Ana Hat Giriş / Çıkış:</span>
-          <span style="font-family: monospace; font-weight: 600; color: #f8fafc;">${sm.suction_pressure_bar || 45} → ${sm.discharge_pressure_bar || 75} bar</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #EDF2F7;">${sm.suction_pressure_bar || 45} → ${sm.discharge_pressure_bar || 75} bar</span>
         </div>
-        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #94a3b8;">
+        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Süreç Sıcaklığı (Emiş/Çıkış):</span>
-          <span style="font-family: monospace; font-weight: 600; color: #f8fafc;">${sm.suction_temp_c || 15}°C → ${eq.air_coolers?.outlet_temp_c || 38}°C</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #EDF2F7;">${sm.suction_temp_c || 15}°C → ${eq.air_coolers?.outlet_temp_c || 38}°C</span>
         </div>
-        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #94a3b8;">
+        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Toplam Gaz Debisi:</span>
-          <span style="font-family: monospace; font-weight: 600; color: #facc15;">${sm.total_mass_flow_kgs || 180} kg/s (${sm.volumetric_flow_mmscmd || 22.1} MMSCMD)</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #FCD34D;">${sm.total_mass_flow_kgs || 180} kg/s (${sm.volumetric_flow_mmscmd || 22.1} MMSCMD)</span>
         </div>
-        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #94a3b8;">
+        <div style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Ünite Binaları & Güç:</span>
-          <span style="font-family: monospace; font-weight: 600; color: #38bdf8;">${numComps} Ünite (${(sm.total_power_mw / Math.max(1, eq.turbo_compressors?.operating_count || 1)).toFixed(1)} MW/ün • ${sm.total_power_mw || 24.5} MW)</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #38BDF8;">${numComps} Ünite (${(sm.total_power_mw / Math.max(1, eq.turbo_compressors?.operating_count || 1)).toFixed(1)} MW/ün • ${sm.total_power_mw || 24.5} MW)</span>
         </div>
-        <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #94a3b8;">
+        <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Yakıt Tüketimi (İstasyon):</span>
-          <span style="font-family: monospace; font-weight: 600; color: #10b981;">${((sm.total_power_mw || 24.5) * 195).toFixed(0)} kg/h (~${(((sm.total_power_mw || 24.5) * 195)/0.772).toFixed(0)} Sm³/h)</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${((sm.total_power_mw || 24.5) * 195).toFixed(0)} kg/h (~${(((sm.total_power_mw || 24.5) * 195)/0.772).toFixed(0)} Sm³/h)</span>
         </div>
-        <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #94a3b8;">
+        <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Filtreleme & Soğutma:</span>
-          <span style="font-family: monospace; font-weight: 600; color: #34d399;">${numCyclones} MFS • ${numFilters} CFS • ${numCoolerBays} Fan Bay</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${numCyclones} MFS • ${numFilters} CFS • ${numCoolerBays} Fan Bay</span>
         </div>
-        <div class="hud-extra" style="display: flex; justify-content: space-between; margin-top: 6px; padding-top: 5px; border-top: 1px dashed rgba(255,255,255,0.12); color: #94a3b8;">
+        <div class="hud-extra" style="display: flex; justify-content: space-between; margin-top: 6px; padding-top: 5px; border-top: 1px dashed #263549; color: #9FB0C7;">
           <span>Boru & Saha Standartı:</span>
-          <span style="font-family: monospace; font-weight: 600; color: #cbd5e1;">${escapeHtml(suctLine.nominal_size_in || '48"')} ASME B31.8 / API 617</span>
+          <span style="font-family: var(--font-mono, monospace); font-weight: 600; color: #CBD5E1;">${escapeHtml(suctLine.nominal_size_in || '48"')} ASME B31.8 / API 617</span>
         </div>
       </div>
 
       <!-- Top-Center Interactive Layer & Cutaway Controls -->
-      <div class="hud-toolbar" style="position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 6px; flex-wrap: wrap; background: rgba(14, 19, 28, 0.88); backdrop-filter: blur(8px); padding: 6px 10px; border-radius: 20px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 4px 16px rgba(0,0,0,0.35);">
-        <button id="btn-cutaway-mode" style="background: #0284c7; color: #fff; border: 1px solid #38bdf8; border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🏗️ Bina Kesiti: ${escapeHtml(cutawayUnitLabel)} (X-Ray)
+      <div class="hud-toolbar" role="toolbar" aria-label="3D Sahne Katman Kontrolleri" style="position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 5px; flex-wrap: wrap; background: rgba(11, 17, 27, 0.90); backdrop-filter: blur(8px); padding: 5px 8px; border-radius: 6px; border: 1px solid #263549; box-shadow: 0 4px 16px rgba(0,0,0,0.4);">
+        <button type="button" id="btn-cutaway-mode" aria-pressed="true" style="background: #0284c7; color: #fff; border: 1px solid #38bdf8; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Bina Kesiti: ${escapeHtml(cutawayUnitLabel)} (X-Ray)
         </button>
-        <button id="btn-toggle-pipe-labels" aria-pressed="${showPipeLabels ? "true" : "false"}" style="background: ${showPipeLabels ? "#7c3aed" : "#1e293b"}; color: ${showPipeLabels ? "#fff" : "#cbd5e1"}; border: 1px solid ${showPipeLabels ? "#c084fc" : "rgba(255,255,255,0.15)"}; border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
+        <button type="button" id="btn-toggle-pipe-labels" aria-pressed="${showPipeLabels ? "true" : "false"}" style="background: ${showPipeLabels ? "#0284c7" : "#182334"}; color: ${showPipeLabels ? "#fff" : "#9FB0C7"}; border: 1px solid ${showPipeLabels ? "#38bdf8" : "#263549"}; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
           ${escapeHtml(t(showPipeLabels ? "pipe_labels_on" : "pipe_labels_off", uiLang))}
         </button>
-        <button id="btn-toggle-envelopes" style="background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.15); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          📦 Bakım Hacimleri: Açık
+        <button type="button" id="btn-toggle-envelopes" aria-pressed="${showEnvelopes ? "true" : "false"}" style="background: ${showEnvelopes ? "#0284c7" : "#182334"}; color: ${showEnvelopes ? "#fff" : "#9FB0C7"}; border: 1px solid ${showEnvelopes ? "#38bdf8" : "#263549"}; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Bakım Hacimleri: Açık
         </button>
-        <button id="btn-toggle-particles" style="background: #059669; color: #fff; border: 1px solid #34d399; border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          💨 Akış Okları & Parçacıklar: Açık
+        <button type="button" id="btn-toggle-particles" aria-pressed="${showFlowParticles ? "true" : "false"}" style="background: #059669; color: #fff; border: 1px solid #34d399; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Akış Okları & Parçacıklar: Açık
         </button>
-        <button id="btn-pipe-cutaway-inspector" style="background: #b45309; color: #fff; border: 1px solid #fbbf24; border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🔬 180° Boru İçi Akış Kesiti
+        <button type="button" id="btn-pipe-cutaway-inspector" aria-pressed="false" style="background: #b45309; color: #fff; border: 1px solid #fbbf24; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          180° Boru İçi Akış Kesiti
         </button>
-        <button id="btn-theme-mode" style="background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.15); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          ☀️ Mod: CAD Gündüz
+        <button type="button" id="btn-theme-mode" aria-pressed="false" style="background: #182334; color: #EDF2F7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Mod: CAD Gündüz
         </button>
-        <button id="btn-toggle-3d-fullscreen" type="button" aria-pressed="false" title="${escapeHtml(t("btn_3d_fullscreen", uiLang))} (F)" style="background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.15); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          ⛶ ${escapeHtml(t("btn_3d_fullscreen", uiLang))}
+        <button id="btn-toggle-3d-fullscreen" type="button" aria-pressed="false" aria-label="${escapeHtml(t("btn_3d_fullscreen", uiLang))}" title="${escapeHtml(t("btn_3d_fullscreen", uiLang))} (F)" style="background: #182334; color: #EDF2F7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          ${escapeHtml(t("btn_3d_fullscreen", uiLang))}
         </button>
       </div>
 
       <!-- Top-Right CAD Legend Panel -->
-      <div class="hud-legend" style="position: absolute; top: 12px; right: 12px; z-index: 20; background: rgba(14, 19, 28, 0.88); border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 10px 13px; font-size: 10.5px; color: #cbd5e1; backdrop-filter: blur(8px); max-width: 252px;">
-        <div style="font-weight: 700; color: #94a3b8; margin-bottom: 5px; text-transform: uppercase; font-size: 9.5px; letter-spacing: 0.4px;">CAD Katman & Boru Sınır Lejantı</div>
+      <div class="hud-legend" style="position: absolute; top: 12px; right: 12px; z-index: 20; background: rgba(11, 17, 27, 0.90); border: 1px solid #263549; border-radius: 6px; padding: 10px 13px; font-size: 10.5px; color: #CBD5E1; backdrop-filter: blur(8px); max-width: 248px;">
+        <div style="font-weight: 700; color: #9FB0C7; margin-bottom: 5px; text-transform: uppercase; font-size: 9.5px; letter-spacing: 0.4px;">CAD Katman & Boru Sınır Lejantı</div>
         <div style="display: flex; align-items: center; gap: 7px; margin: 3px 0;"><span style="width: 14px; height: 5px; background: #e2d400; border: 1px solid #facc15; display: inline-block; border-radius: 2px;"></span><span>Ana Header (Suction/Discharge: ${escapeHtml(suctLine.nominal_size_in || '10"')})</span></div>
         <div style="display: flex; align-items: center; gap: 7px; margin: 3px 0;"><span style="width: 14px; height: 3px; background: #e2d400; display: inline-block; border-radius: 2px;"></span><span>Ekipman Branşmanları (${escapeHtml(compBranchLine.nominal_size_in || '10"')}/${escapeHtml(compDischargeBranchLine.nominal_size_in || '6"')})</span></div>
         <div style="display: flex; align-items: center; gap: 7px; margin: 3px 0;"><span style="width: 14px; height: 4px; background: #f59e0b; display: inline-block; border-radius: 2px;"></span><span>PIG-R ➔ TC ➔ PIG-L Sınır Plakaları</span></div>
@@ -321,14 +321,14 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       </div>
 
       <!-- Interactive In-Canvas Floating Equipment / Pipe Telemetry HUD Card -->
-      <div id="equip-telemetry-hud" style="display: none; position: absolute; top: 12px; right: 12px; z-index: 30; width: 356px; max-width: calc(100% - 24px); background: rgba(14, 19, 28, 0.94); border: 1px solid #38bdf8; border-radius: 10px; padding: 12px 14px; color: #f8fafc; backdrop-filter: blur(12px); box-shadow: 0 12px 36px rgba(0,0,0,0.65); font-size: 11px;">
+      <div id="equip-telemetry-hud" style="display: none; position: absolute; top: 12px; right: 12px; z-index: 30; width: 356px; max-width: calc(100% - 24px); background: rgba(11, 17, 27, 0.95); border: 1px solid #38bdf8; border-radius: 6px; padding: 12px 14px; color: #EDF2F7; backdrop-filter: blur(12px); box-shadow: 0 12px 36px rgba(0,0,0,0.65); font-size: 11px;">
       </div>
 
-      <!-- 180° Pipe Internal Flow Cutaway Mini-Inspector Overlay (from LNG pipe_3d_viewer.py) -->
-      <div id="pipe-section-overlay" style="display: none; position: absolute; bottom: 64px; left: 16px; z-index: 25; width: 490px; max-width: calc(100% - 32px); background: rgba(14, 19, 28, 0.94); border: 1px solid #fbbf24; border-radius: 10px; padding: 12px 14px; color: #f8fafc; backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0,0,0,0.6);">
-        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.12); padding-bottom: 6px; margin-bottom: 8px;">
-          <span style="font-size: 12px; font-weight: 700; color: #fbbf24;">🔬 180° Ana Header &amp; Sınır Kesit Analizi (ASME B36.10M / API 5L)</span>
-          <button id="btn-close-pipe-section" aria-label="180 derece boru kesit analizini kapat" style="background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 14px;">✕</button>
+      <!-- 180° Pipe Internal Flow Cutaway Mini-Inspector Overlay -->
+      <div id="pipe-section-overlay" style="display: none; position: absolute; bottom: 64px; left: 16px; z-index: 25; width: 490px; max-width: calc(100% - 32px); background: rgba(11, 17, 27, 0.95); border: 1px solid #fbbf24; border-radius: 6px; padding: 12px 14px; color: #EDF2F7; backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0,0,0,0.6);">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #263549; padding-bottom: 6px; margin-bottom: 8px;">
+          <span style="font-size: 12px; font-weight: 700; color: #fbbf24;">180° Ana Header &amp; Sınır Kesit Analizi (ASME B36.10M / API 5L)</span>
+          <button type="button" id="btn-close-pipe-section" aria-label="180 derece boru kesit analizini kapat" style="background: none; border: none; color: #9FB0C7; cursor: pointer; font-size: 14px;">✕</button>
         </div>
         <div style="font-size: 11px; line-height: 1.5; color: #cbd5e1;">
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Station Suction Header (L-102/105):</span><b style="color:#facc15;">${escapeHtml(suctLine.nominal_size_in || '10"')} • PIG-R Çıkışı ➔ TC Emiş Header Sonu</b></div>
@@ -339,38 +339,38 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Anti-Surge (ASV) / Recycle Header:</span><b style="color:#fff;">${escapeHtml(antiSurgeLine.nominal_size_in || '5"')} / ${escapeHtml(pLines.station_recycle?.nominal_size_in || '6"')} ➔ Suction Header</b></div>
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Gaz Soğutucu Giriş / Çıkış / TCV:</span><b style="color:#fff;">${escapeHtml(coolerInletLine.nominal_size_in || '6"')} / ${escapeHtml(coolerOutletLine.nominal_size_in || '6"')} / ${escapeHtml(coolerBypassLine.nominal_size_in || '3 1/2"')} (➔ Discharge Header)</b></div>
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Boru Malzemesi / Et Kalınlığı:</span><b style="color:#38bdf8;">${escapeHtml(suctLine.pipe_material || 'API 5L X70')} • t = ${escapeHtml(suctLine.wall_thickness_mm || 9.5)} mm (t_req: ${escapeHtml(suctLine.min_required_thickness_mm || 6.4)} mm)</b></div>
-          <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Ana Header Gaz Hızı &amp; EVR:</span><b style="color:#34d399;">${escapeHtml(suctLine.actual_velocity_ms || 14.8)} m/s (%${escapeHtml(suctLine.erosion_ratio_pct || 72.0)} EVR &lt; %100)</b></div>
-          <div style="margin-top: 6px; padding: 5px 8px; background: rgba(16,185,129,0.15); border: 1px solid #10b981; border-radius: 6px; color: #34d399; font-weight: 600; text-align: center;">
+          <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Ana Header Gaz Hızı &amp; EVR:</span><b style="color:#4ADE80;">${escapeHtml(suctLine.actual_velocity_ms || 14.8)} m/s (%${escapeHtml(suctLine.erosion_ratio_pct || 72.0)} EVR &lt; %100)</b></div>
+          <div style="margin-top: 6px; padding: 5px 8px; background: rgba(34,197,94,0.14); border: 1px solid rgba(34,197,94,0.4); border-radius: 4px; color: #4ADE80; font-weight: 600; text-align: center;">
             ✓ ANA HEADER EŞİTLİĞİ (${escapeHtml(suctLine.nominal_size_in || '10"')}) &amp; SINIR TANIMLARI DOĞRULANDI
           </div>
         </div>
       </div>
 
-      <!-- Bottom-Center LNG-Style Camera Preset Bar -->
-      <div class="hud-presets" style="position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; background: rgba(14, 19, 28, 0.92); border: 1px solid rgba(255,255,255,0.16); border-radius: 24px; padding: 6px 12px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; backdrop-filter: blur(8px); box-shadow: 0 6px 20px rgba(0,0,0,0.45); width: max-content; max-width: 96%;">
-        <button class="cam-preset-btn" data-cam="iso" style="background: #1f6feb; color: #fff; border: 1px solid #58a6ff; border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🌐 Genel Saha (CAD İzometrik)
+      <!-- Bottom-Center Camera Preset Bar -->
+      <div class="hud-presets" role="toolbar" aria-label="3D Kamera Önayarları" style="position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 20; background: rgba(11, 17, 27, 0.92); border: 1px solid #263549; border-radius: 6px; padding: 5px 8px; display: flex; gap: 5px; flex-wrap: wrap; justify-content: center; backdrop-filter: blur(8px); box-shadow: 0 6px 20px rgba(0,0,0,0.45); width: max-content; max-width: 96%;">
+        <button type="button" class="cam-preset-btn" data-cam="iso" aria-pressed="true" style="background: #0284c7; color: #fff; border: 1px solid #38bdf8; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Genel Saha (CAD İzometrik)
         </button>
-        <button class="cam-preset-btn" data-cam="top" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🛰️ Vaziyet Planı (Üst Bakış)
+        <button type="button" class="cam-preset-btn" data-cam="top" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Vaziyet Planı (Üst)
         </button>
-        <button class="cam-preset-btn" data-cam="compCutaway" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🏗️ ${cutawayUnitLabel} (İç Kesit & Vanalar)
+        <button type="button" class="cam-preset-btn" data-cam="compCutaway" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          ${escapeHtml(cutawayUnitLabel)} (İç Kesit & Vanalar)
         </button>
-        <button class="cam-preset-btn" data-cam="manifold" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🔀 Kolektör & U-Genleşme Döngüleri
+        <button type="button" class="cam-preset-btn" data-cam="manifold" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Kolektör & U-Döngüler
         </button>
-        <button class="cam-preset-btn" data-cam="filtration" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🧹 MFS & CFS Filtre Sahası
+        <button type="button" class="cam-preset-btn" data-cam="filtration" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          MFS & CFS Filtre Sahası
         </button>
-        <button class="cam-preset-btn" data-cam="cooler" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          ❄️ Gas Cooler & By-Pass
+        <button type="button" class="cam-preset-btn" data-cam="cooler" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Gas Cooler & By-Pass
         </button>
-        <button class="cam-preset-btn" data-cam="tiein" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🐷 Ana Hat & Pig Kovanları
+        <button type="button" class="cam-preset-btn" data-cam="tiein" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Ana Hat & Pig Kovanları
         </button>
-        <button class="cam-preset-btn" data-cam="control" style="background: #21262d; color: #c9d1d9; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;">
-          🏢 Kontrol & Yardımcı Binalar
+        <button type="button" class="cam-preset-btn" data-cam="control" aria-pressed="false" style="background: #182334; color: #9FB0C7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Kontrol & Yardımcı Binalar
         </button>
       </div>
 
@@ -436,13 +436,15 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     isCameraTransitioning = true;
     if (activeBtn) {
       container.querySelectorAll(".cam-preset-btn").forEach((b) => {
-        b.style.background = "#21262d";
-        b.style.color = "#c9d1d9";
-        b.style.borderColor = "rgba(255,255,255,0.12)";
+        b.style.background = "#182334";
+        b.style.color = "#9FB0C7";
+        b.style.borderColor = "#263549";
+        b.setAttribute("aria-pressed", "false");
       });
-      activeBtn.style.background = "#1f6feb";
+      activeBtn.style.background = "#0284c7";
       activeBtn.style.color = "#ffffff";
-      activeBtn.style.borderColor = "#58a6ff";
+      activeBtn.style.borderColor = "#38bdf8";
+      activeBtn.setAttribute("aria-pressed", "true");
     }
   }
 
@@ -3955,16 +3957,19 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   container.querySelector("#btn-cutaway-mode")?.addEventListener("click", (e) => {
     if (cutawayMode === "unitCutaway" || cutawayMode === "unit4") {
       cutawayMode = "all";
-      e.currentTarget.textContent = "🏗️ Bina Kesiti: Tüm Binalar (X-Ray)";
+      e.currentTarget.textContent = "Bina Kesiti: Tüm Binalar (X-Ray)";
       e.currentTarget.style.background = "#0284c7";
+      e.currentTarget.style.borderColor = "#38bdf8";
     } else if (cutawayMode === "all") {
       cutawayMode = "none";
-      e.currentTarget.textContent = "🏠 Bina Kesiti: Tümü Kapalı";
-      e.currentTarget.style.background = "#1e293b";
+      e.currentTarget.textContent = "Bina Kesiti: Tümü Kapalı";
+      e.currentTarget.style.background = "#182334";
+      e.currentTarget.style.borderColor = "#263549";
     } else {
       cutawayMode = "unitCutaway";
-      e.currentTarget.textContent = `🏗️ Bina Kesiti: ${cutawayUnitLabel} (X-Ray)`;
+      e.currentTarget.textContent = `Bina Kesiti: ${cutawayUnitLabel} (X-Ray)`;
       e.currentTarget.style.background = "#0284c7";
+      e.currentTarget.style.borderColor = "#38bdf8";
     }
     applyCutawayState();
   });
@@ -3973,10 +3978,10 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   function syncPipeLabelsButton() {
     const lblBtn = container.querySelector("#btn-toggle-pipe-labels");
     if (!lblBtn) return;
-    lblBtn.textContent = `🏷️ ${t(showPipeLabels ? "pipe_labels_on" : "pipe_labels_off", uiLang)}`;
-    lblBtn.style.background = showPipeLabels ? "#7c3aed" : "#1e293b";
-    lblBtn.style.color = showPipeLabels ? "#fff" : "#cbd5e1";
-    lblBtn.style.borderColor = showPipeLabels ? "#c084fc" : "rgba(255,255,255,0.15)";
+    lblBtn.textContent = t(showPipeLabels ? "pipe_labels_on" : "pipe_labels_off", uiLang);
+    lblBtn.style.background = showPipeLabels ? "#0284c7" : "#182334";
+    lblBtn.style.color = showPipeLabels ? "#fff" : "#9FB0C7";
+    lblBtn.style.borderColor = showPipeLabels ? "#38bdf8" : "#263549";
   }
   container.querySelector("#btn-toggle-pipe-labels")?.addEventListener("click", () => {
     showPipeLabels = !showPipeLabels;
@@ -3989,8 +3994,9 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   container.querySelector("#btn-toggle-envelopes")?.addEventListener("click", (e) => {
     showEnvelopes = !showEnvelopes;
     envelopeMeshes.forEach((m) => (m.visible = showEnvelopes));
-    e.currentTarget.textContent = showEnvelopes ? "📦 Bakım Hacimleri: Açık" : "📦 Bakım Hacimleri: Gizli";
-    e.currentTarget.style.background = showEnvelopes ? "#0284c7" : "#1e293b";
+    e.currentTarget.textContent = showEnvelopes ? "Bakım Hacimleri: Açık" : "Bakım Hacimleri: Gizli";
+    e.currentTarget.style.background = showEnvelopes ? "#0284c7" : "#182334";
+    e.currentTarget.style.borderColor = showEnvelopes ? "#38bdf8" : "#263549";
   });
 
   // Flow Arrows & Particles Toggle
@@ -3999,9 +4005,10 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     flowArrowMeshes.forEach((m) => (m.visible = showFlowParticles));
     flowParticleMeshes.forEach((m) => (m.visible = showFlowParticles));
     e.currentTarget.textContent = showFlowParticles
-      ? "💨 Akış Okları & Parçacıklar: Açık"
-      : "💨 Akış Okları & Parçacıklar: Gizli";
-    e.currentTarget.style.background = showFlowParticles ? "#059669" : "#1e293b";
+      ? "Akış Okları & Parçacıklar: Açık"
+      : "Akış Okları & Parçacıklar: Gizli";
+    e.currentTarget.style.background = showFlowParticles ? "#059669" : "#182334";
+    e.currentTarget.style.borderColor = showFlowParticles ? "#34d399" : "#263549";
   });
 
   // 180° Pipe Cutaway Inspector Popup Toggle
@@ -4018,20 +4025,20 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     if (pipeOverlay) pipeOverlay.style.display = "none";
   });
 
-  // Day (CAD Plant 3D) / Night (LNG Dark HUD) Theme Switcher
+  // Day (CAD Plant 3D) / Night (Dark HUD) Theme Switcher
   function applyTheme(mode) {
     themeMode = mode;
     const isNight = themeMode === "night";
     scene.background.copy(isNight ? nightSkyColor : cadSkyColor);
     scene.fog.color.copy(isNight ? nightSkyColor : cadSkyColor);
-    if (rootEl) rootEl.style.background = isNight ? "#090d16" : "#7aa0dc";
+    if (rootEl) rootEl.style.background = isNight ? "#0B111B" : "#7aa0dc";
     matProcessGround.color.setHex(isNight ? 0x131c2e : 0xcbe0f9);
     matSouthConcrete.color.setHex(isNight ? 0x1e293b : 0xc4c8ce);
     ambientLight.intensity = isNight ? 0.38 : 0.78;
     sunLight.intensity = isNight ? 0.65 : 1.15;
     const themeBtn = container.querySelector("#btn-theme-mode");
     if (themeBtn) {
-      themeBtn.textContent = isNight ? "🌙 Mod: Gece (Koyu HUD)" : "☀️ Mod: CAD Gündüz";
+      themeBtn.textContent = isNight ? "Mod: Gece (Koyu HUD)" : "Mod: CAD Gündüz";
     }
   }
 
@@ -4051,8 +4058,8 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     envelopeMeshes.forEach((m) => (m.visible = false));
     const envBtn = container.querySelector("#btn-toggle-envelopes");
     if (envBtn) {
-      envBtn.textContent = "📦 Bakım Hacimleri: Gizli";
-      envBtn.style.background = "#1e293b";
+      envBtn.textContent = "Bakım Hacimleri: Gizli";
+      envBtn.style.background = "#182334";
     }
   }
   if (!showFlowParticles) {
@@ -4060,8 +4067,8 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     flowParticleMeshes.forEach((m) => (m.visible = false));
     const partBtn = container.querySelector("#btn-toggle-particles");
     if (partBtn) {
-      partBtn.textContent = "💨 Akış Okları & Parçacıklar: Gizli";
-      partBtn.style.background = "#1e293b";
+      partBtn.textContent = "Akış Okları & Parçacıklar: Gizli";
+      partBtn.style.background = "#182334";
     }
   }
   applyCutawayState();

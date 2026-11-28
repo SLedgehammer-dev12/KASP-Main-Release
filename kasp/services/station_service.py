@@ -1918,6 +1918,7 @@ def calculate_station_process_model(
             return None
         return s
 
+    common_header_pipe_choice = _clean_pipe_choice(inputs.get("common_header_pipe_size"))
     cyclone_inlet_pipe_choice = _clean_pipe_choice(inputs.get("cyclone_inlet_pipe_size"))
     cyclone_outlet_pipe_choice = _clean_pipe_choice(inputs.get("cyclone_outlet_pipe_size"))
     filter_inlet_pipe_choice = _clean_pipe_choice(inputs.get("filter_inlet_pipe_size"))
@@ -1950,6 +1951,7 @@ def calculate_station_process_model(
         gas_comp=gas_comp,
         eos_model=eos_key,
         thermo_solver=solver,
+        common_header_nominal=common_header_pipe_choice,
         cyclone_inlet_nominal=cyclone_inlet_pipe_choice,
         cyclone_outlet_nominal=cyclone_outlet_pipe_choice,
         filter_inlet_nominal=filter_inlet_pipe_choice,
@@ -2216,10 +2218,15 @@ def calculate_station_process_model(
     }
 
     nodes_by_id = {n["id"]: n for n in nodes}
-    equalized_hdr_keys = ("suction_header", "comp_suction_header", "unit_discharge_header", "discharge_header")
+    hdr_rule = station_piping.get("header_sizing_rule") or {}
+    equalized_hdr_keys = tuple(
+        hdr_rule.get("equalized_headers")
+        or ("suction_header", "comp_suction_header", "unit_discharge_header", "discharge_header")
+    )
     common_hdr_nps_set = {p_lines[k]["nominal_key"] for k in equalized_hdr_keys if k in p_lines}
     common_hdr_nps = p_lines["suction_header"]["nominal_size_in"]
     gov_hdr_key = p_lines["suction_header"].get("governing_header_key") or "suction_header"
+    is_manual_common_hdr = hdr_rule.get("mode") == "manual"
 
     p_atm_src = site_ambient["p_atm_source"]
     t_amb_src = site_ambient["ambient_temp_source"]
@@ -2368,11 +2375,15 @@ def calculate_station_process_model(
                         "label": "Uygulanan Nihai Hat Çapı",
                         "value": l_val.get("nominal_size_in"),
                         "unit": "NPS",
-                        "source": "station_3d_calc",
+                        "source": "user_input" if (is_common_hdr and is_manual_common_hdr) else "station_3d_calc",
                         "origin_detail": (
-                            f"Ortak Header Kuralı: Ekipman bağlantıları hariç tüm header'ların en büyüğü ({common_hdr_nps}, belirleyici: {gov_hdr_key})"
-                            if is_common_hdr
-                            else "Ekipman Bağlantı Borulaması: Kendi debi ve hız sınırına göre tekil hesaplanan çap"
+                            f"3D Sekmesi Kullanıcı Ortak Header Seçimi ({common_hdr_nps})"
+                            if (is_common_hdr and is_manual_common_hdr)
+                            else (
+                                f"Ortak Header Kuralı: Ekipman bağlantıları hariç tüm header'ların en büyüğü ({common_hdr_nps}, belirleyici: {gov_hdr_key})"
+                                if is_common_hdr
+                                else "Ekipman Bağlantı Borulaması: Kendi debi ve hız sınırına göre tekil hesaplanan çap"
+                            )
                         ),
                     },
                 ],
@@ -2424,12 +2435,17 @@ def calculate_station_process_model(
             },
             "headers_equalized_to_max_nps": {
                 "verified": len(common_hdr_nps_set) == 1,
+                "mode": hdr_rule.get("mode", "auto"),
                 "common_nominal_size_in": common_hdr_nps,
+                "auto_nominal_size_in": hdr_rule.get("auto_nominal_size_in"),
                 "governing_header_key": gov_hdr_key,
                 "max_velocity_ms": round(max_velocity_ms, 2),
                 "equalized_headers": list(equalized_hdr_keys),
                 "summary_tr": (
-                    f"Ekipman bağlantı borulaması hariç tüm header hesapları içindeki en büyük çap ({common_hdr_nps}, "
+                    f"Kullanıcı seçimiyle ana hatlar ve ortak header'lar ({', '.join(equalized_hdr_keys)}) "
+                    f"{common_hdr_nps} çapına sabitlenmiştir (gerçek ID ve hız sınırına göre hidrolik/gerilme yenilendi)."
+                    if is_manual_common_hdr
+                    else f"Ekipman bağlantı borulaması hariç tüm header hesapları içindeki en büyük çap ({common_hdr_nps}, "
                     f"belirleyici: {gov_hdr_key}) Station Suction, Unit Suction, Unit Discharge ve Station Discharge "
                     f"header'larına ortak olarak atanmıştır (v_max = {max_velocity_ms:.1f} m/s)."
                 ),

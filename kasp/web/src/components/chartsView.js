@@ -4,18 +4,21 @@
  * Supports zoom, pan, hover tooltips, and theme updates.
  */
 
-import { icon } from "../../vendor/icons.js";
+import { uiIcon } from "../utils/uiIcons.js";
 import { projectStore } from "../store/projectStore.js";
 import { uiStore } from "../store/uiStore.js";
+import { t } from "../i18n/locales.js";
 
 export function renderChartsView(container) {
   let lastChartsRef = null;
   let lastTheme = null;
+  let lastLang = null;
   let renderFrameId = null;
 
   function update() {
     const proj = projectStore.getState();
     const ui = uiStore.getState();
+    const lang = ui.lang || "tr";
     const charts = proj.charts;
 
     if (!charts) {
@@ -26,61 +29,41 @@ export function renderChartsView(container) {
       return;
     }
 
-    if (charts === lastChartsRef && ui.theme === lastTheme) {
-      return; // Chart data and theme are unchanged, avoid DOM & Plotly thrashing
+    if (charts === lastChartsRef && ui.theme === lastTheme && lang === lastLang) {
+      return; // Chart data, theme and lang are unchanged, avoid DOM & Plotly thrashing
     }
     lastChartsRef = charts;
     lastTheme = ui.theme;
+    lastLang = lang;
 
     if (renderFrameId) {
       cancelAnimationFrame(renderFrameId);
       renderFrameId = null;
     }
 
-    container.querySelector("#btn-charts-reset-zoom")?.addEventListener("click", () => {
-      if (!window.Plotly) return;
-      ["chart-envelope", "chart-turbine-derate", "chart-ts", "chart-pv", "chart-hs", "chart-kz", "chart-stage"].forEach((id) => {
-        const el = container.querySelector(`#${id}`);
-        if (el && el.data) {
-          try {
-            window.Plotly.relayout(el, { "xaxis.autorange": true, "yaxis.autorange": true });
-          } catch (_) {}
-        }
-      });
-    });
-
-    container.querySelector("#btn-charts-download-png")?.addEventListener("click", () => {
-      if (!window.Plotly) return;
-      const el = container.querySelector("#chart-envelope");
-      if (el && el.data) {
-        try {
-          window.Plotly.downloadImage(el, { format: "png", width: 1200, height: 700, filename: "kasp_operating_envelope" });
-        } catch (_) {}
-      }
-    });
-
     container.innerHTML = `
       <div class="card" style="margin-top: 16px;">
         <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
           <div class="card-title">
-            ${icon("barChart", 16, "text-primary")}
-            <span>Termodinamik Grafikler ve Mimari Analiz</span>
+            ${uiIcon("barChart", 16, "text-primary")}
+            <span>${t("charts_section_title", lang)}</span>
           </div>
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
             <span style="font-size: 11px; color: var(--color-text-secondary);">
-              Plotly.js Etkileşimli Zoom &amp; Pan Aktif
+              Plotly.js Zoom &amp; Pan
             </span>
-            <button type="button" id="btn-charts-reset-zoom" class="btn btn-sm" title="Tüm grafiklerin yakınlaştırmasını sıfırla">Zoom Sıfırla</button>
-            <button type="button" id="btn-charts-download-png" class="btn btn-sm" title="Çalışma Zarfı grafiğini PNG olarak indir">PNG İndir</button>
+            <button type="button" id="btn-charts-reset-zoom" class="btn btn-sm" title="${t("charts_zoom_reset", lang)}">${t("charts_zoom_reset", lang)}</button>
+            <button type="button" id="btn-charts-download-png" class="btn btn-sm" title="${t("charts_png_download", lang)}">${t("charts_png_download", lang)}</button>
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px;">
           <!-- Operating Envelope & Anti-Surge Map (API 617 / ASME PTC 10) -->
           <div class="card" style="padding: 12px; grid-column: 1 / -1;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <div style="font-weight: 700; font-size: 13px; color: var(--color-primary);">
-                🌀 Kompresör Aerodinamik Çalışma Zarfı & Anti-Surge Haritası (API 617 / ASME PTC 10)
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+              <div style="font-weight: 700; font-size: 13px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
+                ${uiIcon("gauge", 14)}
+                <span>Kompresör Aerodinamik Çalışma Zarfı & Anti-Surge Haritası (API 617 / ASME PTC 10)</span>
               </div>
               <span class="badge badge-success" id="badge-envelope-status">
                 Surge Emniyet Marjı: +%${charts.operating_envelope?.operating_point?.surge_margin_pct || 47.1} (Güvenli Bölge)
@@ -127,9 +110,10 @@ export function renderChartsView(container) {
 
           <!-- Turbine ISO 2314 Ambient Derate Curves -->
           <div class="card" style="padding: 12px; grid-column: 1 / -1;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-              <div style="font-weight: 700; font-size: 12px; color: var(--color-primary);">
-                🌡️ Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314)
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+              <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
+                ${uiIcon("thermometer", 14)}
+                <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314)</span>
               </div>
               <span class="badge badge-info">
                 Tasarım Ortam Sıcaklığı: ${charts.turbine_derate?.site_temp_c || 19}°C • Gereken Güç: ${Math.round(charts.turbine_derate?.required_power_kw || 2500).toLocaleString('tr-TR')} kW
@@ -142,11 +126,12 @@ export function renderChartsView(container) {
           ${
             charts.power_sankey
               ? `<div class="card" style="padding: 12px; grid-column: 1 / -1;">
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                    <div style="font-weight: 700; font-size: 12px; color: var(--color-primary);">
-                      ⚡ İstasyon Enerji ve Güç Akış Diyagramı (Sankey - API 617 / ASME)
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+                    <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
+                      ${uiIcon("zap", 14)}
+                      <span>İstasyon Enerji ve Güç Akış Diyagramı (Sankey - API 617 / ASME)</span>
                     </div>
-                    <span class="badge badge-success">Yakıt Isıl Girişi ➔ Faydalı Gaz Gücü</span>
+                    <span class="badge badge-success">Yakıt Isıl Girişi → Faydalı Gaz Gücü</span>
                   </div>
                   <div id="chart-sankey" style="width: 100%; height: 320px;"></div>
                  </div>`
@@ -165,6 +150,28 @@ export function renderChartsView(container) {
         }
       </div>
     `;
+
+    container.querySelector("#btn-charts-reset-zoom")?.addEventListener("click", () => {
+      if (!window.Plotly) return;
+      ["chart-envelope", "chart-turbine-derate", "chart-ts", "chart-pv", "chart-hs", "chart-kz", "chart-stage"].forEach((id) => {
+        const el = container.querySelector(`#${id}`);
+        if (el && el.data) {
+          try {
+            window.Plotly.relayout(el, { "xaxis.autorange": true, "yaxis.autorange": true });
+          } catch (_) {}
+        }
+      });
+    });
+
+    container.querySelector("#btn-charts-download-png")?.addEventListener("click", () => {
+      if (!window.Plotly) return;
+      const el = container.querySelector("#chart-envelope");
+      if (el && el.data) {
+        try {
+          window.Plotly.downloadImage(el, { format: "png", width: 1200, height: 700, filename: "kasp_operating_envelope" });
+        } catch (_) {}
+      }
+    });
 
     // Stagger Plotly rendering across successive animation frames
     // This gives the browser event loop time to breathe and prevents UI thread freezing
@@ -197,10 +204,15 @@ export function renderChartsView(container) {
     const elem = container.querySelector(`#${elemId}`);
     if (!elem) return;
 
+    const styles = getComputedStyle(document.documentElement);
     const isDark = theme === "dark" || theme === "engineering";
-    const bg = isDark ? (theme === "engineering" ? "#1A2332" : "#1E293B") : "#FFFFFF";
-    const text = isDark ? "#E2E8F0" : "#1C1917";
-    const grid = isDark ? "#334155" : "#E5E7EB";
+    const bg = styles.getPropertyValue("--chart-bg").trim() || (isDark ? "#121B29" : "#FFFFFF");
+    const text = styles.getPropertyValue("--color-text").trim() || (isDark ? "#EDF2F7" : "#111827");
+    const grid = styles.getPropertyValue("--chart-grid").trim() || (isDark ? "#263549" : "#E5E7EB");
+    const primaryColor = styles.getPropertyValue("--color-primary").trim() || "#0284c7";
+    const successColor = styles.getPropertyValue("--color-success").trim() || "#22c55e";
+    const warningColor = styles.getPropertyValue("--color-warning").trim() || "#f59e0b";
+    const dangerColor = styles.getPropertyValue("--color-danger").trim() || "#ef4444";
 
     let traces = payload.data || [];
     let customLayout = payload.layout || {};
@@ -336,7 +348,7 @@ export function renderChartsView(container) {
         };
       } else if (payload.categories && payload.series) {
         // Turbine Radar
-        const colors = ["#0284c7", "#10b981", "#f59e0b", "#8b5cf6"];
+        const colors = [primaryColor, successColor, warningColor, "#0ea5e9"];
         traces = payload.series.map((s, idx) => ({
           type: "scatterpolar",
           r: [...s.values, s.values[0]],
@@ -359,9 +371,9 @@ export function renderChartsView(container) {
             node: {
               pad: 14,
               thickness: 18,
-              line: { color: isDark ? "#475569" : "#cbd5e1", width: 0.5 },
+              line: { color: grid, width: 0.5 },
               label: payload.nodes.map((n) => n.name),
-              color: ["#f59e0b", "#ef4444", "#0284c7", "#f97316", "#10b981", "#8b5cf6", "#06b6d4"],
+              color: [warningColor, dangerColor, primaryColor, "#f97316", successColor, "#0ea5e9", "#06b6d4"],
             },
             link: {
               source: payload.links.map((l) => l.source),
@@ -408,6 +420,7 @@ export function renderChartsView(container) {
   }
 
   projectStore.subscribe(update);
+  uiStore.subscribe(update);
   window.addEventListener("kasp:theme-changed", update);
 
   let resizeTimer = null;

@@ -4,7 +4,7 @@
  * Built with selective DOM updates and automatic engineering unit conversions.
  */
 
-import { icon } from "../../vendor/icons.js";
+import { uiIcon } from "../utils/uiIcons.js";
 import {
   projectStore,
   updateInput,
@@ -92,14 +92,15 @@ function buildModelRecHtml(rec, inp) {
   const summaryTitle = rec.reason || "Akıllı Termodinamik Öneri";
 
   return `
-    <div style="padding: 9px 10px; border-radius: var(--radius-sm); background: ${isAllMatch ? "rgba(16, 185, 129, 0.08)" : "rgba(2, 132, 199, 0.08)"}; border: 1px solid ${isAllMatch ? "rgba(16, 185, 129, 0.30)" : "rgba(2, 132, 199, 0.30)"}; font-size: 11px;">
+    <div style="padding: 9px 10px; border-radius: var(--radius-sm); background: ${isAllMatch ? "var(--color-success-bg)" : "var(--color-primary-bg)"}; border: 1px solid ${isAllMatch ? "var(--color-success-border)" : "var(--color-primary-border, var(--color-border))"}; font-size: 11px;">
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px;">
-        <strong style="color: ${isAllMatch ? "#10b981" : "var(--color-primary)"};">
-          ⚡ ${escapeHtml(recEos.toUpperCase())} • ${escapeHtml(rec.recommended_method || recMethodPrefix)}
+        <strong style="display: inline-flex; align-items: center; gap: 5px; color: ${isAllMatch ? "var(--color-success-text)" : "var(--color-primary)"};">
+          ${uiIcon("zap", 12)}
+          <span>${escapeHtml(recEos.toUpperCase())} • ${escapeHtml(rec.recommended_method || recMethodPrefix)}</span>
         </strong>
         ${
           isAllMatch
-            ? `<span class="badge badge-success" style="font-size: 9px;">Aktif Model Uyumlu ✓</span>`
+            ? `<span class="badge badge-success" style="font-size: 9px;">Aktif Model Uyumlu</span>`
             : `<button type="button" id="btn-apply-model-rec" class="btn btn-sm btn-primary" style="padding: 2px 8px; font-size: 10px;">Öneriyi Uygula</button>`
         }
       </div>
@@ -120,6 +121,7 @@ function formatEquivalentHeatRate(thermEffPct) {
 export function renderDesignSidebar(container) {
   let openSteps = { 1: true, 2: true, 3: true, 4: false, 5: false };
   let isBuilt = false;
+  let lastLang = uiStore.getState().lang || "tr";
 
   function bindModelRecApply() {
     const applyBtn = container.querySelector("#btn-apply-model-rec");
@@ -280,11 +282,11 @@ export function renderDesignSidebar(container) {
       <!-- Presets & Accordion Quick-Control Bar -->
       <div style="padding: 8px 12px; background: var(--color-bg); border-bottom: 1px solid var(--color-border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;">
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0;">
-          <span style="font-size: 11px; font-weight: 600; color: var(--color-text-secondary); white-space: nowrap;">Önayarlar:</span>
-          <button class="btn btn-sm btn-preset" data-preset="natural_gas" title="Doğalgaz Boru Hattı">⚡ Doğalgaz</button>
-          <button class="btn btn-sm btn-preset" data-preset="lng_boiloff" title="LNG Boil-Off Kriyojenik">❄️ LNG</button>
-          <button class="btn btn-sm btn-preset" data-preset="co2_injection" title="CO2 Enjeksiyon">🌿 CO₂</button>
-          <button class="btn btn-sm btn-preset" data-preset="hydrogen_blend" title="Hidrojen Karışımı">⚡ H₂</button>
+          <span style="font-size: 11px; font-weight: 600; color: var(--color-text-secondary); white-space: nowrap;">${escapeHtml(t("presets_label", ui.lang))}</span>
+          <button type="button" class="btn btn-sm btn-preset" data-preset="natural_gas" title="Doğalgaz Boru Hattı">${uiIcon("flame", 12)} <span>${escapeHtml(t("preset_natural_gas", ui.lang))}</span></button>
+          <button type="button" class="btn btn-sm btn-preset" data-preset="lng_boiloff" title="LNG Boil-Off Kriyojenik">${uiIcon("snowflake", 12)} <span>${escapeHtml(t("preset_lng_boiloff", ui.lang))}</span></button>
+          <button type="button" class="btn btn-sm btn-preset" data-preset="co2_injection" title="CO2 Enjeksiyon">${uiIcon("leaf", 12)} <span>${escapeHtml(t("preset_co2_injection", ui.lang))}</span></button>
+          <button type="button" class="btn btn-sm btn-preset" data-preset="hydrogen_blend" title="Hidrojen Karışımı">${uiIcon("zap", 12)} <span>${escapeHtml(t("preset_hydrogen_blend", ui.lang))}</span></button>
         </div>
         <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
           <button
@@ -308,8 +310,9 @@ export function renderDesignSidebar(container) {
       <div style="flex: 1; overflow-y: auto;">
         <!-- Step 1: Process Conditions -->
         <div class="step-section">
-          <div class="step-header" data-step="1">
+          <button type="button" class="step-header" data-step="1" aria-expanded="${openSteps[1] ? "true" : "false"}" aria-controls="step-panel-1">
             <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="step-chevron">${uiIcon("chevronRight", 13)}</span>
               <span class="step-badge">1</span>
               <span>${t("step_process", ui.lang)}</span>
             </div>
@@ -318,17 +321,17 @@ export function renderDesignSidebar(container) {
               <span id="sidebar-pr-badge" class="badge ${prClass}" style="${live.pr ? '' : 'display:none;'}">${prText}</span>
               <span id="sidebar-dp-badge" class="badge ${dpClass}" style="${live.delta_p_bar ? '' : 'display:none;'}">${dpText}</span>
             </div>
-          </div>
+          </button>
           ${
             openSteps[1]
               ? `
-              <div class="step-content">
+              <div class="step-content" id="step-panel-1">
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                   <div class="form-group">
-                    <label class="form-label">Giriş Basıncı (P_in)</label>
+                    <label class="form-label" for="inp-p-in">${escapeHtml(t("label_p_in", ui.lang))}</label>
                     <div class="form-control-row">
-                      <input type="number" step="0.1" class="form-input has-addon inp-field" data-field="p_in" value="${inp.p_in}" />
-                      <select class="form-select input-addon-select inp-field" data-field="p_in_unit">
+                      <input id="inp-p-in" type="number" step="0.1" class="form-input has-addon inp-field" data-field="p_in" value="${inp.p_in}" />
+                      <select class="form-select input-addon-select inp-field" data-field="p_in_unit" aria-label="${escapeHtml(t("label_p_in", ui.lang))} birimi">
                         <option value="bar(a)" ${inp.p_in_unit === 'bar(a)' ? 'selected' : ''}>bar(a)</option>
                         <option value="bar(g)" ${inp.p_in_unit === 'bar(g)' ? 'selected' : ''}>bar(g)</option>
                         <option value="kPa" ${inp.p_in_unit === 'kPa' ? 'selected' : ''}>kPa</option>
@@ -338,10 +341,10 @@ export function renderDesignSidebar(container) {
                   </div>
 
                   <div class="form-group">
-                    <label class="form-label">Çıkış Basıncı (P_out)</label>
+                    <label class="form-label" for="inp-p-out">${escapeHtml(t("label_p_out", ui.lang))}</label>
                     <div class="form-control-row">
-                      <input type="number" step="0.1" class="form-input has-addon inp-field" data-field="p_out" value="${inp.p_out}" />
-                      <select class="form-select input-addon-select inp-field" data-field="p_out_unit">
+                      <input id="inp-p-out" type="number" step="0.1" class="form-input has-addon inp-field" data-field="p_out" value="${inp.p_out}" />
+                      <select class="form-select input-addon-select inp-field" data-field="p_out_unit" aria-label="${escapeHtml(t("label_p_out", ui.lang))} birimi">
                         <option value="bar(a)" ${inp.p_out_unit === 'bar(a)' ? 'selected' : ''}>bar(a)</option>
                         <option value="bar(g)" ${inp.p_out_unit === 'bar(g)' ? 'selected' : ''}>bar(g)</option>
                         <option value="kPa" ${inp.p_out_unit === 'kPa' ? 'selected' : ''}>kPa</option>
@@ -351,10 +354,10 @@ export function renderDesignSidebar(container) {
                   </div>
 
                   <div class="form-group">
-                    <label class="form-label">Giriş Sıcaklığı (T_in)</label>
+                    <label class="form-label" for="inp-t-in">${escapeHtml(t("label_t_in", ui.lang))}</label>
                     <div class="form-control-row">
-                      <input type="number" step="0.1" class="form-input has-addon inp-field" data-field="t_in" value="${inp.t_in}" />
-                      <select class="form-select input-addon-select inp-field" data-field="t_in_unit">
+                      <input id="inp-t-in" type="number" step="0.1" class="form-input has-addon inp-field" data-field="t_in" value="${inp.t_in}" />
+                      <select class="form-select input-addon-select inp-field" data-field="t_in_unit" aria-label="${escapeHtml(t("label_t_in", ui.lang))} birimi">
                         <option value="°C" ${inp.t_in_unit === '°C' ? 'selected' : ''}>°C</option>
                         <option value="K" ${inp.t_in_unit === 'K' ? 'selected' : ''}>K</option>
                         <option value="°F" ${inp.t_in_unit === '°F' ? 'selected' : ''}>°F</option>
@@ -363,10 +366,10 @@ export function renderDesignSidebar(container) {
                   </div>
 
                   <div class="form-group">
-                    <label class="form-label">Akış Debisi (m_dot / Q)</label>
+                    <label class="form-label" for="inp-flow">${escapeHtml(t("label_flow", ui.lang))}</label>
                     <div class="form-control-row">
-                      <input type="number" step="0.1" class="form-input has-addon inp-field" data-field="flow" value="${inp.flow}" />
-                      <select class="form-select input-addon-select inp-field" data-field="flow_unit">
+                      <input id="inp-flow" type="number" step="0.1" class="form-input has-addon inp-field" data-field="flow" value="${inp.flow}" />
+                      <select class="form-select input-addon-select inp-field" data-field="flow_unit" aria-label="${escapeHtml(t("label_flow", ui.lang))} birimi">
                         <option value="kg/s" ${inp.flow_unit === 'kg/s' ? 'selected' : ''}>kg/s</option>
                         <option value="Sm³/h" ${inp.flow_unit === 'Sm³/h' ? 'selected' : ''}>Sm³/h</option>
                         <option value="Nm³/h" ${inp.flow_unit === 'Nm³/h' ? 'selected' : ''}>Nm³/h</option>
@@ -379,7 +382,7 @@ export function renderDesignSidebar(container) {
 
                   <div class="form-group" style="grid-column: span 2;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                      <label class="form-label" style="margin-bottom: 0;">Ünite Sayısı (N Çalışan + 1 Yedek)</label>
+                      <label class="form-label" for="inp-num-units" style="margin-bottom: 0;">${escapeHtml(t("label_num_units", ui.lang))}</label>
                       <span class="badge badge-info" id="sidebar-unit-flow-badge" style="font-size: 10px;">
                         ${(Number(inp.flow || 0) / Math.max(1, Number(inp.num_units) || 1)).toFixed(1)} ${inp.flow_unit || 'kg/s'} / çalışan ünite
                       </span>
@@ -397,15 +400,15 @@ export function renderDesignSidebar(container) {
                     </div>
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="inp-num-stages">Kademe Sayısı</label>
+                    <label class="form-label" for="inp-num-stages">${escapeHtml(t("label_num_stages", ui.lang))}</label>
                     <input id="inp-num-stages" type="number" min="1" max="6" class="form-input inp-field" data-field="num_stages" value="${inp.num_stages}" />
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="inp-intercooler-t">Ara Soğutucu (°C)</label>
+                    <label class="form-label" for="inp-intercooler-t">${escapeHtml(t("label_intercooler_t", ui.lang))}</label>
                     <input id="inp-intercooler-t" type="number" step="0.5" class="form-input inp-field" data-field="intercooler_t" value="${inp.intercooler_t}" />
                   </div>
                   <div class="form-group" style="grid-column: span 2;">
-                    <label class="form-label" for="inp-intercooler-dp">Ara Soğutucu ΔP (%)</label>
+                    <label class="form-label" for="inp-intercooler-dp">${escapeHtml(t("label_intercooler_dp", ui.lang))}</label>
                     <input id="inp-intercooler-dp" type="number" step="0.1" class="form-input inp-field" data-field="intercooler_dp_pct" value="${inp.intercooler_dp_pct}" />
                   </div>
                 </div>
@@ -417,8 +420,9 @@ export function renderDesignSidebar(container) {
 
         <!-- Step 2: Gas Composition Table -->
         <div class="step-section">
-          <div class="step-header" data-step="2">
+          <button type="button" class="step-header" data-step="2" aria-expanded="${openSteps[2] ? "true" : "false"}" aria-controls="sidebar-gas-table-mount">
             <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="step-chevron">${uiIcon("chevronRight", 13)}</span>
               <span class="step-badge">2</span>
               <span>${t("step_gas", ui.lang)}</span>
             </div>
@@ -426,7 +430,7 @@ export function renderDesignSidebar(container) {
               <span id="sidebar-mw-badge" class="badge badge-info" style="font-size: 10px;">MW ${computeGasMixtureMW(inp.gas_comp).toFixed(2)} g/mol</span>
               <span id="sidebar-gas-total-badge" class="badge ${Math.abs(proj.gasTotal - 100) < 0.01 ? 'badge-success' : 'badge-warning'}">%${proj.gasTotal.toFixed(1)}</span>
             </div>
-          </div>
+          </button>
           ${
             openSteps[2]
               ? `<div class="step-content" id="sidebar-gas-table-mount"></div>`
@@ -436,24 +440,25 @@ export function renderDesignSidebar(container) {
 
         <!-- Step 3: Thermodynamic Model -->
         <div class="step-section">
-          <div class="step-header" data-step="3">
+          <button type="button" class="step-header" data-step="3" aria-expanded="${openSteps[3] ? "true" : "false"}" aria-controls="step-panel-3">
             <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="step-chevron">${uiIcon("chevronRight", 13)}</span>
               <span class="step-badge">3</span>
               <span>${t("step_model", ui.lang)}</span>
             </div>
             <span id="sidebar-eos-summary" style="font-size: 11px; color: var(--color-primary); font-weight: 600;">${escapeHtml(inp.eos_model?.toUpperCase() || "")}</span>
-          </div>
+          </button>
           ${
             openSteps[3]
               ? `
-              <div class="step-content">
+              <div class="step-content" id="step-panel-3">
                 <div id="sidebar-model-rec-box" aria-live="polite" style="margin-bottom: 10px;">
                   ${buildModelRecHtml(proj.recommendations, inp)}
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">Hal Denklemi (EOS)</label>
-                  <select class="form-select inp-field" data-field="eos_model">
+                  <label class="form-label" for="inp-eos-model">${escapeHtml(t("label_eos_model", ui.lang))}</label>
+                  <select id="inp-eos-model" class="form-select inp-field" data-field="eos_model">
                     <option value="coolprop" ${inp.eos_model === 'coolprop' ? 'selected' : ''}>CoolProp (HEOS Referans Model)</option>
                     <option value="pr" ${(inp.eos_model === 'pr' || inp.eos_model === 'vdw') ? 'selected' : ''}>Peng-Robinson (Kübik EoS)</option>
                     <option value="srk" ${(inp.eos_model === 'srk' || inp.eos_model === 'rk') ? 'selected' : ''}>Soave-Redlich-Kwong (SRK)</option>
@@ -467,8 +472,8 @@ export function renderDesignSidebar(container) {
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">Sıkıştırma Yolu Yöntemi</label>
-                  <select class="form-select inp-field" data-field="calc_method">
+                  <label class="form-label" for="inp-calc-method">${escapeHtml(t("label_calc_method", ui.lang))}</label>
+                  <select id="inp-calc-method" class="form-select inp-field" data-field="calc_method">
                     <option value="Metot 6: Schultz 3-Üslü Gerçek Gaz" ${inp.calc_method?.includes('Metot 6') ? 'selected' : ''}>Metot 6: Schultz 3-Üslü (API 617 / ASME PTC 10)</option>
                     <option value="Metot 5: Huntington-RK45 Diferansiyel" ${inp.calc_method?.includes('Metot 5') ? 'selected' : ''}>Metot 5: Huntington-RK45 Diferansiyel Entegrasyon</option>
                     <option value="Metot 4: Doğrudan H-S" ${inp.calc_method?.includes('Metot 4') ? 'selected' : ''}>Metot 4: Doğrudan H-S (Entalpi-Entropi)</option>
@@ -485,24 +490,25 @@ export function renderDesignSidebar(container) {
 
         <!-- Step 4: Target Efficiencies -->
         <div class="step-section">
-          <div class="step-header" data-step="4">
+          <button type="button" class="step-header" data-step="4" aria-expanded="${openSteps[4] ? "true" : "false"}" aria-controls="step-panel-4">
             <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="step-chevron">${uiIcon("chevronRight", 13)}</span>
               <span class="step-badge">4</span>
               <span>${t("step_efficiencies", ui.lang)}</span>
             </div>
             <span id="sidebar-eff-summary" style="font-size: 11px; color: var(--color-text-secondary);">ηp %${inp.poly_eff} • ηth %${inp.therm_eff ?? 35}</span>
-          </div>
+          </button>
           ${
             openSteps[4]
               ? `
-              <div class="step-content">
+              <div class="step-content" id="step-panel-4">
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                   <div class="form-group">
-                    <label class="form-label" for="inp-poly-eff">Hedef Politropik Verim (%)</label>
+                    <label class="form-label" for="inp-poly-eff">${escapeHtml(t("label_poly_eff", ui.lang))}</label>
                     <input id="inp-poly-eff" type="number" inputmode="decimal" step="0.5" min="40" max="98" class="form-input inp-field" data-field="poly_eff" value="${inp.poly_eff}" />
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="inp-mech-eff">Mekanik Verim (%)</label>
+                    <label class="form-label" for="inp-mech-eff">${escapeHtml(t("label_mech_eff", ui.lang))}</label>
                     <input id="inp-mech-eff" type="number" inputmode="decimal" step="0.1" min="80" max="100" class="form-input inp-field" data-field="mech_eff" value="${inp.mech_eff}" />
                   </div>
                   <div class="form-group" style="grid-column: span 2;">
@@ -532,17 +538,18 @@ export function renderDesignSidebar(container) {
 
         <!-- Step 5: Site & Ambient Conditions (ISO 2314 Derating + ESD/PSV Atmospheric Coupling) -->
         <div class="step-section">
-          <div class="step-header" data-step="5">
+          <button type="button" class="step-header" data-step="5" aria-expanded="${openSteps[5] ? "true" : "false"}" aria-controls="step-panel-5">
             <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="step-chevron">${uiIcon("chevronRight", 13)}</span>
               <span class="step-badge">5</span>
               <span>${t("step_site", ui.lang)}</span>
             </div>
             <span id="sidebar-site-summary" style="font-size: 11px; color: var(--color-text-secondary);">${inp.ambient_temp ?? 15}°C • ${Number(inp.ambient_pressure ?? 101.325).toFixed(1)} kPa • ${inp.altitude ?? 0} m</span>
-          </div>
+          </button>
           ${
             openSteps[5]
               ? `
-              <div class="step-content">
+              <div class="step-content" id="step-panel-5">
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                   <div class="form-group">
                     <label class="form-label" for="inp-ambient-temp">${escapeHtml(t("label_ambient_temp", ui.lang))}</label>
@@ -571,7 +578,7 @@ export function renderDesignSidebar(container) {
                       data-field="ambient_pressure"
                       value="${inp.ambient_pressure ?? 101.325}"
                     />
-                    <div id="sidebar-ambient-pressure-hint" style="font-size: 9.5px; color: var(--color-text-secondary); margin-top: 2px; font-family: var(--font-mono);">
+                    <div id="sidebar-ambient-pressure-hint" style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px; font-family: var(--font-mono);">
                       = ${resolveAmbientBarA(inp.ambient_pressure ?? 101.325).toFixed(4)} bar(a) (ESD &amp; PSV P_atm)
                     </div>
                   </div>
@@ -613,17 +620,18 @@ export function renderDesignSidebar(container) {
 
       <!-- Sticky Calculate Primary Action Bar -->
       <div style="position: sticky; bottom: 0; z-index: 5; padding: 10px 14px; background: var(--color-surface); border-top: 1px solid var(--color-border); box-shadow: 0 -4px 12px rgba(0,0,0,0.06);">
-        <div id="sidebar-validation-alert" role="alert" style="display: ${valErr ? "flex" : "none"}; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; padding: 5px 8px; border-radius: var(--radius-sm); background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #dc2626; font-size: 10.5px; font-weight: 600;">
+        <div id="sidebar-validation-alert" role="alert" style="display: ${valErr ? "flex" : "none"}; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; padding: 5px 8px; border-radius: var(--radius-sm); background: var(--color-danger-bg); border: 1px solid var(--color-danger-border); color: var(--color-danger-text); font-size: 11px; font-weight: 600;">
           <span id="sidebar-validation-msg">${valErr ? escapeHtml(valErr.message) : ""}</span>
           <button type="button" id="btn-footer-balance-gas" class="btn btn-sm" style="display: ${valErr?.canBalanceGas ? "inline-flex" : "none"}; padding: 2px 6px; font-size: 10px; flex-shrink: 0;">${escapeHtml(t("btn_balance_100", ui.lang))}</button>
         </div>
-        <div id="sidebar-stale-pill" style="display: ${proj.isResultsStale ? "flex" : "none"}; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; padding: 4px 8px; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #d97706; font-size: 10.5px; font-weight: 600;">
-          <span>⚠️ Girdiler değişti — yeniden hesaplayın</span>
+        <div id="sidebar-stale-pill" style="display: ${proj.isResultsStale ? "flex" : "none"}; align-items: center; gap: 6px; margin-bottom: 6px; padding: 4px 8px; border-radius: var(--radius-sm); background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); color: var(--color-warning-text); font-size: 11px; font-weight: 600;">
+          ${uiIcon("alertTriangle", 13)}
+          <span>${escapeHtml(t("stale_results_title", ui.lang))}</span>
         </div>
         <button id="btn-run-calculation" class="btn btn-primary ${proj.isResultsStale ? "is-stale" : ""}" style="width: 100%; height: 36px; font-size: 13px; display: flex; align-items: center; justify-content: center; gap: 8px;" ${proj.isCalculating || valErr ? "disabled" : ""}>
-          ${icon("zap", 16)}
+          ${uiIcon("zap", 16)}
           <span class="calc-btn-label">${proj.isCalculating ? t("btn_calculating", ui.lang) : t("btn_calculate", ui.lang)}</span>
-          <kbd style="font-size: 9.5px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.28); font-family: var(--font-mono);">⌘/Ctrl+Enter</kbd>
+          <kbd style="font-size: 10px; padding: 1px 5px; border-radius: 3px; background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.28); font-family: var(--font-mono);">⌘/Ctrl+Enter</kbd>
         </button>
       </div>
     `;
@@ -807,6 +815,13 @@ export function renderDesignSidebar(container) {
     });
   }
 
+  uiStore.subscribe((ui) => {
+    const nextLang = ui.lang || "tr";
+    if (nextLang !== lastLang) {
+      lastLang = nextLang;
+      render(true);
+    }
+  });
   projectStore.subscribe(() => render(false));
   render(true);
   if (!projectStore.getState().recommendations) {

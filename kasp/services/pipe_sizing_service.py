@@ -88,6 +88,7 @@ class PipeSizingService:
         eos_model: str = "pr",
         thermo_solver: Optional[ThermodynamicSolver] = None,
         max_velocity_ms: float = 20.0,
+        common_header_nominal: Optional[str] = None,
         cyclone_inlet_nominal: Optional[str] = None,
         cyclone_outlet_nominal: Optional[str] = None,
         filter_inlet_nominal: Optional[str] = None,
@@ -193,6 +194,7 @@ class PipeSizingService:
                 return None
             return cleaned
 
+        common_hdr_nom = _norm_nominal(common_header_nominal)
         cyc_in_nom = _norm_nominal(cyclone_inlet_nominal)
         cyc_out_nom = _norm_nominal(cyclone_outlet_nominal)
         flt_in_nom = _norm_nominal(filter_inlet_nominal)
@@ -652,17 +654,21 @@ class PipeSizingService:
             l_data["individual_velocity_ms"] = l_data.get("actual_velocity_ms")
 
         # Governing Header Rule:
-        # Excluding equipment connection piping (MFS, CFS, TC unit branches, ASV loop, Gas Cooler manifolds/risers/bypass),
-        # take the largest calculated commercial NPS across all main station & unit headers and apply it to:
-        #   - Station Suction Header (`suction_header`, L-102)
-        #   - Unit Suction Header (`comp_suction_header`, L-105)
-        #   - Unit Discharge Header (`unit_discharge_header`, L-109A)
-        #   - Station Discharge Header (`discharge_header`, L-109)
+        # Automatic mode equalizes the 4 main station & unit headers to the largest calculated commercial NPS.
+        # Manual mode applies the user-selected commercial NPS across those 4 headers plus mainline inlet/outlet.
         header_keys = (
             "suction_header",
             "comp_suction_header",
             "unit_discharge_header",
             "discharge_header",
+        )
+        manual_target_keys = (
+            "mainline_inlet",
+            "suction_header",
+            "comp_suction_header",
+            "unit_discharge_header",
+            "discharge_header",
+            "mainline_outlet",
         )
         all_non_equip_header_keys = (
             "suction_header",
@@ -676,14 +682,81 @@ class PipeSizingService:
             for key in all_non_equip_header_keys
             if lines.get(key, {}).get("nominal_key")
         ]
-        governing_header_key = None
-        governing_header_nps = None
-        if len(header_nominals) >= 2:
-            larger_key, larger_nominal = max(
+        auto_header_key = None
+        auto_header_nominal = None
+        auto_header_nps = None
+        if header_nominals:
+            auto_header_key, auto_header_nominal = max(
                 header_nominals, key=lambda item: nd_sort_key(item[1])
             )
-            governing_header_key = larger_key
-            governing_header_nps = f'{larger_nominal}"'
+            auto_header_nps = f'{auto_header_nominal}"'
+
+        def _preserve_meta(current_line: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                field: current_line[field]
+                for field in (
+                    "tag",
+                    "name",
+                    "service",
+                    "hierarchy_level",
+                    "hierarchy_label",
+                    "parent_header",
+                    "from_boundary",
+                    "to_boundary",
+                    "boundary_summary",
+                    "flow_kgs",
+                    "pressure_bar",
+                    "temp_c",
+                    "max_vel_target",
+                    "note",
+                )
+                if field in current_line
+            }
+
+        governing_header_key = auto_header_key
+        governing_header_nps = auto_header_nps
+        applied_header_nominal = auto_header_nominal
+        applied_header_nps = auto_header_nps
+        applied_header_keys = header_keys
+        header_mode = "auto"
+
+        if common_hdr_nom:
+            header_mode = "manual"
+            applied_header_keys = manual_target_keys
+            governing_header_key = "user_override"
+            applied_header_nominal = None
+            for key in manual_target_keys:
+                current = lines[key]
+                indiv_nps = current.get("individual_nominal_size_in")
+                indiv_key = current.get("individual_nominal_key")
+                indiv_vel = current.get("individual_velocity_ms")
+                resized = {
+                    **_preserve_meta(current),
+                    **_size_line(
+                        flow_kgs=float(current["flow_kgs"]),
+                        p_bar=float(current["pressure_bar"]),
+                        t_c=float(current["temp_c"]),
+                        max_velocity_ms=float(current["max_vel_target"]),
+                        preferred_nominal=common_hdr_nom,
+                        enforce_preferred_nominal=True,
+                    ),
+                }
+                if applied_header_nominal is None:
+                    applied_header_nominal = resized.get("nominal_key") or common_hdr_nom
+                resized["max_design_velocity_ms"] = v_limit_ms
+                resized["individual_nominal_size_in"] = indiv_nps
+                resized["individual_nominal_key"] = indiv_key
+                resized["individual_velocity_ms"] = indiv_vel
+                resized["diameter_equalized_to"] = f'{applied_header_nominal}"'
+                resized["header_pair"] = "suction_discharge_common_nps"
+                resized["governing_header_key"] = "user_override"
+                resized["equalized_from_nominal_size_in"] = indiv_nps
+                lines[key] = resized
+            applied_header_nps = f'{applied_header_nominal}"'
+            governing_header_nps = applied_header_nps
+        elif len(header_nominals) >= 2 and auto_header_nominal:
+            larger_key = auto_header_key
+            larger_nominal = auto_header_nominal
             for key in header_keys:
                 current = lines[key]
                 indiv_nps = current.get("individual_nominal_size_in")
@@ -694,25 +767,7 @@ class PipeSizingService:
                     current["header_pair"] = "suction_discharge_common_nps"
                     current["governing_header_key"] = larger_key
                     continue
-                meta = {
-                    field: current[field]
-                    for field in (
-                        "tag",
-                        "name",
-                        "service",
-                        "hierarchy_level",
-                        "hierarchy_label",
-                        "parent_header",
-                        "from_boundary",
-                        "to_boundary",
-                        "boundary_summary",
-                        "flow_kgs",
-                        "pressure_bar",
-                        "temp_c",
-                        "max_vel_target",
-                    )
-                    if field in current
-                }
+                meta = _preserve_meta(current)
                 resized = {
                     **meta,
                     **_size_line(
@@ -855,14 +910,21 @@ class PipeSizingService:
         unit_suct_hdr = lines["comp_suction_header"]
         unit_disch_hdr = lines["unit_discharge_header"]
         disch_hdr = lines["discharge_header"]
+        header_sizing_rule: Dict[str, Any] = {
+            "rule": "user_selected_common_header" if header_mode == "manual" else "max_of_non_equipment_headers",
+            "mode": header_mode,
+            "governing_line_key": governing_header_key,
+            "governing_nominal_size_in": governing_header_nps,
+            "common_nominal_size_in": applied_header_nps,
+            "common_nominal_key": applied_header_nominal,
+            "auto_nominal_size_in": auto_header_nps,
+            "auto_nominal_key": auto_header_nominal,
+            "user_selected_nominal_size_in": applied_header_nps if header_mode == "manual" else None,
+            "max_velocity_ms": v_limit_ms,
+            "equalized_headers": list(applied_header_keys),
+        }
         piping_architecture: Dict[str, Any] = {
-            "governing_header_rule": {
-                "rule": "max_of_non_equipment_headers",
-                "governing_line_key": governing_header_key,
-                "governing_nominal_size_in": governing_header_nps,
-                "max_velocity_ms": v_limit_ms,
-                "equalized_headers": list(header_keys),
-            },
+            "governing_header_rule": header_sizing_rule,
             "main_headers": {
                 "station_suction_header": {
                     "key": "station_suction_header",
@@ -968,6 +1030,7 @@ class PipeSizingService:
             "estimated_steel_weight_ton_per_km": round(total_steel_weight_ton_per_km, 2),
             "warnings": piping_warnings,
             "spec_4500_compliance": spec_4500_compliance,
+            "header_sizing_rule": header_sizing_rule,
             "piping_architecture": piping_architecture,
             "lines": lines,
         }
