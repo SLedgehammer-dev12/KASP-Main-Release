@@ -61,7 +61,7 @@ def test_parse_and_filter_web_vs_desktop_releases():
 def test_api_check_updates_detects_newer_web_release():
     releases = [
         _make_release("v2.6.3", "KASP v2.6.3.dmg"),
-        _make_release("web-v4.2.0", "KASP Web v4.2.0-web.dmg"),
+        _make_release("web-v99.0.0", "KASP Web v99.0.0-web.dmg"),
         _make_release("web-v4.1.0", "KASP Web v4.1.0-web.dmg"),
     ]
     client_inst = update_service.get_release_client()
@@ -74,7 +74,7 @@ def test_api_check_updates_detects_newer_web_release():
         assert data["channel"] == "web"
         assert data["update_available"] is True
         assert data["newer_count"] == 1
-        assert data["latest_release"]["tag_name"] == "web-v4.2.0"
+        assert data["latest_release"]["tag_name"] == "web-v99.0.0"
         assert len(data["releases"]) == 2
 
 

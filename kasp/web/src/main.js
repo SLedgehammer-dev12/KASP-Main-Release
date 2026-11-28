@@ -153,7 +153,7 @@ async function initApp() {
         <span>•</span>
         <span id="status-user-label">${escapeHtml(t("status_guest", initialLang))}</span>
         <span>•</span>
-        <span id="status-web-version" style="cursor:pointer;" title="${escapeHtml(t("update_manager_title", initialLang))}">v4.2.0-web</span>
+        <span id="status-web-version" style="cursor:pointer;" title="${escapeHtml(t("update_manager_title", initialLang))}">v4.2.1-web</span>
       </div>
     </footer>
 

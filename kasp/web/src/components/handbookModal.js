@@ -58,7 +58,7 @@ export function renderHandbookModal(container) {
           <!-- Modal Footer -->
           <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center;">
             <div style="font-size: 11px; color: var(--color-text-secondary);">
-              KASP v${escapeHtml(updateStore.getState().currentVersion || "4.2.0-web")} • ISO 5389 & ASME PTC-10 & API 617 Uyumlu
+              KASP v${escapeHtml(updateStore.getState().currentVersion || "4.2.1-web")} • ISO 5389 & ASME PTC-10 & API 617 Uyumlu
             </div>
             <button id="btn-footer-close-handbook" class="btn btn-sm btn-secondary">Kapat</button>
           </div>
