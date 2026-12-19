@@ -128,3 +128,24 @@ def test_web_ui_version_strings_consistent():
     assert "?v=4.1.6" not in index_html
     assert "?v=4.2.1" in index_html
     assert ">v4.2.1-web<" in header_js
+
+
+def test_station_2d_toolbar_docked_and_card_grids():
+    station_js = (REPO_ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
+    comp_css = (REPO_ROOT / "kasp/web/css/components.css").read_text(encoding="utf-8")
+
+    for cls in (
+        ".station-2d-toolbar",
+        ".station-2d-stage",
+        ".station-card-fields-grid",
+        ".station-card-inline-pair",
+    ):
+        assert cls in comp_css, f"Missing CSS class {cls} in components.css"
+
+    assert 'class="station-2d-toolbar" role="toolbar"' in station_js
+    assert 'class="station-2d-stage"' in station_js
+    assert 'class="station-2d-toolbar" style="position: absolute; top: 10px; right: 10px;' not in station_js
+    assert 'class="station-card-fields-grid"' in station_js
+    assert 'grid-template-columns: repeat(3, 1fr)' not in station_js
+    assert "⛶ " not in station_js
+    assert 'uiIcon("minimize", 12)' in station_js

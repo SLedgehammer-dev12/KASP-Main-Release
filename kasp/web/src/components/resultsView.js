@@ -11,7 +11,10 @@ import {
   runDesignCalculation,
   convertFlowWithMW,
   escapeHtml,
+  setSelectedTurbineUnit,
+  getActiveTurbineUnit,
 } from "../store/projectStore.js";
+import { getTurbineUnitKey, buildUnitOperatingEnvelope } from "../utils/envelopeBuilder.js";
 import { uiStore, setActiveTab, setActiveSubTab, showToast } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -668,29 +671,35 @@ export function renderResultsView(container) {
       }
 
       case "envelope": {
-        const env = proj.charts?.operating_envelope?.operating_point || {};
-        const topUnit = units[0] || null;
+        const activeUnit = getActiveTurbineUnit(proj);
+        const activeUnitKey = getTurbineUnitKey(activeUnit);
+        const activeEnvelope = buildUnitOperatingEnvelope(proj.charts?.operating_envelope, activeUnit, res);
+        const env = activeEnvelope?.operating_point || {};
         const qAcmh = env.q_acmh || (res.inlet_vol_flow_acmh_per_unit || (res.mass_flow_per_unit_kgs ? (res.mass_flow_per_unit_kgs / (rhoIn || 35.0) * 3600) : 25000));
 
-        const hasOemSurge = topUnit && topUnit.surge_margin_pct !== null && topUnit.surge_margin_pct !== undefined;
-        const hasOemChoke = topUnit && topUnit.stonewall_margin_pct !== null && topUnit.stonewall_margin_pct !== undefined;
+        const hasOemSurge = activeUnit && activeUnit.surge_margin_pct !== null && activeUnit.surge_margin_pct !== undefined;
+        const hasOemChoke = activeUnit && activeUnit.stonewall_margin_pct !== null && activeUnit.stonewall_margin_pct !== undefined;
 
         const surgeMarginVal = hasOemSurge
-          ? Number(topUnit.surge_margin_pct)
+          ? Number(activeUnit.surge_margin_pct)
           : (env.surge_margin_pct !== undefined && env.surge_margin_pct !== null ? Number(env.surge_margin_pct) : null);
         const chokeMarginVal = hasOemChoke
-          ? Number(topUnit.stonewall_margin_pct)
+          ? Number(activeUnit.stonewall_margin_pct)
           : (env.choke_margin_pct !== undefined && env.choke_margin_pct !== null ? Number(env.choke_margin_pct) : null);
 
-        const sllTriggerFlow = surgeMarginVal !== null && surgeMarginVal > -95
-          ? Math.round(qAcmh / (1.0 + (surgeMarginVal / 100.0)))
-          : Math.round(qAcmh * 0.68);
-        const asclTriggerFlow = Math.round(sllTriggerFlow * 1.10);
+        const sllTriggerFlow = env.basis === "oem" && env.surge_flow_acmh > 0
+          ? Math.round(env.surge_flow_acmh)
+          : (surgeMarginVal !== null && surgeMarginVal > -95
+            ? Math.round(qAcmh / (1.0 + (surgeMarginVal / 100.0)))
+            : Math.round(qAcmh * 0.68));
+        const asclTriggerFlow = env.basis === "oem" && env.ascl_flow_acmh > 0
+          ? Math.round(env.ascl_flow_acmh)
+          : Math.round(sllTriggerFlow * 1.10);
 
         let surgeBadgeClass = "badge-info";
         let surgeBadgeText = "Parametrik Zarf (OEM Eğrisi Yok)";
         if (surgeMarginVal !== null) {
-          if (surgeMarginVal < 10.0 || topUnit?.meets_api617_surge === false) {
+          if (surgeMarginVal < 10.0 || activeUnit?.meets_api617_surge === false) {
             surgeBadgeClass = "badge-danger";
             surgeBadgeText = `Surge Riski! (+%${surgeMarginVal.toFixed(1)} < %10 API 617)`;
           } else if (surgeMarginVal < 15.0) {
@@ -726,14 +735,47 @@ export function renderResultsView(container) {
         const headerEnvBadgeClass = (surgeBadgeClass === "badge-danger" || chokeBadgeClass === "badge-danger")
           ? "badge-danger"
           : (hasOemSurge && hasOemChoke ? "badge-success" : "badge-info");
+        const activeUnitLabel = activeUnit
+          ? `${activeUnit.manufacturer || ""} ${activeUnit.model || activeUnit.name || "Türbin"}`.trim()
+          : "Standart Sürücü";
         const headerEnvBadgeText = (surgeBadgeClass === "badge-danger" || chokeBadgeClass === "badge-danger")
-          ? "API 617 / PTC 10 Zarf Sınır İhlali"
-          : (hasOemSurge && hasOemChoke ? "OEM Haritası Doğrulanmış (API 617 Uyumlu)" : "Tipik Boyutsuz Kompresör Haritası (Parametrik)");
+          ? `API 617 / PTC 10 Zarf Sınır İhlali (${activeUnitLabel})`
+          : (hasOemSurge && hasOemChoke
+            ? `OEM Haritası Doğrulanmış: ${activeUnitLabel} (API 617)`
+            : `Tipik Boyutsuz Kompresör Haritası (${activeUnitLabel})`);
 
         const surgeDisplayStr = surgeMarginVal !== null ? `${surgeMarginVal >= 0 ? "+" : ""}${surgeMarginVal.toFixed(1)}%` : "Veri Yok";
         const chokeDisplayStr = chokeMarginVal !== null ? `${chokeMarginVal >= 0 ? "+" : ""}${chokeMarginVal.toFixed(1)}%` : "Veri Yok";
 
         subTabContentHtml = `
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; margin-bottom: 12px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm);">
+            <div style="display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <label for="select-envelope-unit" style="font-size: 11px; font-weight: 700; color: var(--color-text-secondary);">${escapeHtml(t("envelope_active_unit", ui.lang))}:</label>
+              ${
+                units.length > 0
+                  ? `<select id="select-envelope-unit" class="form-select" style="width: auto; min-width: 240px; height: 28px; font-size: 11.5px;">
+                      ${units.map((u) => {
+                        const uKey = getTurbineUnitKey(u);
+                        const uMfr = u.manufacturer || "Genel";
+                        const uModel = u.model || u.name || "Türbin";
+                        const uPwr = Number(u.site_power_kw || u.available_power_kw || u.iso_power_kw || 0);
+                        const uSurge = u.surge_margin_pct != null ? ` · Surge ${Number(u.surge_margin_pct) >= 0 ? "+" : ""}%${Number(u.surge_margin_pct).toFixed(1)}` : "";
+                        return `<option value="${escapeHtml(uKey)}" ${uKey === activeUnitKey ? "selected" : ""}>${escapeHtml(`${uMfr} ${uModel} (${Math.round(uPwr).toLocaleString("tr-TR")} kW${uSurge})`)}</option>`;
+                      }).join("")}
+                    </select>`
+                  : `<span style="font-size: 11.5px; color: var(--color-text);">Standart Sürücü (Parametrik)</span>`
+              }
+            </div>
+            ${
+              activeUnit && activeUnit.surge_flow_kgs != null && activeUnit.stonewall_flow_kgs != null
+                ? `<span style="font-size: 10.5px; color: var(--color-text-secondary); font-family: var(--font-mono);">
+                    OEM Sınır: ${Number(activeUnit.surge_flow_kgs).toFixed(1)}–${Number(activeUnit.stonewall_flow_kgs).toFixed(1)} kg/s
+                    ${activeUnit.surge_flow_acmh != null ? ` (${Math.round(activeUnit.surge_flow_acmh).toLocaleString("tr-TR")}–${Math.round(activeUnit.stonewall_flow_acmh).toLocaleString("tr-TR")} ACMH)` : ""}
+                  </span>`
+                : ""
+            }
+          </div>
+
           <div class="summary-kpi-grid">
             <div class="summary-kpi-card ${surgeBadgeClass === 'badge-danger' ? 'is-danger' : 'is-success'}">
               <div class="summary-kpi-title">Surge Emniyet Marjı (SLL)</div>
@@ -881,6 +923,104 @@ export function renderResultsView(container) {
 
     const bannerSeverityDanger = isInvalidScope || isNotSelectable;
     const showWarningBanner = bannerSeverityDanger || isFallbackUsed || designWarnings.length > 0;
+
+    const activeUnitKey = getTurbineUnitKey(getActiveTurbineUnit(proj));
+    function renderTurbineRowHtml(u) {
+      const sitePower = Number(u.site_power_kw || u.available_power_kw || u.iso_power_kw || 0);
+      const isoPower = Number(u.iso_power_kw || 0);
+      const marginPct = Number(u.power_margin_pct !== undefined ? u.power_margin_pct : ((u.power_margin || 0) * 100));
+      const stationTotalPwrMw = (sitePower * numUnits) / 1000;
+      const heatRateVal = Number(u.site_heat_rate_kj_kwh || u.iso_heat_rate_kj_kwh || 0);
+      const siteThermEffPct = Number(
+        u.site_thermal_efficiency_pct || (heatRateVal > 0 ? 360000.0 / heatRateVal : 0)
+      );
+      const score = Number(u.selection_score || 85.0);
+      const lhvVal = lhv > 0 ? lhv : 47000;
+      const hrForOpex = heatRateVal > 0 ? heatRateVal : 10500;
+      const couplingKw = powerMotorPerUnitKw > 0 ? powerMotorPerUnitKw : powerUnitKw;
+      const unitFuelKgH = (couplingKw * hrForOpex) / lhvVal;
+      const annualFuelCost = fuelKghToSm3h(unitFuelKgH) * 8000 * 0.35;
+      const annualCo2Cost = ((unitFuelKgH * 2.75 * 8000) / 1000) * 50.0;
+      const unitAnnualOpex = annualFuelCost + annualCo2Cost;
+      const unitSurge = u.surge_margin_pct != null ? Number(u.surge_margin_pct) : null;
+      const unitChoke = u.stonewall_margin_pct != null ? Number(u.stonewall_margin_pct) : null;
+      const surgeRisk = u.meets_api617_surge === false || (unitSurge !== null && unitSurge < 10);
+      const chokeRisk = unitChoke !== null && unitChoke < 5;
+      const statusBadgeClass = (surgeRisk || chokeRisk)
+        ? "badge-danger"
+        : ((unitSurge !== null && unitSurge < 15) ? "badge-warning" : "badge-success");
+      const statusBadgeText = surgeRisk
+        ? `Surge Riski (${score.toFixed(0)})`
+        : (chokeRisk ? `Choke Riski (${score.toFixed(0)})` : `Uygun (${score.toFixed(0)})`);
+      const marginSubline = unitSurge !== null
+        ? `<div style="font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">Surge +%${unitSurge.toFixed(1)}${unitChoke !== null ? ` • Choke +%${unitChoke.toFixed(1)}` : ""}</div>`
+        : "";
+      const modelDisplay = u.model || u.name || "Türbin";
+      const unitKey = getTurbineUnitKey(u);
+      const isSelectedUnit = unitKey === activeUnitKey;
+
+      return `
+        <tr class="${isSelectedUnit ? "is-selected-unit" : ""}">
+          <td>
+            <b>${escapeHtml(modelDisplay)}</b>
+            <div style="font-size: 10px; color: var(--color-text-secondary);">${escapeHtml(u.manufacturer || "Genel")}</div>
+          </td>
+          <td><span class="badge badge-info">${escapeHtml(u.type || "Endüstriyel")}</span></td>
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #0284c7;">
+            ${sitePower.toLocaleString("tr-TR", { maximumFractionDigits: 0 })} kW
+          </td>
+          <td style="text-align: right; font-family: var(--font-mono); color: var(--color-text-secondary);">
+            ${isoPower.toLocaleString("tr-TR", { maximumFractionDigits: 0 })} kW
+          </td>
+          <td style="text-align: right; font-family: var(--font-mono); color: #f59e0b;">
+            ${powerUnitKw.toLocaleString("tr-TR", { maximumFractionDigits: 0 })} kW
+          </td>
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">
+            +${marginPct.toFixed(1)}%
+          </td>
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">
+            ${stationTotalPwrMw.toFixed(2)} MW
+          </td>
+          <td style="text-align: right; font-family: var(--font-mono);">
+            <div>${heatRateVal > 0 ? Math.round(heatRateVal).toLocaleString("tr-TR") : "-"} kJ/kWh</div>
+            ${
+              siteThermEffPct > 0
+                ? `<div style="display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 3px;">
+                     <span style="font-size: 10px; color: var(--color-text-secondary);">ηth %${siteThermEffPct.toFixed(1)}</span>
+                     <button
+                       type="button"
+                       class="btn btn-sm turbine-apply-eff-btn"
+                       data-eff="${siteThermEffPct.toFixed(2)}"
+                       data-model="${escapeHtml(modelDisplay)}"
+                       data-unit-key="${escapeHtml(unitKey)}"
+                       aria-label="${escapeHtml(`${t("btn_apply_turbine_eff", ui.lang)} (${modelDisplay} %${siteThermEffPct.toFixed(1)})`)}"
+                       style="min-block-size: 24px; padding: 2px 6px; font-size: 10px;"
+                     >${escapeHtml(t("btn_apply_turbine_eff", ui.lang))}</button>
+                   </div>`
+                : ""
+            }
+          </td>
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;" title="Yakıt: $${(annualFuelCost / 1e6).toFixed(2)}M • Karbon: $${(annualCo2Cost / 1e3).toFixed(0)}k">
+            $${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl
+          </td>
+          <td style="text-align: center;">
+            <span class="badge ${statusBadgeClass}" title="Seçim Skoru: ${score.toFixed(1)}/100">
+              ${statusBadgeText}
+            </span>
+            ${marginSubline}
+            <div>
+              <button
+                type="button"
+                class="btn btn-sm ${isSelectedUnit ? "btn-primary" : "btn-secondary"} turbine-select-unit-btn"
+                data-unit-key="${escapeHtml(unitKey)}"
+                aria-pressed="${isSelectedUnit ? "true" : "false"}"
+                style="min-block-size: 22px; padding: 1px 7px; font-size: 10px; margin-top: 4px;"
+              >${escapeHtml(isSelectedUnit ? t("btn_unit_selected", ui.lang) : t("btn_select_unit", ui.lang))}</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }
 
     container.innerHTML = `
       ${
@@ -1153,95 +1293,7 @@ export function renderResultsView(container) {
                 const ordered = filterAndSortTurbines(units, { query: turbineQuery, oem: turbineOem, sort: turbineSort });
                 const visibleUnits = turbineShowAll ? ordered : ordered.slice(0, 20);
                 return visibleUnits.length > 0
-                  ? visibleUnits.map(u => {
-                    const sitePower = Number(u.site_power_kw || u.available_power_kw || u.iso_power_kw || 0);
-                    const isoPower = Number(u.iso_power_kw || 0);
-                    const marginPct = Number(u.power_margin_pct !== undefined ? u.power_margin_pct : ((u.power_margin || 0) * 100));
-                    const stationTotalPwrMw = (sitePower * numUnits) / 1000;
-                    const heatRateVal = Number(u.site_heat_rate_kj_kwh || u.iso_heat_rate_kj_kwh || 0);
-                    const siteThermEffPct = Number(
-                      u.site_thermal_efficiency_pct || (heatRateVal > 0 ? 360000.0 / heatRateVal : 0)
-                    );
-                    const score = Number(u.selection_score || 85.0);
-
-                    // Estimate annual OPEX (fuel + carbon) using un-margined coupling power & EOS/MW standard density
-                    const lhvVal = lhv > 0 ? lhv : 47000;
-                    const hrForOpex = heatRateVal > 0 ? heatRateVal : 10500;
-                    const couplingKw = powerMotorPerUnitKw > 0 ? powerMotorPerUnitKw : powerUnitKw;
-                    const unitFuelKgH = (couplingKw * hrForOpex) / lhvVal;
-                    const annualFuelSm3 = fuelKghToSm3h(unitFuelKgH) * 8000;
-                    const annualFuelCost = annualFuelSm3 * 0.35;
-                    const annualCo2Ton = (unitFuelKgH * 2.75 * 8000) / 1000;
-                    const annualCo2Cost = annualCo2Ton * 50.0;
-                    const unitAnnualOpex = annualFuelCost + annualCo2Cost;
-
-                    const unitSurge = u.surge_margin_pct != null ? Number(u.surge_margin_pct) : null;
-                    const unitChoke = u.stonewall_margin_pct != null ? Number(u.stonewall_margin_pct) : null;
-                    const surgeRisk = u.meets_api617_surge === false || (unitSurge !== null && unitSurge < 10);
-                    const chokeRisk = unitChoke !== null && unitChoke < 5;
-                    const statusBadgeClass = (surgeRisk || chokeRisk)
-                      ? "badge-danger"
-                      : ((unitSurge !== null && unitSurge < 15) ? "badge-warning" : "badge-success");
-                    const statusBadgeText = surgeRisk
-                      ? `Surge Riski (${score.toFixed(0)})`
-                      : (chokeRisk ? `Choke Riski (${score.toFixed(0)})` : `Uygun (${score.toFixed(0)})`);
-                    const marginSubline = unitSurge !== null
-                      ? `<div style="font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">Surge +%${unitSurge.toFixed(1)}${unitChoke !== null ? ` • Choke +%${unitChoke.toFixed(1)}` : ""}</div>`
-                      : "";
-                    const modelDisplay = u.model || u.name || "Türbin";
-
-                    return `
-                      <tr>
-                        <td>
-                          <b>${escapeHtml(modelDisplay)}</b>
-                          <div style="font-size: 10px; color: var(--color-text-secondary);">${escapeHtml(u.manufacturer || 'Genel')}</div>
-                        </td>
-                        <td><span class="badge badge-info">${escapeHtml(u.type || 'Endüstriyel')}</span></td>
-                        <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #0284c7;">
-                          ${sitePower.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW
-                        </td>
-                        <td style="text-align: right; font-family: var(--font-mono); color: var(--color-text-secondary);">
-                          ${isoPower.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW
-                        </td>
-                        <td style="text-align: right; font-family: var(--font-mono); color: #f59e0b;">
-                          ${powerUnitKw.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW
-                        </td>
-                        <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">
-                          +${marginPct.toFixed(1)}%
-                        </td>
-                        <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">
-                          ${stationTotalPwrMw.toFixed(2)} MW
-                        </td>
-                        <td style="text-align: right; font-family: var(--font-mono);">
-                          <div>${heatRateVal > 0 ? Math.round(heatRateVal).toLocaleString('tr-TR') : '-'} kJ/kWh</div>
-                          ${
-                            siteThermEffPct > 0
-                              ? `<div style="display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 3px;">
-                                   <span style="font-size: 10px; color: var(--color-text-secondary);">ηth %${siteThermEffPct.toFixed(1)}</span>
-                                   <button
-                                     type="button"
-                                     class="btn btn-sm turbine-apply-eff-btn"
-                                     data-eff="${siteThermEffPct.toFixed(2)}"
-                                     data-model="${escapeHtml(modelDisplay)}"
-                                     aria-label="${escapeHtml(`${t("btn_apply_turbine_eff", ui.lang)} (${modelDisplay} %${siteThermEffPct.toFixed(1)})`)}"
-                                     style="min-block-size: 24px; padding: 2px 6px; font-size: 10px;"
-                                   >${escapeHtml(t("btn_apply_turbine_eff", ui.lang))}</button>
-                                 </div>`
-                              : ""
-                          }
-                        </td>
-                        <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;" title="Yakıt: $${(annualFuelCost / 1e6).toFixed(2)}M • Karbon: $${(annualCo2Cost / 1e3).toFixed(0)}k">
-                          $${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl
-                        </td>
-                        <td style="text-align: center;">
-                          <span class="badge ${statusBadgeClass}" title="Seçim Skoru: ${score.toFixed(1)}/100">
-                            ${statusBadgeText}
-                          </span>
-                          ${marginSubline}
-                        </td>
-                      </tr>
-                    `;
-                  }).join("")
+                  ? visibleUnits.map((u) => renderTurbineRowHtml(u)).join("")
                   : `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">Kriterlere uyan türbin bulunamadı.</td></tr>`;
               })()}
             </tbody>
@@ -1272,12 +1324,18 @@ export function renderResultsView(container) {
       });
     });
 
-    // Bind OEM turbine efficiency sync buttons & toolbar controls
-    function bindTurbineEffButtons() {
+    // Bind OEM turbine efficiency sync, active unit selection & toolbar controls
+    container.querySelector("#select-envelope-unit")?.addEventListener("change", (e) => {
+      setSelectedTurbineUnit(e.target.value);
+    });
+
+    function bindTurbineRowControls() {
       container.querySelectorAll(".turbine-apply-eff-btn").forEach(btn => {
         btn.addEventListener("click", async () => {
           const effVal = parseFloat(btn.getAttribute("data-eff"));
           const modelName = btn.getAttribute("data-model") || "Türbin";
+          const unitKey = btn.getAttribute("data-unit-key");
+          if (unitKey) setSelectedTurbineUnit(unitKey);
           if (!Number.isFinite(effVal) || effVal <= 0) return;
           updateInput("therm_eff", effVal);
           showToast(`${modelName} saha ısıl verimi (%${effVal.toFixed(1)}) uygulandı; yakıt hesabı güncelleniyor...`, "info");
@@ -1286,8 +1344,15 @@ export function renderResultsView(container) {
           } catch (_) {}
         });
       });
+
+      container.querySelectorAll(".turbine-select-unit-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const unitKey = btn.getAttribute("data-unit-key");
+          if (unitKey) setSelectedTurbineUnit(unitKey);
+        });
+      });
     }
-    bindTurbineEffButtons();
+    bindTurbineRowControls();
 
     function refreshTurbineRowsInPlace() {
       const tbody = container.querySelector("#turbine-table-tbody");
@@ -1312,48 +1377,8 @@ export function renderResultsView(container) {
         tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">Kriterlere uyan türbin bulunamadı.</td></tr>`;
         return;
       }
-      tbody.innerHTML = visible.map(u => {
-        const sitePower = Number(u.site_power_kw || u.available_power_kw || u.iso_power_kw || 0);
-        const isoPower = Number(u.iso_power_kw || 0);
-        const marginPct = Number(u.power_margin_pct !== undefined ? u.power_margin_pct : ((u.power_margin || 0) * 100));
-        const stationTotalPwrMw = (sitePower * numUnits) / 1000;
-        const heatRateVal = Number(u.site_heat_rate_kj_kwh || u.iso_heat_rate_kj_kwh || 0);
-        const siteThermEffPct = Number(u.site_thermal_efficiency_pct || (heatRateVal > 0 ? 360000.0 / heatRateVal : 0));
-        const score = Number(u.selection_score || 85.0);
-        const lhvVal = lhv > 0 ? lhv : 47000;
-        const hrForOpex = heatRateVal > 0 ? heatRateVal : 10500;
-        const couplingKw = powerMotorPerUnitKw > 0 ? powerMotorPerUnitKw : powerUnitKw;
-        const unitFuelKgH = (couplingKw * hrForOpex) / lhvVal;
-        const annualFuelCost = fuelKghToSm3h(unitFuelKgH) * 8000 * 0.35;
-        const annualCo2Cost = ((unitFuelKgH * 2.75 * 8000) / 1000) * 50.0;
-        const unitAnnualOpex = annualFuelCost + annualCo2Cost;
-        const unitSurge = u.surge_margin_pct != null ? Number(u.surge_margin_pct) : null;
-        const unitChoke = u.stonewall_margin_pct != null ? Number(u.stonewall_margin_pct) : null;
-        const surgeRisk = u.meets_api617_surge === false || (unitSurge !== null && unitSurge < 10);
-        const chokeRisk = unitChoke !== null && unitChoke < 5;
-        const statusBadgeClass = (surgeRisk || chokeRisk) ? "badge-danger" : ((unitSurge !== null && unitSurge < 15) ? "badge-warning" : "badge-success");
-        const statusBadgeText = surgeRisk ? `Surge Riski (${score.toFixed(0)})` : (chokeRisk ? `Choke Riski (${score.toFixed(0)})` : `Uygun (${score.toFixed(0)})`);
-        const marginSubline = unitSurge !== null ? `<div style="font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">Surge +%${unitSurge.toFixed(1)}${unitChoke !== null ? ` • Choke +%${unitChoke.toFixed(1)}` : ""}</div>` : "";
-        const modelDisplay = u.model || u.name || "Türbin";
-        return `
-          <tr>
-            <td><b>${escapeHtml(modelDisplay)}</b><div style="font-size: 10px; color: var(--color-text-secondary);">${escapeHtml(u.manufacturer || 'Genel')}</div></td>
-            <td><span class="badge badge-info">${escapeHtml(u.type || 'Endüstriyel')}</span></td>
-            <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #0284c7;">${sitePower.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW</td>
-            <td style="text-align: right; font-family: var(--font-mono); color: var(--color-text-secondary);">${isoPower.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW</td>
-            <td style="text-align: right; font-family: var(--font-mono); color: #f59e0b;">${powerUnitKw.toLocaleString('tr-TR', { maximumFractionDigits: 0 })} kW</td>
-            <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">+${marginPct.toFixed(1)}%</td>
-            <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${stationTotalPwrMw.toFixed(2)} MW</td>
-            <td style="text-align: right; font-family: var(--font-mono);">
-              <div>${heatRateVal > 0 ? Math.round(heatRateVal).toLocaleString('tr-TR') : '-'} kJ/kWh</div>
-              ${siteThermEffPct > 0 ? `<div style="display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 3px;"><span style="font-size: 10px; color: var(--color-text-secondary);">ηth %${siteThermEffPct.toFixed(1)}</span><button type="button" class="btn btn-sm turbine-apply-eff-btn" data-eff="${siteThermEffPct.toFixed(2)}" data-model="${escapeHtml(modelDisplay)}" aria-label="${escapeHtml(`${t("btn_apply_turbine_eff", ui.lang)} (${modelDisplay} %${siteThermEffPct.toFixed(1)})`)}" style="min-block-size: 24px; padding: 2px 6px; font-size: 10px;">${escapeHtml(t("btn_apply_turbine_eff", ui.lang))}</button></div>` : ""}
-            </td>
-            <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;">$${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl</td>
-            <td style="text-align: center;"><span class="badge ${statusBadgeClass}" title="Seçim Skoru: ${score.toFixed(1)}/100">${statusBadgeText}</span>${marginSubline}</td>
-          </tr>
-        `;
-      }).join("");
-      bindTurbineEffButtons();
+      tbody.innerHTML = visible.map((u) => renderTurbineRowHtml(u)).join("");
+      bindTurbineRowControls();
     }
 
     container.querySelector("#turbine-search-input")?.addEventListener("input", (e) => {
@@ -1466,7 +1491,7 @@ export function renderResultsView(container) {
       requestAnimationFrame(() => {
         const subElem = container.querySelector("#subtab-chart-envelope");
         if (subElem) {
-          const p = proj.charts.operating_envelope;
+          const p = buildUnitOperatingEnvelope(proj.charts.operating_envelope, getActiveTurbineUnit(proj), res);
           window.Plotly.newPlot(subElem, p.data || [], buildResultsPlotlyLayout(p.layout, 48), {
             responsive: true,
             displayModeBar: false,

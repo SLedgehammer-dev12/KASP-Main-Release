@@ -70,28 +70,30 @@ def resolve_supported_method(raw_method: Any) -> str:
     )
 
 
+def _safe_float(val, default=0.0):
+    if val is None:
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_opt_float(val):
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -> Dict[str, Any]:
     """Convert a TurbineRecommendation object or dict to a clean serializable dict."""
     if rec is None:
         return {}
-
-    def _safe_float(val, default=0.0):
-        if val is None:
-            return default
-        try:
-            f = float(val)
-            return f if math.isfinite(f) else default
-        except (TypeError, ValueError):
-            return default
-
-    def _safe_opt_float(val):
-        if val is None:
-            return None
-        try:
-            f = float(val)
-            return f if math.isfinite(f) else None
-        except (TypeError, ValueError):
-            return None
 
     if isinstance(rec, dict):
         d = dict(rec)
@@ -159,6 +161,10 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
     site_hr_val = getattr(rec, "site_heat_rate", None) or getattr(rec, "site_heat_rate_kj_kwh", None)
     site_hr = round(_safe_float(site_hr_val), 1)
 
+    surge_kgs_opt = _safe_opt_float(getattr(rec, "surge_flow_kgs", None))
+    stonewall_kgs_opt = _safe_opt_float(getattr(rec, "stonewall_flow_kgs", None))
+    max_pr_opt = _safe_opt_float(getattr(rec, "max_pressure_ratio", None))
+
     name = getattr(rec, "turbine_name", None) or getattr(rec, "name", "")
     model = getattr(rec, "model", None) or name
     t_type = getattr(rec, "type_str", None) or getattr(rec, "type", "Industrial")
@@ -181,6 +187,9 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         "power_margin": round(margin_pct / 100.0, 4),
         "surge_margin_pct": surge_pct,
         "stonewall_margin_pct": stonewall_pct,
+        "surge_flow_kgs": round(surge_kgs_opt, 2) if surge_kgs_opt is not None else None,
+        "stonewall_flow_kgs": round(stonewall_kgs_opt, 2) if stonewall_kgs_opt is not None else None,
+        "max_pressure_ratio": round(max_pr_opt, 2) if max_pr_opt is not None else None,
         "meets_api617_surge": meets_surge,
         "efficiency_rating": str(getattr(rec, "efficiency_rating", "İyi")),
         "selection_score": score,
@@ -262,6 +271,8 @@ def execute_design_calculation(
         all_turbines = []
 
     num_units = max(1, int(results.get("num_units", norm_inputs.get("num_units", 1))))
+    in_props_pre = results.get("inlet_properties") or {}
+    rho_in_sel = _safe_float(results.get("rho_in") if results.get("rho_in") is not None else in_props_pre.get("rho"), 0.0)
     selected_units = []
     if all_turbines and required_power_per_unit_kw > 0:
         try:
@@ -269,7 +280,7 @@ def execute_design_calculation(
                 required_power_per_unit_kw,
                 site_conditions,
                 all_turbines,
-                limit=5
+                limit=25
             )
             for r in recs:
                 unit_dict = serialize_turbine_recommendation(r, required_power_per_unit_kw)
@@ -281,6 +292,14 @@ def execute_design_calculation(
                 avail_kw = float(unit_dict.get("available_power_kw") or unit_dict.get("iso_power_kw", 0.0))
                 unit_dict["station_total_power_kw"] = round(avail_kw * num_units, 1)
                 unit_dict["recommendation_basis"] = f"Tek Ünite Başına Sürücü ({num_units} Çalışan + 1 Yedek = {num_units + 1} Tren)"
+                if rho_in_sel > 0:
+                    sf_kgs = unit_dict.get("surge_flow_kgs")
+                    sw_kgs = unit_dict.get("stonewall_flow_kgs")
+                    unit_dict["surge_flow_acmh"] = round(sf_kgs / rho_in_sel * 3600.0, 1) if sf_kgs is not None and sf_kgs > 0 else None
+                    unit_dict["stonewall_flow_acmh"] = round(sw_kgs / rho_in_sel * 3600.0, 1) if sw_kgs is not None and sw_kgs > 0 else None
+                else:
+                    unit_dict["surge_flow_acmh"] = None
+                    unit_dict["stonewall_flow_acmh"] = None
                 selected_units.append(unit_dict)
         except Exception as exc:
             logger.warning("Turbine selection failed: %s", exc)

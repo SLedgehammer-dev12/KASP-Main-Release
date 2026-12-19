@@ -270,6 +270,9 @@ export const i18nStrings = {
     update_dl_cancelled: "İptal Edildi",
     update_dl_error: "Hata",
     btn_cancel: "İptal",
+    envelope_active_unit: "Değerlendirilen Türbin Ünitesi",
+    btn_select_unit: "Seç",
+    btn_unit_selected: "Seçili ✓",
   },
   en: {
     app_title: "KASP",
@@ -538,6 +541,9 @@ export const i18nStrings = {
     update_dl_cancelled: "Cancelled",
     update_dl_error: "Error",
     btn_cancel: "Cancel",
+    envelope_active_unit: "Evaluated Turbine Unit",
+    btn_select_unit: "Select",
+    btn_unit_selected: "Selected ✓",
   },
 };
 

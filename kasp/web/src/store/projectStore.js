@@ -408,6 +408,9 @@ export function hydrateProjectSnapshot(snapshot) {
     : Array.isArray(resObj?.selected_units)
       ? resObj.selected_units
       : [];
+  const firstUnitKey = loadedUnits[0]
+    ? `${loadedUnits[0].manufacturer || "Genel"}::${loadedUnits[0].model || loadedUnits[0].name || "Türbin"}`
+    : null;
   const loadedCharts = snapshot.charts || resObj?.charts || null;
   const loadedWarnings = Array.isArray(snapshot.warnings)
     ? snapshot.warnings
@@ -419,6 +422,7 @@ export function hydrateProjectSnapshot(snapshot) {
     inputs: mergedInputs,
     results: resObj,
     selectedUnits: loadedUnits,
+    selectedUnitKey: snapshot.selected_unit_key || firstUnitKey,
     charts: loadedCharts,
     warnings: loadedWarnings,
     modules: loadedModules,
@@ -438,6 +442,7 @@ export const projectStore = createStore({
   results: null,
   warnings: [],
   selectedUnits: [],
+  selectedUnitKey: null,
   charts: null,
   isCalculating: false,
   lastCalculatedSignature: null,
@@ -756,6 +761,23 @@ export function loadModulePayload(modules, stationData) {
   });
 }
 
+export function setSelectedTurbineUnit(unitKey) {
+  projectStore.setState({ selectedUnitKey: unitKey || null });
+}
+
+export function getActiveTurbineUnit(state = projectStore.getState()) {
+  const units = Array.isArray(state?.selectedUnits) ? state.selectedUnits : [];
+  if (units.length === 0) return null;
+  const key = state?.selectedUnitKey;
+  if (key) {
+    const matched = units.find(
+      (u) => `${String(u.manufacturer || "Genel").trim()}::${String(u.model || u.name || "Türbin").trim()}` === key
+    );
+    if (matched) return matched;
+  }
+  return units[0];
+}
+
 export async function runDesignCalculation() {
   const requestId = ++designRequestSeq;
   projectStore.setState({ isCalculating: true, error: null, warnings: [] });
@@ -764,16 +786,28 @@ export async function runDesignCalculation() {
   try {
     const res = await api.post("/api/v1/calculations/design", inputs);
     if (requestId !== designRequestSeq) return res;
-    projectStore.setState((s) => ({
-      results: res.results,
-      warnings: Array.isArray(res.warnings) ? res.warnings : [],
-      selectedUnits: res.selected_units || [],
-      charts: res.charts,
-      modules: withoutAirCoolerModule(s.modules),
-      lastCalculatedSignature: computeInputsSignature(inputs),
-      isResultsStale: false,
-      isCalculating: false,
-    }));
+    projectStore.setState((s) => {
+      const nextUnits = res.selected_units || [];
+      const makeKey = (u) =>
+        `${String(u.manufacturer || "Genel").trim()}::${String(u.model || u.name || "Türbin").trim()}`;
+      const keepKey =
+        s.selectedUnitKey && nextUnits.some((u) => makeKey(u) === s.selectedUnitKey)
+          ? s.selectedUnitKey
+          : nextUnits[0]
+            ? makeKey(nextUnits[0])
+            : null;
+      return {
+        results: res.results,
+        warnings: Array.isArray(res.warnings) ? res.warnings : [],
+        selectedUnits: nextUnits,
+        selectedUnitKey: keepKey,
+        charts: res.charts,
+        modules: withoutAirCoolerModule(s.modules),
+        lastCalculatedSignature: computeInputsSignature(inputs),
+        isResultsStale: false,
+        isCalculating: false,
+      };
+    });
     showToast("Tasarım hesaplaması başarıyla tamamlandı!");
     return res;
   } catch (err) {

@@ -198,5 +198,61 @@
         "min_flow_kgs": 6.0,
         "max_flow_kgs": 200.0,
         "performance_map_data": {}
+    },
+    {
+        "manufacturer": "Solar Turbines",
+        "model": "C33",
+        "max_pressure_ratio": 2.2,
+        "min_flow_kgs": 3.5,
+        "max_flow_kgs": 120.0,
+        "performance_map_data": {}
+    },
+    {
+        "manufacturer": "Solar Turbines",
+        "model": "C85",
+        "max_pressure_ratio": 3.8,
+        "min_flow_kgs": 20.0,
+        "max_flow_kgs": 520.0,
+        "performance_map_data": {}
+    },
+    {
+        "manufacturer": "Baker Hughes (GE)",
+        "model": "PCL",
+        "max_pressure_ratio": 2.4,
+        "min_flow_kgs": 25.0,
+        "max_flow_kgs": 480.0,
+        "performance_map_data": {}
+    },
+    {
+        "manufacturer": "Siemens Energy",
+        "model": "STC-GV",
+        "max_pressure_ratio": 4.2,
+        "min_flow_kgs": 4.0,
+        "max_flow_kgs": 140.0,
+        "performance_map_data": {}
+    },
+    {
+        "manufacturer": "MAN Energy Solutions",
+        "model": "RV-Series",
+        "max_pressure_ratio": 6.5,
+        "min_flow_kgs": 5.0,
+        "max_flow_kgs": 175.0,
+        "performance_map_data": {}
+    },
+    {
+        "manufacturer": "Elliott Group",
+        "model": "P-Line",
+        "max_pressure_ratio": 3.2,
+        "min_flow_kgs": 18.0,
+        "max_flow_kgs": 420.0,
+        "performance_map_data": {}
+    },
+    {
+        "manufacturer": "Kobelco",
+        "model": "B-Series",
+        "max_pressure_ratio": 8.5,
+        "min_flow_kgs": 4.0,
+        "max_flow_kgs": 160.0,
+        "performance_map_data": {}
     }
 ]

@@ -76,6 +76,35 @@ class TurbineSelector:
             aero_margins = TurbineSelector._calculate_aero_margins(turbine, conditions.get('flow'))
             sm_pct = aero_margins['surge_margin_pct']
             sw_pct = aero_margins['stonewall_margin_pct']
+
+            raw_surge = turbine.get('surge_flow')
+            raw_stonewall = turbine.get('stonewall_flow')
+            raw_min_f = turbine.get('min_flow_kgs')
+            raw_max_f = turbine.get('max_flow_kgs')
+            has_valid_bounds = not (
+                TurbineSelector._is_placeholder_bounds(raw_surge, raw_stonewall)
+                or (
+                    raw_min_f is not None
+                    and raw_max_f is not None
+                    and TurbineSelector._is_placeholder_bounds(raw_min_f, raw_max_f)
+                )
+            )
+            try:
+                surge_val = float(raw_surge) if (has_valid_bounds and raw_surge is not None and float(raw_surge) > 0.05) else None
+            except (TypeError, ValueError):
+                surge_val = None
+            try:
+                stonewall_val = (
+                    float(raw_stonewall)
+                    if (has_valid_bounds and raw_stonewall is not None and float(raw_stonewall) > 0.05 and float(raw_stonewall) not in (500.0, 1000.0, 9999.0))
+                    else None
+                )
+            except (TypeError, ValueError):
+                stonewall_val = None
+            try:
+                max_pr_val = float(turbine.get('max_pressure_ratio')) if turbine.get('max_pressure_ratio') is not None else None
+            except (TypeError, ValueError):
+                max_pr_val = None
             
             # 4. Ağırlıklı Puanlama Algoritması
             score = TurbineSelector._calculate_turbine_score(
@@ -110,6 +139,9 @@ class TurbineSelector:
                 efficiency_rating=TurbineSelector._get_efficiency_rating(corr_hr),
                 recommendation_level=TurbineSelector._get_recommendation_label(score),
                 correction_source=corr_source,
+                surge_flow_kgs=surge_val,
+                stonewall_flow_kgs=stonewall_val,
+                max_pressure_ratio=max_pr_val,
             )
             selected_recommendations.append(rec)
             

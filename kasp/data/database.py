@@ -154,6 +154,17 @@ def validate_sample_data(filepath: str, validator_fn) -> tuple[list[dict], list[
     return valid, errors
 
 
+_OBSOLETE_SEED_TURBINES = (
+    ("Solar Turbines", "SoLoNOx"),
+    ("Solar Turbines", "Taurus 110"),
+    ("Siemens Energy", "SGT-850"),
+    ("Mitsubishi Power", "M1A-13D"),
+    ("Mitsubishi Power", "M7A-03D"),
+    ("Baker Hughes (GE)", "Frame 9HA.02"),
+    ("MAN Energy Solutions", "THM 1304-2S"),
+)
+
+
 def _resolve_db_path(db_name="kasp_database.db"):
     if not getattr(sys, "frozen", False):
         return db_name
@@ -178,8 +189,8 @@ class UnitDatabase:
         self._cache_lock = threading.Lock()
         self.create_tables()
         self._migrate_database_schema()
-        # Sync sample data if tables are empty or missing newer turbines (< 146)
-        if self._get_turbine_count() < 146:
+        # Sync sample data if tables are empty or missing curated catalog updates
+        if self._needs_sample_data_sync():
             self.insert_sample_data()
     
     def get_connection(self):
@@ -236,8 +247,22 @@ class UnitDatabase:
         return self._get_turbine_count() == 0
 
     def _needs_sample_data_sync(self):
-        """Check if existing database is missing newer sample turbines (< 146)"""
-        return self._get_turbine_count() < 146
+        """Check if existing database is missing curated OEM updates or newer models (< 166)."""
+        if self._get_turbine_count() < 166:
+            return True
+        try:
+            cursor = self.get_cursor()
+            cursor.execute(
+                "SELECT 1 FROM Turbines WHERE min_flow_kgs = 0 AND max_flow_kgs IN (500, 1000, 9999) LIMIT 1"
+            )
+            if cursor.fetchone() is not None:
+                return True
+            cursor.execute("SELECT 1 FROM Compressors WHERE model = 'C33' LIMIT 1")
+            if cursor.fetchone() is None:
+                return True
+        except sqlite3.Error:
+            return True
+        return False
     
     def create_tables(self):
         """Veritabanı tablolarını oluştur"""
@@ -410,10 +435,21 @@ class UnitDatabase:
                 valid_turbines, errors = validate_sample_data(turbines_path, _validate_turbine_record)
                 if errors:
                     raise ValueError(f"Türbin verisi doğrulama hataları: {'; '.join(errors)}")
+                cursor.executemany(
+                    "DELETE FROM Turbines WHERE manufacturer=? AND model=?",
+                    _OBSOLETE_SEED_TURBINES,
+                )
                 for t in valid_turbines:
                     correction_data = t.get('performance_correction_data', {})
                     if isinstance(correction_data, dict):
                         correction_data = json.dumps(correction_data)
+
+                    surge_val = t.get('surge_flow', 0)
+                    stonewall_val = t.get('stonewall_flow', 0)
+                    pr_val = t.get('max_pressure_ratio', 10.0)
+                    min_flow_val = t.get('min_flow_kgs', 0)
+                    max_flow_val = t.get('max_flow_kgs', 1000)
+                    fuel_val = t.get('fuel_type', 'Natural Gas')
 
                     cursor.execute("""
                         INSERT OR IGNORE INTO Turbines(
@@ -423,9 +459,21 @@ class UnitDatabase:
                         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                     """, (
                         t['manufacturer'], t['model'], t['type'], t['iso_power_kw'], t['iso_heat_rate_kj_kwh'],
-                        correction_data, t.get('surge_flow', 0), t.get('stonewall_flow', 0),
-                        t.get('max_pressure_ratio', 10.0), t.get('min_flow_kgs', 0),
-                        t.get('max_flow_kgs', 1000), t.get('fuel_type', 'Natural Gas')
+                        correction_data, surge_val, stonewall_val,
+                        pr_val, min_flow_val, max_flow_val, fuel_val
+                    ))
+                    cursor.execute("""
+                        UPDATE Turbines
+                        SET type=?, iso_power_kw=?, iso_heat_rate_kj_kwh=?,
+                            performance_correction_data=?, surge_flow=?, stonewall_flow=?,
+                            max_pressure_ratio=?, min_flow_kgs=?, max_flow_kgs=?,
+                            fuel_type=?, last_updated=CURRENT_TIMESTAMP
+                        WHERE manufacturer=? AND model=?
+                    """, (
+                        t['type'], t['iso_power_kw'], t['iso_heat_rate_kj_kwh'],
+                        correction_data, surge_val, stonewall_val,
+                        pr_val, min_flow_val, max_flow_val, fuel_val,
+                        t['manufacturer'], t['model']
                     ))
             else:
                 self.logger.warning(f"Türbin veri dosyası bulunamadı: {turbines_path}")
@@ -448,6 +496,14 @@ class UnitDatabase:
                     """, (
                         c['manufacturer'], c['model'], c['max_pressure_ratio'],
                         c['min_flow_kgs'], c['max_flow_kgs'], map_data
+                    ))
+                    cursor.execute("""
+                        UPDATE Compressors
+                        SET max_pressure_ratio=?, min_flow_kgs=?, max_flow_kgs=?, performance_map_data=?
+                        WHERE manufacturer=? AND model=?
+                    """, (
+                        c['max_pressure_ratio'], c['min_flow_kgs'], c['max_flow_kgs'], map_data,
+                        c['manufacturer'], c['model']
                     ))
             else:
                 self.logger.warning(f"Kompresör veri dosyası bulunamadı: {compressors_path}")

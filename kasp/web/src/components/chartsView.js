@@ -5,7 +5,8 @@
  */
 
 import { uiIcon } from "../utils/uiIcons.js";
-import { projectStore } from "../store/projectStore.js";
+import { projectStore, getActiveTurbineUnit } from "../store/projectStore.js";
+import { buildUnitOperatingEnvelope, getTurbineUnitKey } from "../utils/envelopeBuilder.js";
 import { uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -13,6 +14,7 @@ export function renderChartsView(container) {
   let lastChartsRef = null;
   let lastTheme = null;
   let lastLang = null;
+  let lastUnitKey = null;
   let renderFrameId = null;
 
   function update() {
@@ -20,21 +22,42 @@ export function renderChartsView(container) {
     const ui = uiStore.getState();
     const lang = ui.lang || "tr";
     const charts = proj.charts;
+    const activeUnit = getActiveTurbineUnit(proj);
+    const unitKey = getTurbineUnitKey(activeUnit);
 
     if (!charts) {
       if (lastChartsRef !== null) {
         container.innerHTML = "";
         lastChartsRef = null;
+        lastUnitKey = null;
       }
       return;
     }
 
-    if (charts === lastChartsRef && ui.theme === lastTheme && lang === lastLang) {
-      return; // Chart data, theme and lang are unchanged, avoid DOM & Plotly thrashing
+    if (charts === lastChartsRef && ui.theme === lastTheme && lang === lastLang && unitKey === lastUnitKey) {
+      return; // Chart data, theme, lang and selected unit are unchanged, avoid DOM & Plotly thrashing
     }
     lastChartsRef = charts;
     lastTheme = ui.theme;
     lastLang = lang;
+    lastUnitKey = unitKey;
+
+    const activeEnvelope = buildUnitOperatingEnvelope(charts.operating_envelope, activeUnit, proj.results);
+    const envOp = activeEnvelope?.operating_point || {};
+    const envSurge = envOp.surge_margin_pct;
+    const envChoke = envOp.choke_margin_pct;
+    const envBasisLabel = envOp.basis === "oem" ? "OEM Doğrulanmış" : "Parametrik Zarf";
+    const envBadgeCls =
+      (envSurge !== undefined && envSurge !== null && envSurge < 10.0) ||
+      (envChoke !== undefined && envChoke !== null && envChoke < 5.0)
+        ? "badge-danger"
+        : envSurge !== undefined && envSurge !== null && envSurge < 15.0
+          ? "badge-warning"
+          : "badge-success";
+    const envStatusText =
+      envSurge !== undefined && envSurge !== null
+        ? `${envOp.turbine_model || "Ünite"} • Surge: ${envSurge >= 0 ? "+" : ""}%${Number(envSurge).toFixed(1)} (${envBasisLabel})`
+        : envBasisLabel;
 
     if (renderFrameId) {
       cancelAnimationFrame(renderFrameId);
@@ -65,8 +88,8 @@ export function renderChartsView(container) {
                 ${uiIcon("gauge", 14)}
                 <span>Kompresör Aerodinamik Çalışma Zarfı & Anti-Surge Haritası (API 617 / ASME PTC 10)</span>
               </div>
-              <span class="badge badge-success" id="badge-envelope-status">
-                Surge Emniyet Marjı: +%${charts.operating_envelope?.operating_point?.surge_margin_pct || 47.1} (Güvenli Bölge)
+              <span class="badge ${envBadgeCls}" id="badge-envelope-status">
+                ${envStatusText}
               </span>
             </div>
             <div id="chart-envelope" style="width: 100%; height: 360px;"></div>
@@ -176,7 +199,7 @@ export function renderChartsView(container) {
     // Stagger Plotly rendering across successive animation frames
     // This gives the browser event loop time to breathe and prevents UI thread freezing
     const chartQueue = [
-      ["chart-envelope", charts.operating_envelope],
+      ["chart-envelope", activeEnvelope],
       ["chart-turbine-derate", charts.turbine_derate],
       ...(charts.power_sankey ? [["chart-sankey", charts.power_sankey]] : []),
       ["chart-ts", charts.ts_diagram],

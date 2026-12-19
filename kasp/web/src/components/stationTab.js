@@ -79,7 +79,7 @@ const STATION_2D_FOCUS_ZONES = {
 
 function renderStation2dViewport(data, lang) {
   return `
-    <div id="station-2d-viewport" tabindex="0" class="station-canvas-container" style="min-height: 560px; position: relative; overflow: hidden; user-select: none; outline: none;">
+    <div id="station-2d-viewport" tabindex="0" class="station-canvas-container station-2d-viewport">
       <style>
         #station-2d-viewport.station-2d-expanded {
           position: fixed !important;
@@ -89,7 +89,12 @@ function renderStation2dViewport(data, lang) {
           z-index: 9999 !important;
           background: var(--color-surface, #0f172a) !important;
           border-radius: 0 !important;
-          padding: 16px !important;
+          padding: 0 !important;
+          display: flex !important;
+          flex-direction: column !important;
+        }
+        #station-2d-viewport.station-2d-expanded .station-2d-stage {
+          padding: 12px;
         }
         #station-2d-viewport.station-2d-expanded svg {
           width: 100% !important;
@@ -101,8 +106,8 @@ function renderStation2dViewport(data, lang) {
           transition: opacity 150ms ease;
         }
       </style>
-      <div class="station-2d-toolbar" style="position: absolute; top: 10px; right: 10px; z-index: 15; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(6px); padding: 4px 8px; border-radius: 16px; border: 1px solid rgba(255,255,255,0.16); max-width: calc(100% - 20px);">
-        <select id="select-2d-focus-equip" aria-label="${escapeHtml(t("select_2d_focus", lang))}" style="background: #1e293b; color: #e2e8f0; border: 1px solid rgba(255,255,255,0.2); border-radius: 10px; padding: 2px 6px; font-size: 10.5px; cursor: pointer;">
+      <div class="station-2d-toolbar" role="toolbar" aria-label="2D P&amp;ID Kontrolleri">
+        <select id="select-2d-focus-equip" aria-label="${escapeHtml(t("select_2d_focus", lang))}" style="background: var(--color-bg); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 2px 6px; font-size: 10.5px; cursor: pointer;">
           <option value="all">${escapeHtml(t("select_2d_focus", lang))}</option>
           <option value="pig_r">${escapeHtml(t("station_focus_pig_r", lang))}</option>
           <option value="filtration">${escapeHtml(t("station_focus_filtration", lang))}</option>
@@ -110,16 +115,18 @@ function renderStation2dViewport(data, lang) {
           <option value="cooler">${escapeHtml(t("station_focus_cooler", lang))}</option>
           <option value="psv_bdv">${escapeHtml(t("station_focus_psv_bdv", lang))}</option>
         </select>
-        <span id="pid-zoom-badge" style="font-family: var(--font-mono); font-size: 10px; font-weight: 700; color: #38bdf8; padding: 2px 6px; background: rgba(56,189,248,0.12); border-radius: 8px;">%100</span>
+        <span id="pid-zoom-badge" style="font-family: var(--font-mono); font-size: 10px; font-weight: 700; color: var(--color-primary); padding: 2px 6px; background: var(--color-surface-hover); border: 1px solid var(--color-border); border-radius: var(--radius-sm);">%100</span>
         <button type="button" id="btn-2d-zoom-in" class="btn btn-sm" title="${escapeHtml(t("btn_2d_zoom_in", lang))}" style="padding: 2px 7px; font-size: 11px; font-weight: 700;">+</button>
         <button type="button" id="btn-2d-zoom-out" class="btn btn-sm" title="${escapeHtml(t("btn_2d_zoom_out", lang))}" style="padding: 2px 7px; font-size: 11px; font-weight: 700;">−</button>
         <button type="button" id="btn-2d-zoom-reset" class="btn btn-sm" title="${escapeHtml(t("btn_2d_zoom_reset", lang))} (0)" style="padding: 2px 7px; font-size: 10.5px;">${escapeHtml(t("btn_2d_zoom_reset", lang))}</button>
-        <button type="button" id="btn-2d-toggle-tags" class="btn btn-sm" aria-pressed="true" title="${escapeHtml(t("btn_2d_tags", lang))}" style="padding: 2px 7px; font-size: 10.5px;">🏷️ ${escapeHtml(t("btn_2d_tags", lang))}</button>
-        <button type="button" id="btn-2d-fullscreen" class="btn btn-sm" aria-pressed="false" title="${escapeHtml(t("btn_3d_fullscreen", lang))}" style="padding: 2px 7px; font-size: 10.5px;">⛶ ${escapeHtml(t("btn_3d_fullscreen", lang))}</button>
+        <button type="button" id="btn-2d-toggle-tags" class="btn btn-sm" aria-pressed="true" title="${escapeHtml(t("btn_2d_tags", lang))}" style="padding: 2px 7px; font-size: 10.5px; display: inline-flex; align-items: center; gap: 4px;">${uiIcon("tag", 12)} <span>${escapeHtml(t("btn_2d_tags", lang))}</span></button>
+        <button type="button" id="btn-2d-fullscreen" class="btn btn-sm" aria-pressed="false" title="${escapeHtml(t("btn_3d_fullscreen", lang))}" style="padding: 2px 7px; font-size: 10.5px; display: inline-flex; align-items: center; gap: 4px;">${uiIcon("maximize", 12)} <span>${escapeHtml(t("btn_3d_fullscreen", lang))}</span></button>
         <button type="button" id="btn-2d-export-svg" class="btn btn-sm btn-primary" title="${escapeHtml(t("btn_2d_export_svg", lang))}" style="padding: 2px 8px; font-size: 10.5px;">${escapeHtml(t("btn_2d_export_svg", lang))}</button>
         <button type="button" id="btn-2d-export-png" class="btn btn-sm" title="${escapeHtml(t("btn_2d_export_png", lang))}" style="padding: 2px 8px; font-size: 10.5px;">${escapeHtml(t("btn_2d_export_png", lang))}</button>
       </div>
-      ${renderStationSvg(data)}
+      <div class="station-2d-stage">
+        ${renderStationSvg(data)}
+      </div>
     </div>
   `;
 }
@@ -206,9 +213,9 @@ function bindStation2dControls(container, lang) {
     viewport.classList.toggle("station-2d-expanded", isExp);
     if (fsBtn) {
       fsBtn.setAttribute("aria-pressed", isExp ? "true" : "false");
-      fsBtn.textContent = isExp
-        ? `⛶ ${t("btn_3d_exit_fullscreen", lang)}`
-        : `⛶ ${t("btn_3d_fullscreen", lang)}`;
+      fsBtn.innerHTML = isExp
+        ? `${uiIcon("minimize", 12)} <span>${escapeHtml(t("btn_3d_exit_fullscreen", lang))}</span>`
+        : `${uiIcon("maximize", 12)} <span>${escapeHtml(t("btn_3d_fullscreen", lang))}</span>`;
     }
   }
   fsBtn?.addEventListener("click", () => {
@@ -1795,7 +1802,7 @@ function renderStationSvg(data) {
       <!-- ══════════════════ 2. 48" SUCTION HEADER & DYNAMIC CYCLONES (X: 180 - 280) ══════════════════ -->
       <!-- Suction Header Manifold Bar -->
       <rect x="180" y="112" width="16" height="320" rx="6" fill="#0284c7" stroke="#38bdf8" stroke-width="2" />
-      <text x="188" y="98" fill="#0284c7" font-size="9" font-weight="700" text-anchor="middle">${escapeHtml(suctionNps)}" SUCTION HEADER</text>
+      <text x="176" y="100" fill="#0284c7" font-size="9" font-weight="700" text-anchor="end">${escapeHtml(suctionNps)}" SUCTION HEADER</text>
 
       <!-- Separation Differential Pressure & Suction Transmitters -->
       ${renderIsaBubble(240, 65, 240, 112, "PDT", "101", "0.20", "Δbar", "#0ea5e9")}
@@ -1862,7 +1869,7 @@ function renderStationSvg(data) {
         <circle cx="470" cy="60" r="14" fill="#334155" stroke="#f97316" stroke-width="2" />
         <path d="M 462 53 L 478 67 M 478 53 L 462 67" stroke="#f97316" stroke-width="2" />
         <rect x="466" y="40" width="8" height="8" fill="#f97316" />
-        <text x="470" y="32" fill="#f97316" font-size="9" font-weight="700" text-anchor="middle">${escapeHtml(recycleNps)}" ANTI-SURGE / RECYCLE HEADER</text>
+        <text x="615" y="53" fill="#f97316" font-size="9" font-weight="700" text-anchor="middle">${escapeHtml(recycleNps)}" ANTI-SURGE / RECYCLE HEADER</text>
       </g>
 
       <!-- Main Header pipe to Air Coolers -->
@@ -1890,8 +1897,8 @@ function renderStationSvg(data) {
       <path d="M 940 260 L 980 260" fill="none" stroke="#a7f3d0" stroke-width="3" class="station-flow-fast" />
 
       <!-- Air Cooler Transmitters -->
-      ${renderIsaBubble(965, 180, 965, 260, "TT", "301", eq.air_coolers.outlet_temp_c.toFixed(1), "°C", "#10b981")}
-      ${renderIsaBubble(1010, 195, 980, 260, "PT", "301", n7Pres, "bar", "#10b981")}
+      ${renderIsaBubble(936, 172, 952, 260, "TT", "301", eq.air_coolers.outlet_temp_c.toFixed(1), "°C", "#10b981")}
+      ${renderIsaBubble(1038, 204, 980, 260, "PT", "301", n7Pres, "bar", "#10b981")}
 
       <!-- ══════════════════ 7. SAFETY RELIEF (PSV & BLOWDOWN BDV) (X: 980 - 1030) ══════════════════ -->
       <g class="station-equip-group" data-equip-key="safety_relief">
@@ -1903,7 +1910,7 @@ function renderStationSvg(data) {
         <circle cx="990" cy="162" r="7" fill="#f87171" />
         <line x1="990" y1="155" x2="990" y2="120" stroke="#dc2626" stroke-width="3" />
         <line x1="980" y1="120" x2="1000" y2="120" stroke="#dc2626" stroke-width="3" />
-        <text x="990" y="110" fill="#ef4444" font-size="8" font-weight="700" text-anchor="middle">STATION RELIEF (PSV)</text>
+        <text x="982" y="108" fill="#ef4444" font-size="8" font-weight="700" text-anchor="middle">STATION RELIEF (PSV)</text>
         <text x="990" y="145" fill="var(--color-text-secondary)" font-size="8" text-anchor="middle">${eq.safety_relief_and_blowdown.psv_set_pressure_bar} bar</text>
 
         <!-- Blowdown BDV stub vertical down -->
@@ -1914,7 +1921,7 @@ function renderStationSvg(data) {
         <text x="990" y="380" fill="#e11d48" font-size="8" font-weight="700" text-anchor="middle">BLOWDOWN (BDV)</text>
         <text x="990" y="392" fill="var(--color-text-secondary)" font-size="7" text-anchor="middle">1 barg ≤ 60 s ESD / ${eq.esd_sizing?.depressurization_time_min ?? 15} dk</text>
       </g>
-      ${renderIsaBubble(1040, 125, 990, 162, "PSV", "101", eq.safety_relief_and_blowdown.psv_set_pressure_bar.toFixed(1), "bar", "#dc2626")}
+      ${renderIsaBubble(1072, 128, 990, 162, "PSV", "101", eq.safety_relief_and_blowdown.psv_set_pressure_bar.toFixed(1), "bar", "#dc2626")}
       ${renderIsaBubble(1040, 350, 990, 350, "BDV", "101", "ESD", "Vent", "#e11d48")}
 
       <!-- Gas Cooler Inlet Utility Gas + Compressed Air & Power Gas Skid -->
@@ -1927,9 +1934,9 @@ function renderStationSvg(data) {
 
       <!-- Station By-Pass Non-Slam Check (§5.13: Cooler sonrası, USM öncesi Discharge ↔ Suction) -->
       <g class="station-equip-group" data-equip-key="station_bypass_valve">
-        <path d="M 970 260 L 970 42 L 188 42 L 188 112" fill="none" stroke="#a855f7" stroke-width="3" stroke-dasharray="5 3" stroke-linejoin="round" />
-        <polygon points="586,35 586,49 572,42" fill="#a855f7" stroke="#ffffff" stroke-width="1" />
-        <text x="580" y="29" fill="#c084fc" font-size="7.5" font-weight="700" text-anchor="middle">İSTASYON BY-PASS &amp; NON-SLAM ÇEKVALF (NRV-BP-101 • 4500 §5.13)</text>
+        <path d="M 970 260 L 970 24 L 188 24 L 188 112" fill="none" stroke="#a855f7" stroke-width="3" stroke-dasharray="5 3" stroke-linejoin="round" />
+        <polygon points="586,17 586,31 572,24" fill="#a855f7" stroke="#ffffff" stroke-width="1" />
+        <text x="580" y="13" fill="#c084fc" font-size="7.5" font-weight="700" text-anchor="middle">İSTASYON BY-PASS &amp; NON-SLAM ÇEKVALF (NRV-BP-101 • 4500 §5.13)</text>
       </g>
 
       <!-- Ultrasonic Flow Meter Skid (USM-101 • 4500 §5.9) & Station Discharge Side Valve (SV-OUT • 4500 §5.4) -->
@@ -3015,7 +3022,7 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                   <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("shield", 12, "text-primary")} PSV Sayı &amp; Çap</span>
                   <span class="badge badge-info" style="font-size: 9px;" title="Tasarım Sekmesi Saha Şartlarından Alınır">P_atm=${designPatmBar.toFixed(3)} bar</span>
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
+                <div class="station-card-fields-grid">
                   <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
                     PSV Set (bar g)
                     <input type="number" id="input-param-psv-set" step="0.1" value="${inputs.psv_set_pressure_bar ?? ""}" placeholder="Oto: ${roundDisplay(Math.max(1, inputs.p_out - designPatmBar) * 1.1)}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
@@ -3057,7 +3064,7 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                   <span style="font-size: 11px; font-weight: 700; color: var(--color-text); display: inline-flex; align-items: center; gap: 5px;">${uiIcon("alertTriangle", 12, "text-warning")} ESD / BDV Hacim &amp; Çap</span>
                   <span class="badge badge-warning" style="font-size: 9px;" title="Tasarım Sekmesi Atmosfer Şartlarına Bağlı">T_atm=${designTatmC}°C</span>
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
+                <div class="station-card-fields-grid">
                   <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;" title="Yüksek Basınç = Kompresör Çıkış Basıncı (P_out)">
                     YB Hacim m³
                     <input type="number" id="input-param-esd-hp-vol" step="5" min="1" max="5000" value="${inputs.esd_hp_volume_m3 ?? 50.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
@@ -3072,11 +3079,11 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                   </label>
                   <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
                     Top / Akt ESD
-                    <div style="display: flex; gap: 3px;">
-                      <select id="select-param-esd-count" style="width: 50%; font-size: 10.5px; padding: 2px 2px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Toplam ESD">
+                    <div class="station-card-inline-pair">
+                      <select id="select-param-esd-count" style="font-size: 10.5px; padding: 2px 3px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Toplam ESD">
                         ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_count || 2) === n ? "selected" : ""}>${n}Top</option>`).join("")}
                       </select>
-                      <select id="select-param-esd-duty" style="width: 50%; font-size: 10.5px; padding: 2px 2px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Aktif ESD">
+                      <select id="select-param-esd-duty" style="font-size: 10.5px; padding: 2px 3px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);" aria-label="Aktif ESD">
                         ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_duty_count || 1) === n ? "selected" : ""}>${n}Akt</option>`).join("")}
                       </select>
                     </div>

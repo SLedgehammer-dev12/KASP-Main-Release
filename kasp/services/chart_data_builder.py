@@ -726,16 +726,18 @@ def build_operating_envelope_data(
     inputs: Optional[Dict[str, Any]] = None,
     results: Optional[Dict[str, Any]] = None,
     selected_units: Optional[List[Dict[str, Any]]] = None,
+    selected_unit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate API 617 centrifugal compressor operating envelope and anti-surge control curves."""
     inputs = inputs or {}
     results = results or {}
 
     q_acmh = _safe_float(results.get("inlet_vol_flow_acmh_per_unit"), 0.0)
+    rho_in = _safe_float(results.get("rho_in"), 0.0)
     if q_acmh <= 0:
-        rho_in = _safe_float(results.get("rho_in"), 35.0)
+        rho_eff = rho_in if rho_in > 0 else 35.0
         mass_flow = _safe_float(results.get("mass_flow_per_unit_kgs"), 25.0)
-        q_acmh = (mass_flow / rho_in * 3600.0) if rho_in > 0 else 25000.0
+        q_acmh = (mass_flow / rho_eff * 3600.0) if rho_eff > 0 else 25000.0
     if q_acmh <= 0:
         q_acmh = 25000.0
 
@@ -749,7 +751,13 @@ def build_operating_envelope_data(
     num_units = max(1, int(_safe_float(results.get("num_units", inputs.get("num_units", 1)), 1)))
 
     units = selected_units or results.get("selected_units", [])
-    top_turbine_name = units[0].get("model", "Gaz Türbini") if units else "Standart Sürücü"
+    active_unit = selected_unit if isinstance(selected_unit, dict) else (units[0] if units else None)
+    top_turbine_name = (
+        (active_unit.get("model") or active_unit.get("name") or "Gaz Türbini")
+        if active_unit
+        else "Standart Sürücü"
+    )
+    top_turbine_mfr = active_unit.get("manufacturer", "") if active_unit else ""
 
     speeds = [
         {"ratio": 1.05, "label": "105% N (MCS / Maksimum Sürekli)", "color": "#0369a1", "width": 2},
@@ -769,6 +777,31 @@ def build_operating_envelope_data(
 
     surge_ratio = 0.68
     choke_ratio = 1.34
+    basis = "parametric"
+
+    if active_unit:
+        sf_acmh = active_unit.get("surge_flow_acmh")
+        sw_acmh = active_unit.get("stonewall_flow_acmh")
+        if (sf_acmh is None or sf_acmh <= 0) and active_unit.get("surge_flow_kgs") and rho_in > 0:
+            sf_acmh = _safe_float(active_unit.get("surge_flow_kgs"), 0.0) / rho_in * 3600.0
+        if (sw_acmh is None or sw_acmh <= 0) and active_unit.get("stonewall_flow_kgs") and rho_in > 0:
+            sw_acmh = _safe_float(active_unit.get("stonewall_flow_kgs"), 0.0) / rho_in * 3600.0
+        if (sf_acmh is None or sf_acmh <= 0) and active_unit.get("surge_margin_pct") is not None:
+            sm_raw = _safe_float(active_unit.get("surge_margin_pct"), -999.0)
+            if sm_raw > -90.0:
+                sf_acmh = q_acmh / (1.0 + sm_raw / 100.0)
+        if (sw_acmh is None or sw_acmh <= 0) and active_unit.get("stonewall_margin_pct") is not None:
+            sw_raw = _safe_float(active_unit.get("stonewall_margin_pct"), -999.0)
+            if sw_raw > -90.0:
+                sw_acmh = q_acmh * (1.0 + sw_raw / 100.0)
+
+        if sf_acmh and sw_acmh and sf_acmh > 0 and sw_acmh > sf_acmh and q_acmh > 0:
+            cand_sr = sf_acmh / q_acmh
+            cand_cr = sw_acmh / q_acmh
+            if 0.05 <= cand_sr <= 1.50 and cand_cr > cand_sr + 0.10:
+                surge_ratio = cand_sr
+                choke_ratio = cand_cr
+                basis = "oem"
 
     for sp in speeds:
         s = sp["ratio"]
@@ -835,6 +868,14 @@ def build_operating_envelope_data(
 
     surge_margin_pct = round(((q_acmh - surge_ratio * q_acmh) / (surge_ratio * q_acmh)) * 100.0, 1)
     choke_margin_pct = round(((choke_ratio * q_acmh - q_acmh) / q_acmh) * 100.0, 1)
+    surge_flow_acmh = round(surge_ratio * q_acmh, 1)
+    ascl_flow_acmh = round(surge_flow_acmh * 1.10, 1)
+    stonewall_flow_acmh = round(choke_ratio * q_acmh, 1)
+    env_status = (
+        "Güvenli Çalışma Bölgesi (API 617 Uyumlu)"
+        if surge_margin_pct >= 10.0 and choke_margin_pct >= 5.0
+        else "Zarf Sınır İhlali / Riskli Bölge (API 617)"
+    )
 
     traces.append({
         "x": [round(q_acmh, 1)],
@@ -870,8 +911,13 @@ def build_operating_envelope_data(
             "pr": round(pr, 2),
             "surge_margin_pct": surge_margin_pct,
             "choke_margin_pct": choke_margin_pct,
-            "status": "Güvenli Çalışma Bölgesi (API 617 Uyumlu)",
+            "surge_flow_acmh": surge_flow_acmh,
+            "ascl_flow_acmh": ascl_flow_acmh,
+            "stonewall_flow_acmh": stonewall_flow_acmh,
+            "basis": basis,
+            "status": env_status,
             "turbine_model": top_turbine_name,
+            "turbine_manufacturer": top_turbine_mfr,
             "num_units": num_units,
         },
         "data": traces,

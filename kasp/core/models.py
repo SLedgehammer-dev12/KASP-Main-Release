@@ -70,6 +70,9 @@ class TurbineRecommendation:
     efficiency_rating: str      # 'Çok Yüksek', 'Yüksek' vb.
     recommendation_level: str   # 5 Yıldızlı metin
     correction_source: str = "generic_formula"  # 'oem_curve' veya 'generic_formula'
+    surge_flow_kgs: Optional[float] = None
+    stonewall_flow_kgs: Optional[float] = None
+    max_pressure_ratio: Optional[float] = None
 
 @dataclass
 class SelectionResult:
