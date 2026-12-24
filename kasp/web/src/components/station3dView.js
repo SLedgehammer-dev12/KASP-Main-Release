@@ -1636,43 +1636,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     valveColorMat: matCyanArrow,
   });
 
-  // Station By-Pass Line & Non-Slam Piston/Nozzle Check Valve (4500 §5.13: exact same diameter as station header)
-  createCadPipeRoute(
-    [
-      new THREE.Vector3(-152, 2.2, -62),
-      new THREE.Vector3(-152, 2.2, -82),
-    ],
-    rDischHeader,
-    matYellowPipe,
-    {
-      flowArrows: 1,
-      flangeEnds: true,
-      equipKey: "station_bypass_valve",
-      lineKey: "station_bypass",
-      segmentTitle: "İstasyon By-Pass Hattı & Non-Slam Çekvalf (4500 §5.13 · Header Çapında)",
-      fromBoundary: "Station Discharge Header",
-      toBoundary: "Station Suction Header",
-    }
-  );
-  const bypassCheckGroup = new THREE.Group();
-  bypassCheckGroup.position.set(-152, 2.2, -72);
-  const bypassNonSlamNrv = new THREE.Mesh(
-    new THREE.ConeGeometry(rDischHeader * 1.32, rDischHeader * 2.4, 20),
-    matFlangeSteel
-  );
-  bypassNonSlamNrv.rotation.x = -Math.PI / 2;
-  bypassCheckGroup.add(bypassNonSlamNrv);
-  [-rDischHeader * 1.25, rDischHeader * 1.25].forEach((dz) => {
-    const flg = new THREE.Mesh(
-      new THREE.CylinderGeometry(rDischHeader * 1.38, rDischHeader * 1.38, 0.24, 20),
-      matFlangeSteel
-    );
-    flg.rotation.x = Math.PI / 2;
-    flg.position.z = dz;
-    bypassCheckGroup.add(flg);
-  });
-  registerClickable(bypassCheckGroup, "station_bypass_valve");
-  scene.add(bypassCheckGroup);
+  // Old x = -152 bridge removed: Station By-Pass (NRV-BP-101) now runs parallel to PCV-101 on the Station Recycle skid (matching 2D P&ID).
   // PIG-R kicker & receiver balance line (Pig By-Pass ➔ PIG-R barrel).
   createCadPipeRoute(
     [
@@ -2737,12 +2701,17 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   // Offtake downstream of Gas Cooler on Station Discharge Header (dischargeReturnZ)
   // through 2 flanking block valves + central Globe/Plug-in-Cage PCV with acoustic canopy,
   // returning to Station Suction Header downstream of CFS and upstream of all compressor units.
+  const bypassLoopZ = stationRecycleZ - 3.6;
+  const bypassSpanHalf = Math.min(6.2, Math.max(4.8, (stationRecycleTakeoffX - (cfsOutletTieX + 4.0)) / 2 - 1.2));
+  const bpWestX = stationRecycleValveX - bypassSpanHalf;
+  const bpEastX = stationRecycleValveX + bypassSpanHalf;
+
   const stationRecycleSkid = new THREE.Group();
   const recycleSkidPad = new THREE.Mesh(
-    new THREE.BoxGeometry(15.2, 0.36, 5.8),
+    new THREE.BoxGeometry(15.2, 0.36, 8.6),
     matConcretePlinth
   );
-  recycleSkidPad.position.set(stationRecycleValveX, 0.18, stationRecycleZ);
+  recycleSkidPad.position.set(stationRecycleValveX, 0.18, (stationRecycleZ + bypassLoopZ) / 2);
   recycleSkidPad.receiveShadow = true;
   stationRecycleSkid.add(recycleSkidPad);
 
@@ -2751,6 +2720,12 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     const pier = new THREE.Mesh(new THREE.BoxGeometry(0.45, stationRecycleY - rAntiSurgeHeader, 0.7), matConcretePlinth);
     pier.position.set(stationRecycleValveX + dx, (stationRecycleY - rAntiSurgeHeader) / 2, stationRecycleZ);
     stationRecycleSkid.add(pier);
+  });
+  // Pipe supports under parallel Station By-Pass loop (NRV-BP-101)
+  [-4.8, 4.8].forEach((dx) => {
+    const bpPier = new THREE.Mesh(new THREE.BoxGeometry(0.45, stationRecycleY - rAntiSurgeHeader, 0.7), matConcretePlinth);
+    bpPier.position.set(stationRecycleValveX + dx, (stationRecycleY - rAntiSurgeHeader) / 2, bypassLoopZ);
+    stationRecycleSkid.add(bpPier);
   });
 
   createCadPipeRoute(
@@ -2866,6 +2841,66 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     stationRecycleY + 4.8,
     stationRecycleZ,
     { width: 28, height: 4.7, pipeY: stationRecycleY + rAntiSurgeHeader, accentColor: "#22d3ee", lineKey: "station_recycle", equipKey: "station_recycle" }
+  );
+
+  // ── 7.2C STATION BY-PASS & NON-SLAM CHECK LOOP (PCV-101 Paralel · 4500 §5.13) ──
+  createCadPipeRoute(
+    [
+      new THREE.Vector3(bpWestX, stationRecycleY, stationRecycleZ),
+      new THREE.Vector3(bpWestX, stationRecycleY, bypassLoopZ),
+      new THREE.Vector3(bpEastX, stationRecycleY, bypassLoopZ),
+      new THREE.Vector3(bpEastX, stationRecycleY, stationRecycleZ),
+    ],
+    rAntiSurgeHeader,
+    matYellowPipe,
+    {
+      flowArrows: 2,
+      flangeEnds: true,
+      equipKey: "station_bypass_valve",
+      lineKey: "station_bypass",
+      segmentTitle: "İstasyon By-Pass Hattı & Non-Slam Çekvalf (PCV-101 Paralel · 4500 §5.13)",
+      fromBoundary: "CFS Filtre Çıkışı (Station Recycle Header)",
+      toBoundary: "Gaz Soğutucu Sonrası / USM Öncesi",
+    }
+  );
+  // Flanking isolation block valves (BV-BP-1, BV-BP-2)
+  createValveStation(stationRecycleValveX - 3.4, stationRecycleY, bypassLoopZ, rAntiSurgeHeader, {
+    hasPlatform: false,
+    hasActuator: false,
+    equipKey: "station_bypass_valve",
+  });
+  createValveStation(stationRecycleValveX + 3.4, stationRecycleY, bypassLoopZ, rAntiSurgeHeader, {
+    hasPlatform: false,
+    hasActuator: false,
+    equipKey: "station_bypass_valve",
+  });
+  // Central Non-Slam Check Valve (NRV-BP-101) pointing +X (Filter Out -> Cooler Out / Pre-USM)
+  const bypassCheckGroup = new THREE.Group();
+  bypassCheckGroup.position.set(stationRecycleValveX, stationRecycleY, bypassLoopZ);
+  const bypassNonSlamNrv = new THREE.Mesh(
+    new THREE.ConeGeometry(rAntiSurgeHeader * 1.32, rAntiSurgeHeader * 2.4, 20),
+    matFlangeSteel
+  );
+  bypassNonSlamNrv.rotation.z = -Math.PI / 2;
+  bypassCheckGroup.add(bypassNonSlamNrv);
+  [-rAntiSurgeHeader * 1.25, rAntiSurgeHeader * 1.25].forEach((dx) => {
+    const flg = new THREE.Mesh(
+      new THREE.CylinderGeometry(rAntiSurgeHeader * 1.38, rAntiSurgeHeader * 1.38, 0.24, 20),
+      matFlangeSteel
+    );
+    flg.rotation.z = Math.PI / 2;
+    flg.position.x = dx;
+    bypassCheckGroup.add(flg);
+  });
+  registerClickable(bypassCheckGroup, "station_bypass_valve");
+  scene.add(bypassCheckGroup);
+  createCadPipeCallout(
+    `NRV-BP-101 • STATION BY-PASS (PCV-101 PARALEL)`,
+    `Filtre Çıkışı ➔ BV-BP-1 + Non-Slam Çekvalf + BV-BP-2 ➔ USM Öncesi (${pLines.station_bypass?.nominal_size_in || pLines.station_recycle?.nominal_size_in || '32"'})`,
+    stationRecycleValveX,
+    stationRecycleY + 5.8,
+    bypassLoopZ - 2.0,
+    { width: 20, height: 3.4, pipeY: stationRecycleY + rAntiSurgeHeader, accentColor: "#fbbf24", lineKey: "station_bypass", equipKey: "station_bypass_valve" }
   );
 
   // ── 7.3 GAS COOLER: Elevated Fin-Fan Air Cooler Bank ──
@@ -4321,7 +4356,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     station_discharge_valve: { pos: new THREE.Vector3(-186.5, 11, -48), look: new THREE.Vector3(-186.5, 2.2, -62) },
     mainline_block_valve: { pos: new THREE.Vector3(-204, 12, -72), look: new THREE.Vector3(-190, 2.2, -72) },
     station_loading_line: { pos: new THREE.Vector3(-186.5, 8.5, -69), look: new THREE.Vector3(-186.5, 2.2, -79.2) },
-    station_bypass_valve: { pos: new THREE.Vector3(-138, 12, -72), look: new THREE.Vector3(-152, 2.2, -72) },
+    station_bypass_valve: { pos: new THREE.Vector3(stationRecycleValveX + 20, 22, bypassLoopZ - 26), look: new THREE.Vector3(stationRecycleValveX, stationRecycleY + 0.5, (stationRecycleZ + bypassLoopZ) / 2) },
     tiein: { pos: new THREE.Vector3(-232, 22, -74), look: new THREE.Vector3(-196, 1.2, -72) },
     anti_surge: { pos: new THREE.Vector3(cutawayCompX + 14, 16, -28), look: new THREE.Vector3(cutawayCompX + 0.5, antiSurgeCrossY * 0.7, -8) },
     control_building: { pos: new THREE.Vector3(-62, 24, 46), look: new THREE.Vector3(-62, 5, 86) },

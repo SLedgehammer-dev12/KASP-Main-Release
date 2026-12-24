@@ -1993,13 +1993,13 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
     `;
   } else if (key === "station_bypass_valve") {
     const bp = eq.station_bypass_valve || {};
-    title = `${bp.tag || "NRV-BP-101"} — İstasyon By-Pass Hattı &amp; Non-Slam Çekvalf (4500 §5.13)`;
+    title = `${bp.tag || "NRV-BP-101"} — İstasyon By-Pass Hattı & Non-Slam Çekvalf (4500 §5.13)`;
     content = `
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
-        <p><b>İşlev:</b> İstasyon kapalıyken veya ani duruşta gazın soğutucu sonrası / USM öncesi hattan serbest geçişini sağlar.</p>
+        <p><b>İşlev:</b> İstasyon kapalıyken veya ani duruşta gazın filtre çıkışı ile USM öncesi hat arasında serbest geçişini sağlar.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Vana Tipi</td><td>${escapeHtml(bp.valve_type || "Piston / Nozul Non-Slam Çekvalf")}</td></tr>
-          <tr><td>Bağlantı Yeri</td><td>${escapeHtml(bp.tie_in_location || "Discharge (Soğutucu sonrası, USM öncesi) ↔ Suction")}</td></tr>
+          <tr><td>Bağlantı Yeri</td><td>${escapeHtml(bp.tie_in_location || "Filtre Çıkışı (CFS Downstream) → USM Öncesi")}</td></tr>
           <tr><td>Çap</td><td>${escapeHtml(bp.nominal_size || '48"')}</td></tr>
         </table>
       </div>

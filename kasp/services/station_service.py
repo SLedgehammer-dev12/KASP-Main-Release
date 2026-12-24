@@ -3183,7 +3183,7 @@ def calculate_station_process_model(
                 "name": "İstasyon By-Pass Hattı ve Non-Slam Çekvalf",
                 "nominal_size": p_lines["discharge_header"]["nominal_size_in"],
                 "valve_type": "Piston veya Nozul Tipi Non-Slam Çekvalf (4500 §5.13)",
-                "tie_in_location": "Station Discharge Header (Gaz Soğutucu sonrası, USM öncesi) ↔ Station Suction Header",
+                "tie_in_location": "PCV-101 İstasyon Recycle Vanası Paralel By-Pass (Filtre Çıkışı → Gaz Soğutucu Sonrası / USM Öncesi)",
                 "slam_retarder_required": False,
             },
             "station_recycle": {

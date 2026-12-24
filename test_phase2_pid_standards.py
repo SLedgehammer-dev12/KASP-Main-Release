@@ -93,3 +93,22 @@ def test_compressor_building_does_not_occlude_compressors():
     renderer_src = (ROOT / "kasp/web/src/components/pid/renderer.js").read_text(encoding="utf-8")
     assert 'fill-opacity="0.32" pointer-events="none"' in renderer_src
     assert 'fill="none" stroke="#eab308" stroke-width="1.6" stroke-dasharray="6 3" pointer-events="stroke"' in renderer_src
+
+
+def test_station_bypass_routes_filter_downstream_to_pre_usm_with_forward_check():
+    renderer_src = (ROOT / "kasp/web/src/components/pid/renderer.js").read_text(encoding="utf-8")
+    assert "const bpLeftX = recycleValveX - 138;" in renderer_src
+    assert "const bpRightX = recycleValveX + 138;" in renderer_src
+    assert "M ${bpLeftX} ${layout.recycleY} L ${bpLeftX} ${layout.bypassTopY} L ${bpRightX} ${layout.bypassTopY} L ${bpRightX} ${layout.recycleY}" in renderer_src
+    assert 'renderIsoCheckValve({ cx: recycleValveX, cy: layout.bypassTopY, dir: "right"' in renderer_src
+    assert "NRV-BP-101" in renderer_src
+
+
+def test_station_recycle_and_parallel_anti_surge_header():
+    renderer_src = (ROOT / "kasp/web/src/components/pid/renderer.js").read_text(encoding="utf-8")
+    assert "const asHdrX = compSuctHdrX + 48;" in renderer_src
+    assert "AS HDR" in renderer_src
+    assert "L ${layout.asHdrX} ${asvY}" in renderer_src
+    assert 'x1="${layout.asHdrX}" y1="${asHdrTopY}" x2="${layout.compSuctHdrX}" y2="${asHdrTopY}"' in renderer_src
+    assert "const recycleSrcX = layout.coolerOutHdrX + 54;" in renderer_src
+    assert "M ${recycleSrcX} ${layout.midY} L ${recycleSrcX} ${layout.recycleY} L ${layout.compSuctHdrX} ${layout.recycleY} L ${layout.compSuctHdrX} ${layout.headerTopY + 12}" in renderer_src
