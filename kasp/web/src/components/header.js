@@ -39,7 +39,7 @@ export function renderHeader(container) {
         <div class="kasp-brand">
           ${uiIcon("activity", 19, "text-primary")}
           <span id="header-app-title">${t("app_title", lang)}</span>
-          <span id="header-version-badge" class="kasp-brand-badge">v4.2.2-web</span>
+          <span id="header-version-badge" class="kasp-brand-badge">v4.3.0-web</span>
         </div>
         <input
           type="text"

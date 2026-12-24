@@ -126,8 +126,8 @@ def test_web_ui_version_strings_consistent():
     assert "KASP v4.1" not in handbook_js
     assert "updateStore" in handbook_js
     assert "?v=4.1.6" not in index_html
-    assert "?v=4.2.2" in index_html
-    assert ">v4.2.2-web<" in header_js
+    assert "?v=4.3.0" in index_html
+    assert ">v4.3.0-web<" in header_js
 
 
 def test_station_2d_toolbar_docked_and_card_grids():
