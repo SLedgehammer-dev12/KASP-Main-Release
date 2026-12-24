@@ -26,10 +26,10 @@ def run_pytest(test_files: list[str], verbose: bool = True) -> int:
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage:")
-        print("  python3 superpowers_tdd.py run <test_file_or_pattern>...")
-        print("  python3 superpowers_tdd.py quick-check")
-        print("  python3 superpowers_tdd.py full-suite")
+    print("Usage:")
+    print("  python3 superpowers_tdd.py run <test_file_or_pattern>...")
+    print("  python3 superpowers_tdd.py quick-check [--scope core|station|web|harness|all]")
+    print("  python3 superpowers_tdd.py full-suite")
         sys.exit(1)
 
     action = sys.argv[1].lower()
@@ -46,9 +46,34 @@ def main():
         sys.exit(code)
 
     elif action == "quick-check":
-        # Fast smoke test
-        quick_tests = ["test_thermo_limits.py", "test_p2_security.py", "test_p4_reference.py"]
-        code = run_pytest(quick_tests)
+        scope = "core"
+        if "--scope" in sys.argv:
+            idx = sys.argv.index("--scope")
+            if idx + 1 < len(sys.argv):
+                scope = sys.argv[idx + 1].lower()
+        scopes = {
+            "core": ["test_thermo_limits.py", "test_p2_security.py", "test_p4_reference.py"],
+            "station": [
+                "test_station_service.py",
+                "test_pipe_sizing.py",
+                "test_konu7_station_piping_boundaries.py",
+                "test_station_3d_user_inputs_and_provenance.py",
+            ],
+            "web": ["test_web_3d_ui_regressions.py", "test_web_ui_polish_regressions.py"],
+            "harness": ["test_harness_contracts.py", "test_phase0_gates.py"],
+        }
+        if scope == "all":
+            tests = []
+            for v in scopes.values():
+                tests.extend(v)
+        else:
+            tests = scopes.get(scope, scopes["core"])
+        if scope in ("web", "all"):
+            verify_cli = WORKSPACE_ROOT / ".agents" / "skills" / "kasp-verify" / "scripts" / "kasp_verify.py"
+            js_rc = subprocess.run([sys.executable, str(verify_cli), "js-check"], cwd=WORKSPACE_ROOT).returncode
+            if js_rc != 0:
+                sys.exit(js_rc)
+        code = run_pytest(tests)
         sys.exit(code)
 
     elif action == "full-suite":

@@ -37,6 +37,7 @@ import { uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 import { escapeHtml } from "../store/projectStore.js";
 import { openEquipmentTeardown, closeEquipmentTeardown } from "./equipmentTeardown.js";
+import { createProceduralIBL, createProceduralTextures, resolvePipeModeColor } from "./scene3d/pbrKit.js";
 
 export function createStation3dView(container, stationData, onSelectEquipment, options = {}) {
   if (!window.THREE) {
@@ -78,7 +79,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const coolerBypassLine = pLines.cooler_bypass || {};
   const mainlineInletLine = pLines.mainline_inlet || suctLine;
   const mainlineOutletLine = pLines.mainline_outlet || dischLine;
-  const TEARDOWN_KEYS = new Set(["air_coolers", "cyclones", "cartridge_filters"]);
+  const TEARDOWN_KEYS = new Set(["air_coolers", "cyclones", "cartridge_filters", "turbo_compressors", "anti_surge", "safety_relief"]);
   // One visual scale for every sized process line. The scene keeps a CAD
   // exaggeration, but all radii are proportional to the ASME OD selected by
   // the hydraulic engine, so larger/smaller lines stay visually comparable.
@@ -270,7 +271,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         </div>
         <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Yakıt Tüketimi (İstasyon):</span>
-          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${((sm.total_power_mw || 24.5) * 195).toFixed(0)} kg/h (~${(((sm.total_power_mw || 24.5) * 195)/0.772).toFixed(0)} Sm³/h)</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${Number(eq.fuel_gas?.total_fuel_kgh ?? ((sm.total_power_mw || 24.5) * 195)).toFixed(0)} kg/h (~${Number(eq.fuel_gas?.total_fuel_sm3h ?? (((sm.total_power_mw || 24.5) * 195) / 0.772)).toFixed(0)} Sm³/h)</span>
         </div>
         <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Filtreleme & Soğutma:</span>
@@ -298,6 +299,12 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         </button>
         <button type="button" id="btn-pipe-cutaway-inspector" aria-pressed="false" style="background: #b45309; color: #fff; border: 1px solid #fbbf24; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
           180° Boru İçi Akış Kesiti
+        </button>
+        <button type="button" id="btn-3d-color-mode" aria-pressed="false" style="background: #182334; color: #EDF2F7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          Renk: CAD
+        </button>
+        <button type="button" id="btn-3d-snapshot" style="background: #182334; color: #EDF2F7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
+          PNG
         </button>
         <button type="button" id="btn-theme-mode" aria-pressed="false" style="background: #182334; color: #EDF2F7; border: 1px solid #263549; border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer;">
           Mod: CAD Gündüz
@@ -401,10 +408,21 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  if (THREE.sRGBEncoding) {
+    renderer.outputEncoding = THREE.sRGBEncoding;
+  }
   if (THREE.ACESFilmicToneMapping) {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
   }
+  const iblHandle = createProceduralIBL(THREE, renderer);
+  if (iblHandle?.envMap) {
+    scene.environment = iblHandle.envMap;
+  }
+  const pbrTexHandle = createProceduralTextures(THREE);
+  const pbrTex = pbrTexHandle.textures;
+  const nightEmissiveMats = [];
+  const pipeColorMaterials = [];
   renderer.domElement.style.display = "block"; // satır içi boşluk/kaydırma çubuğu önlenir
   renderer.domElement.style.touchAction = "none"; // dokunmatik döndürme/yakınlaştırma sayfayı kaydırmasın
   canvasMount.appendChild(renderer.domElement);
@@ -449,31 +467,44 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   }
 
   // ══════════════════ 2. LIGHTING ══════════════════
-  const ambientLight = new THREE.AmbientLight(0xeef4ff, 0.78);
+  const ambientLight = new THREE.AmbientLight(0xeef4ff, 0.36);
   scene.add(ambientLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.15);
+  const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.52);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.18);
   sunLight.position.set(-130, 210, -140);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.width = 2048;
   sunLight.shadow.mapSize.height = 2048;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.04;
   sunLight.shadow.camera.near = 15;
   sunLight.shadow.camera.far = 700;
-  const shadowSpan = 230;
+  const shadowSpan = 195;
   sunLight.shadow.camera.left = -shadowSpan;
   sunLight.shadow.camera.right = shadowSpan;
   sunLight.shadow.camera.top = shadowSpan;
   sunLight.shadow.camera.bottom = -shadowSpan;
   scene.add(sunLight);
 
-  const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.4);
+  const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.38);
   fillLight.position.set(160, 90, 140);
   scene.add(fillLight);
 
+  // Horizon apron ground plane so the station never floats in empty sky void
+  const matHorizonGround = new THREE.MeshStandardMaterial({ color: 0x9db0c6, roughness: 0.96, metalness: 0.0 });
+  const horizonPlane = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1800), matHorizonGround);
+  horizonPlane.rotation.x = -Math.PI / 2;
+  horizonPlane.position.y = -0.22;
+  horizonPlane.receiveShadow = true;
+  scene.add(horizonPlane);
+
   // ══════════════════ 3. AUTHENTIC CAD PLANT 3D MATERIALS ══════════════════
-  const matProcessGround = new THREE.MeshStandardMaterial({ color: 0xcbe0f9, roughness: 0.92, metalness: 0.02 });
-  const matSouthConcrete = new THREE.MeshStandardMaterial({ color: 0xc4c8ce, roughness: 0.88, metalness: 0.05 });
-  const matRoadAsphalt = new THREE.MeshStandardMaterial({ color: 0x2b2e34, roughness: 0.9, metalness: 0.05 });
+  const matProcessGround = new THREE.MeshStandardMaterial({ color: 0xcbe0f9, roughness: 0.92, metalness: 0.02, bumpMap: pbrTex.gravelBump || null, bumpScale: 0.06 });
+  const matSouthConcrete = new THREE.MeshStandardMaterial({ color: 0xc4c8ce, roughness: 0.88, metalness: 0.05, bumpMap: pbrTex.concreteBump || null, bumpScale: 0.05 });
+  const matRoadAsphalt = new THREE.MeshStandardMaterial({ color: 0x2b2e34, roughness: 0.9, metalness: 0.05, bumpMap: pbrTex.asphaltBump || null, bumpScale: 0.04 });
   const matRoadCurb = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 });
   const matWhitePaint = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
@@ -492,16 +523,15 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const matCadBlueSteel = new THREE.MeshStandardMaterial({ color: 0x0077be, roughness: 0.38, metalness: 0.65 });
   const matOliveSteel = new THREE.MeshStandardMaterial({ color: 0x706535, roughness: 0.55, metalness: 0.45 });
   const matPurlinBrown = new THREE.MeshStandardMaterial({ color: 0x7a6855, roughness: 0.6, metalness: 0.35 });
-  const matBuildingWall = new THREE.MeshStandardMaterial({ color: 0x8c735b, roughness: 0.72, metalness: 0.15 });
-  const matBuildingRoof = new THREE.MeshStandardMaterial({ color: 0x786049, roughness: 0.75, metalness: 0.18 });
+  const matBuildingWall = new THREE.MeshStandardMaterial({ color: 0x8c735b, roughness: 0.72, metalness: 0.15, bumpMap: pbrTex.corrugatedBump || null, bumpScale: 0.08 });
+  const matBuildingRoof = new THREE.MeshStandardMaterial({ color: 0x786049, roughness: 0.75, metalness: 0.18, bumpMap: pbrTex.corrugatedBump || null, bumpScale: 0.07 });
   const matSkidEnclosure = new THREE.MeshStandardMaterial({ color: 0x937666, roughness: 0.55, metalness: 0.3 });
   const matCableTrench = new THREE.MeshStandardMaterial({ color: 0x3d2b35, roughness: 0.75, metalness: 0.2 });
-  const matConcretePlinth = new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.85 });
+  const matConcretePlinth = new THREE.MeshStandardMaterial({ color: 0x78716c, roughness: 0.85, bumpMap: pbrTex.concreteBump || null, bumpScale: 0.05 });
   const matVesselGrey = new THREE.MeshStandardMaterial({ color: 0x78756e, roughness: 0.42, metalness: 0.6 });
   const matSilverVessel = new THREE.MeshStandardMaterial({ color: 0xb8c0c8, roughness: 0.38, metalness: 0.72 });
   const matFanBlade = new THREE.MeshStandardMaterial({ color: 0x9aa4ae, roughness: 0.5, metalness: 0.55 });
-  const matFinTube = new THREE.MeshStandardMaterial({ color: 0x2f7f6f, roughness: 0.5, metalness: 0.5 });
-  const matInternalMesh = new THREE.MeshStandardMaterial({ color: 0x5d8f99, roughness: 0.6, metalness: 0.35, side: THREE.DoubleSide });
+  const matFinTube = new THREE.MeshStandardMaterial({ color: 0x2f7f6f, roughness: 0.5, metalness: 0.5, bumpMap: pbrTex.finTubeBump || null, bumpScale: 0.09 });
   const matHeatTraceOrange = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x9a3412, emissiveIntensity: 0.35, roughness: 0.35, metalness: 0.45 });
   const matFenceWire = new THREE.MeshBasicMaterial({ color: 0x334155, wireframe: true, transparent: true, opacity: 0.55 });
   const matFencePost = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.5, metalness: 0.7 });
@@ -792,20 +822,31 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       raisedFace.position.x = faceX;
       grp.add(raisedFace);
 
-      // Six bolts on the flange face make the flanged connection readable.
-      for (let boltIdx = 0; boltIdx < 6; boltIdx++) {
-        const angle = (boltIdx * Math.PI * 2) / 6;
-        const bolt = new THREE.Mesh(
-          new THREE.CylinderGeometry(radius * 0.085, radius * 0.085, radius * 0.34, 8),
-          matActuator
-        );
-        bolt.rotation.z = Math.PI / 2;
-        bolt.position.set(
-          faceX,
-          Math.cos(angle) * radius * 1.15,
-          Math.sin(angle) * radius * 1.15
-        );
-        grp.add(bolt);
+      // Six bolts on the flange face batched into a single InstancedMesh draw call.
+      if (THREE.InstancedMesh) {
+        const boltGeo = new THREE.CylinderGeometry(radius * 0.085, radius * 0.085, radius * 0.34, 8);
+        const boltsInst = new THREE.InstancedMesh(boltGeo, matActuator, 6);
+        const dummy = new THREE.Object3D();
+        for (let boltIdx = 0; boltIdx < 6; boltIdx++) {
+          const angle = (boltIdx * Math.PI * 2) / 6;
+          dummy.position.set(faceX, Math.cos(angle) * radius * 1.15, Math.sin(angle) * radius * 1.15);
+          dummy.rotation.set(0, 0, Math.PI / 2);
+          dummy.updateMatrix();
+          boltsInst.setMatrixAt(boltIdx, dummy.matrix);
+        }
+        boltsInst.instanceMatrix.needsUpdate = true;
+        grp.add(boltsInst);
+      } else {
+        for (let boltIdx = 0; boltIdx < 6; boltIdx++) {
+          const angle = (boltIdx * Math.PI * 2) / 6;
+          const bolt = new THREE.Mesh(
+            new THREE.CylinderGeometry(radius * 0.085, radius * 0.085, radius * 0.34, 8),
+            matActuator
+          );
+          bolt.rotation.z = Math.PI / 2;
+          bolt.position.set(faceX, Math.cos(angle) * radius * 1.15, Math.sin(angle) * radius * 1.15);
+          grp.add(bolt);
+        }
       }
     });
     grp.userData.nominalPipeRadius = radius;
@@ -861,9 +902,10 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         platGrp.add(leg);
       });
 
-      // Perimeter Handrail Wireframe
+      // Perimeter Handrail Wireframe (dispose temporary BoxGeometry)
       const railGeo = new THREE.BoxGeometry(pW, 1.05, pD);
       const railEdges = new THREE.EdgesGeometry(railGeo);
+      railGeo.dispose();
       const railSegments = new THREE.LineSegments(railEdges, new THREE.LineBasicMaterial({ color: 0xcab300 }));
       railSegments.position.set(0, deckY + 0.55, 0);
       platGrp.add(railSegments);
@@ -1183,6 +1225,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   function buildPerimeterSecurityFence(pts) {
     const fenceGroup = new THREE.Group();
     const fenceH = 2.8;
+    const postPositions = [];
 
     for (let i = 0; i < pts.length - 1; i++) {
       const p1 = pts[i];
@@ -1212,16 +1255,31 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         panel.rotation.y = angle + Math.PI / 2;
         fenceGroup.add(panel);
 
-        // Fence posts every 6m with barbed-wire top rail
+        // Collect fence post coordinates for single InstancedMesh draw call
         const nPosts = Math.floor(segLen / 6);
         for (let k = 0; k <= nPosts; k++) {
           const f = k / Math.max(1, nPosts);
-          const px = p1.x + dx * f + nx;
-          const pz = p1.z + dz * f + nz;
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, fenceH + 0.5, 6), matFencePost);
-          post.position.set(px, (fenceH + 0.5) / 2, pz);
-          fenceGroup.add(post);
+          postPositions.push([p1.x + dx * f + nx, (fenceH + 0.5) / 2, p1.z + dz * f + nz]);
         }
+      });
+    }
+
+    if (postPositions.length > 0 && THREE.InstancedMesh) {
+      const postGeo = new THREE.CylinderGeometry(0.08, 0.08, fenceH + 0.5, 6);
+      const postInst = new THREE.InstancedMesh(postGeo, matFencePost, postPositions.length);
+      const dummy = new THREE.Object3D();
+      postPositions.forEach(([px, py, pz], idx) => {
+        dummy.position.set(px, py, pz);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(idx, dummy.matrix);
+      });
+      postInst.instanceMatrix.needsUpdate = true;
+      fenceGroup.add(postInst);
+    } else {
+      postPositions.forEach(([px, py, pz]) => {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, fenceH + 0.5, 6), matFencePost);
+        post.position.set(px, py, pz);
+        fenceGroup.add(post);
       });
     }
     scene.add(fenceGroup);
@@ -1732,7 +1790,9 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const psvDeck = new THREE.Mesh(new THREE.BoxGeometry(psvSpanX + 3.0, 0.20, 5.2), matOliveSteel);
   psvDeck.position.set(psvBaseX, psvPlatformY, dischargeReturnZ);
   psvBankGroup.add(psvDeck);
-  const psvRailEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(psvSpanX + 3.0, 1.1, 5.2));
+  const _psvRailBox = new THREE.BoxGeometry(psvSpanX + 3.0, 1.1, 5.2);
+  const psvRailEdges = new THREE.EdgesGeometry(_psvRailBox);
+  _psvRailBox.dispose();
   const psvRails = new THREE.LineSegments(psvRailEdges, new THREE.LineBasicMaterial({ color: 0xcab300 }));
   psvRails.position.set(psvBaseX, psvPlatformY + 0.55, dischargeReturnZ);
   psvBankGroup.add(psvRails);
@@ -1818,7 +1878,9 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const esdDeck = new THREE.Mesh(new THREE.BoxGeometry(esdSpanX + 3.0, 0.20, 5.2), matOliveSteel);
   esdDeck.position.set(esdBaseX, esdPlatformY, dischargeReturnZ);
   esdBankGroup.add(esdDeck);
-  const esdRailEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(esdSpanX + 3.0, 1.1, 5.2));
+  const _esdRailBox = new THREE.BoxGeometry(esdSpanX + 3.0, 1.1, 5.2);
+  const esdRailEdges = new THREE.EdgesGeometry(_esdRailBox);
+  _esdRailBox.dispose();
   const esdRails = new THREE.LineSegments(esdRailEdges, new THREE.LineBasicMaterial({ color: 0xcab300 }));
   esdRails.position.set(esdBaseX, esdPlatformY + 0.55, dischargeReturnZ);
   esdBankGroup.add(esdRails);
@@ -2784,8 +2846,11 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     post.position.set(px, (canopyBaseY + canopyH) / 2, pz);
     stationRecycleCanopy.add(post);
   });
+  const _canopyBox = new THREE.BoxGeometry(canopyW, canopyH, canopyD);
+  const _canopyEdges = new THREE.EdgesGeometry(_canopyBox);
+  _canopyBox.dispose();
   const canopyTrim = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.BoxGeometry(canopyW, canopyH, canopyD)),
+    _canopyEdges,
     new THREE.LineBasicMaterial({ color: 0xfacc15 })
   );
   canopyTrim.position.y = canopyBaseY + canopyH / 2;
@@ -3506,17 +3571,42 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       internalGroup.add(purlin);
     }
 
-    // Internal Gas Turbine + Centrifugal Compressor Skid Enclosure (Brown/Taupe Acoustic Box + Barrel)
+    // Internal Gas Turbine + Centrifugal Compressor Skid Enclosure (Baseplate I-beams + acoustic box + coupling guard + lube console)
+    const isSpareUnit = i === numComps - 1;
+    const skidBase = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.5, 22.8), matCadBlueSteel);
+    skidBase.position.set(-2.2, 1.45, -0.5);
+    internalGroup.add(skidBase);
+
     const gtSkid = new THREE.Mesh(new THREE.BoxGeometry(7.2, 4.6, 13.5), matSkidEnclosure);
-    gtSkid.position.set(-2.2, 3.5, 2.5);
+    gtSkid.position.set(-2.2, 4.0, 2.5);
     gtSkid.castShadow = true;
     internalGroup.add(gtSkid);
+
+    const couplingGuard = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 2.2, 16), matHandwheel);
+    couplingGuard.rotation.x = Math.PI / 2;
+    couplingGuard.position.set(-2.2, 3.4, -4.5);
+    internalGroup.add(couplingGuard);
 
     const compBarrel = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.75, 4.8, 24), matSkidEnclosure);
     compBarrel.rotation.x = Math.PI / 2;
     compBarrel.position.set(-2.2, 3.4, -7.2);
     compBarrel.castShadow = true;
     internalGroup.add(compBarrel);
+
+    const lubeConsole = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.9, 4.2), matSilverVessel);
+    lubeConsole.position.set(2.9, 2.15, 2.0);
+    internalGroup.add(lubeConsole);
+
+    // N+1 Duty/Standby status beacon above building entry
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: isSpareUnit ? 0xf59e0b : 0x10b981,
+      emissive: isSpareUnit ? 0xd97706 : 0x059669,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+    });
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), beaconMat);
+    beacon.position.set(0, bldgRidgeH + 0.7, -bldgL / 2 + 1.2);
+    unitRoot.add(beacon);
 
     // Internal Yellow Suction & Discharge Piping is built below as connected
     // routes from the building wall to the compressor barrel nozzles.
@@ -3606,6 +3696,16 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     stackRim.position.set(stackX, stackBaseY + stackH - 0.175, stackZ);
     unitRoot.add(stackRim);
 
+    // Silencer baffle module + red aviation obstruction beacon
+    const silencerBox = new THREE.Mesh(new THREE.CylinderGeometry(stackRadius * 1.28, stackRadius * 1.28, 2.8, 16), matVesselGrey);
+    silencerBox.position.set(stackX, stackBaseY + 4.2, stackZ);
+    unitRoot.add(silencerBox);
+    const avBeaconMat = new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: 0xcc0000, emissiveIntensity: 0.4, roughness: 0.2 });
+    nightEmissiveMats.push(avBeaconMat);
+    const avBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), avBeaconMat);
+    avBeacon.position.set(stackX + stackRadius + 0.18, stackBaseY + stackH + 0.22, stackZ);
+    unitRoot.add(avBeacon);
+
     // Horizontal transition from the GT skid west face to the vertical stack.
     const ductY = 5.4;
     const ductStartX = -5.8;
@@ -3640,11 +3740,22 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     dgsPanel.add(dgsVentTee);
     internalGroup.add(dgsPanel);
 
-    // b) External Turbine Combustion Air Intake Self-Cleaning Filter House (<= 8 mbar clean dP)
-    const filterSkid = new THREE.Mesh(new THREE.BoxGeometry(5.5, 5.2, 6.2), matPurlinBrown);
-    filterSkid.position.set(-bldgW / 2 - 4.8, 3.2, 9.8);
+    // b) External Turbine Combustion Air Intake Self-Cleaning Filter House (on steel legs + weather hood + duct to GT)
+    const filterSkid = new THREE.Mesh(new THREE.BoxGeometry(5.5, 4.4, 6.2), matPurlinBrown);
+    filterSkid.position.set(-bldgW / 2 - 4.8, 4.4, 9.8);
     filterSkid.castShadow = true;
     unitRoot.add(filterSkid);
+    [[-2.2, -2.5], [2.2, -2.5], [-2.2, 2.5], [2.2, 2.5]].forEach(([lx, lz]) => {
+      const fLeg = new THREE.Mesh(new THREE.BoxGeometry(0.26, 2.2, 0.26), matCadBlueSteel);
+      fLeg.position.set(-bldgW / 2 - 4.8 + lx, 1.1, 9.8 + lz);
+      unitRoot.add(fLeg);
+    });
+    const intakeHood = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.0, 5.4), matSilverVessel);
+    intakeHood.position.set(-bldgW / 2 - 7.85, 4.7, 9.8);
+    unitRoot.add(intakeHood);
+    const intakeDuct = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.2, 2.4), matVesselGrey);
+    intakeDuct.position.set(-bldgW / 2 - 0.6, 4.8, 8.2);
+    unitRoot.add(intakeDuct);
 
     // c) External Aerial Lube Oil Cooler (Spec 4500 §6.7: 2 electric fans + 3-way thermostatic bypass + Al-clad SS piping)
     const lubeCooler = new THREE.Group();
@@ -3881,6 +3992,43 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   canopy.position.set(6, 2.75, -16);
   ctrlBldg.add(canopy);
   createCadGreenLabel("TRANSFORMER 1 & 2", -48, 1.2, 104, 22, 2.2, -Math.PI / 2, 0, 0);
+  // 3D Power Transformers 1 & 2 with cooling fins, HV porcelain bushings & blast wall
+  [-56, -40].forEach((tx) => {
+    const tGrp = new THREE.Group();
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.4, 7.5), matConcretePlinth);
+    pad.position.set(tx, 0.2, 100);
+    tGrp.add(pad);
+    const tank = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.6, 3.2), matVesselGrey);
+    tank.position.set(tx, 2.2, 100);
+    tank.castShadow = true;
+    tGrp.add(tank);
+    [-2.5, 2.5].forEach((rx) => {
+      const rad = new THREE.Mesh(new THREE.BoxGeometry(0.6, 2.6, 2.6), matSilverVessel);
+      rad.position.set(tx + rx, 2.1, 100);
+      tGrp.add(rad);
+    });
+    [-1.1, 0, 1.1].forEach((bx) => {
+      const bushing = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 1.5, 8), matHeatTraceOrange);
+      bushing.position.set(tx + bx, 4.75, 100);
+      tGrp.add(bushing);
+    });
+    scene.add(tGrp);
+  });
+  const blastWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 4.8, 7.6), matConcretePlinth);
+  blastWall.position.set(-48, 2.4, 100);
+  scene.add(blastWall);
+
+  // Yard Floodlight Masts (illuminated in Night mode)
+  const mastLampMat = new THREE.MeshStandardMaterial({ color: 0xfff8dc, emissive: 0xffe4a1, emissiveIntensity: 0.15, roughness: 0.2 });
+  nightEmissiveMats.push(mastLampMat);
+  [[-118, -36], [-32, -36], [52, -36], [-118, 42], [-20, 42], [75, 42]].forEach(([mx, mz]) => {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 14, 6), matFencePost);
+    pole.position.set(mx, 7, mz);
+    scene.add(pole);
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.55, 0.9), mastLampMat);
+    lamp.position.set(mx, 14.2, mz);
+    scene.add(lamp);
+  });
 
   // 2) GENERATOR & M.V. ROOM (X = +6, Z = +92)
   buildAuxiliaryBuilding(6, 92, 28, 6.8, 18, "GENERATOR & M.V. ROOM", "generator_building");
@@ -3915,14 +4063,28 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   // 6) South-East Administration / Workshop Building outside East Road (X = +146, Z = +92)
   buildAuxiliaryBuilding(146, 92, 20, 7.2, 54, "ADMINISTRATION & WORKSHOP", "admin_building", Math.PI / 2);
 
-  // Red Fire Hydrants & ESD Junction Boxes around Process & Compressor Perimeter (as seen in CAD screenshots)
+  // Realistic Fire Hydrants with cylindrical barrel, dome cap, hose nozzles & yellow bollards
   [
     [-110, -32], [-65, -32], [-15, -32], [35, -32], [85, -32],
     [-110, 40], [-55, 40], [5, 40], [65, 40],
   ].forEach(([hx, hz]) => {
-    const hydrant = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.8, 1.6), matRedFire);
-    hydrant.position.set(hx, 0.9, hz);
-    scene.add(hydrant);
+    const hGrp = new THREE.Group();
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 1.55, 10), matRedFire);
+    barrel.position.set(hx, 0.78, hz);
+    hGrp.add(barrel);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), matRedFire);
+    cap.position.set(hx, 1.58, hz);
+    hGrp.add(cap);
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.95, 8), matSilverVessel);
+    nozzle.rotation.z = Math.PI / 2;
+    nozzle.position.set(hx, 1.18, hz);
+    hGrp.add(nozzle);
+    [[-0.75, -0.75], [0.75, 0.75]].forEach(([bx, bz]) => {
+      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1.1, 6), matHandwheel);
+      bollard.position.set(hx + bx, 0.55, hz + bz);
+      hGrp.add(bollard);
+    });
+    scene.add(hGrp);
   });
 
   // ══════════════════ 11. UI TOOLBAR & CAMERA PRESET BINDINGS ══════════════════
@@ -4026,6 +4188,45 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   });
 
   // Day (CAD Plant 3D) / Night (Dark HUD) Theme Switcher
+  let colorMode = "cad";
+  function applyColorMode(mode) {
+    colorMode = mode;
+    scene.traverse((obj) => {
+      if (!obj.isMesh || !obj.userData?.pipeMeta?.lineKey) return;
+      const lk = obj.userData.pipeMeta.lineKey;
+      const hex = resolvePipeModeColor(lk, mode, pLines);
+      if (obj.material && obj.material.color) {
+        if (!obj.userData._origColorHex) {
+          obj.userData._origColorHex = obj.material.color.getHex();
+          obj.material = obj.material.clone();
+          pipeColorMaterials.push(obj.material);
+        }
+        obj.material.color.setHex(hex !== null ? hex : obj.userData._origColorHex);
+      }
+    });
+    const cmBtn = container.querySelector("#btn-3d-color-mode");
+    if (cmBtn) {
+      cmBtn.textContent = mode === "thermal" ? "Renk: Termal" : mode === "velocity" ? "Renk: Hız/EVR" : "Renk: CAD";
+      cmBtn.setAttribute("aria-pressed", mode === "cad" ? "false" : "true");
+    }
+  }
+  container.querySelector("#btn-3d-color-mode")?.addEventListener("click", () => {
+    const next = colorMode === "cad" ? "thermal" : colorMode === "thermal" ? "velocity" : "cad";
+    applyColorMode(next);
+  });
+  container.querySelector("#btn-3d-snapshot")?.addEventListener("click", () => {
+    try {
+      renderer.render(scene, camera);
+      const dataUrl = renderer.domElement.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = "kasp_station_3d.png";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {}
+  });
+
   function applyTheme(mode) {
     themeMode = mode;
     const isNight = themeMode === "night";
@@ -4034,8 +4235,13 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     if (rootEl) rootEl.style.background = isNight ? "#0B111B" : "#7aa0dc";
     matProcessGround.color.setHex(isNight ? 0x131c2e : 0xcbe0f9);
     matSouthConcrete.color.setHex(isNight ? 0x1e293b : 0xc4c8ce);
-    ambientLight.intensity = isNight ? 0.38 : 0.78;
-    sunLight.intensity = isNight ? 0.65 : 1.15;
+    matHorizonGround.color.setHex(isNight ? 0x0b1220 : 0x9db0c6);
+    ambientLight.intensity = isNight ? 0.16 : 0.36;
+    hemiLight.intensity = isNight ? 0.22 : 0.52;
+    sunLight.intensity = isNight ? 0.55 : 1.18;
+    nightEmissiveMats.forEach((m) => {
+      m.emissiveIntensity = isNight ? 1.8 : 0.25;
+    });
     const themeBtn = container.querySelector("#btn-theme-mode");
     if (themeBtn) {
       themeBtn.textContent = isNight ? "Mod: Gece (Koyu HUD)" : "Mod: CAD Gündüz";
@@ -4729,7 +4935,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
 
     const od = directLine
       ? Number(directLine.od_mm || 0)
-      : Number(pipeMeta?.derivedOdMm || lineData.od_mm || (isDischSide ? dischHeaderOdMm : suctHeaderOdMm) || 0);
+      : Number(pipeMeta?.derivedOdMm || lineData.od_mm || (isDischSide ? Number(dischLine.od_mm || 1219.2) : Number(suctLine.od_mm || 1219.2)) || 0);
     const computedNps = od > 0 ? `${Math.max(1, Math.round(od / 25.4))}"` : "-";
     const nps = escapeHtml(
       directLine
@@ -4842,6 +5048,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     if (!selectedHighlightBox) {
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
       const edgesGeo = new THREE.EdgesGeometry(boxGeo);
+      boxGeo.dispose();
       const edgesMat = new THREE.LineBasicMaterial({ color: 0x00f0ff, linewidth: 2.5, transparent: true, opacity: 0.9 });
       selectedHighlightBox = new THREE.LineSegments(edgesGeo, edgesMat);
       selectedHighlightBox.renderOrder = 999;
@@ -5061,6 +5268,15 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   let pointerMoveRaf = null;
   let lastPointerEvent = null;
 
+  function isObjectChainVisible(obj) {
+    let curr = obj;
+    while (curr) {
+      if (curr.visible === false) return false;
+      curr = curr.parent;
+    }
+    return true;
+  }
+
   function processPointerMove() {
     pointerMoveRaf = null;
     if (isDestroyed || !lastPointerEvent || !renderer) return;
@@ -5070,7 +5286,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     mouse.y = -((lastPointerEvent.clientY - rect.top) / rect.height) * 2 + 1;
 
     raycaster.setFromCamera(mouse, camera);
-    const hits = raycaster.intersectObjects(interactiveObjects, true);
+    const hits = raycaster.intersectObjects(interactiveObjects, false).filter((h) => isObjectChainVisible(h.object));
     if (hits.length > 0) {
       renderer.domElement.style.cursor = "pointer";
     } else {
@@ -5096,7 +5312,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
     raycaster.setFromCamera(mouse, camera);
-    const hits = raycaster.intersectObjects(interactiveObjects, true);
+    const hits = raycaster.intersectObjects(interactiveObjects, false).filter((h) => isObjectChainVisible(h.object));
     if (hits.length > 0) {
       let pipeObj = hits[0].object;
       while (pipeObj && !pipeObj.userData?.pipeMeta && pipeObj.parent) {
@@ -5319,6 +5535,54 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     resizeObserver.observe(canvasMount);
   }
 
+  function _segDist3(a1, a2, b1, b2) {
+    const ux = a2[0] - a1[0], uy = a2[1] - a1[1], uz = a2[2] - a1[2];
+    const vx = b2[0] - b1[0], vy = b2[1] - b1[1], vz = b2[2] - b1[2];
+    const wx = a1[0] - b1[0], wy = a1[1] - b1[1], wz = a1[2] - b1[2];
+    const a = ux * ux + uy * uy + uz * uz;
+    const b = ux * vx + uy * vy + uz * vz;
+    const c = vx * vx + vy * vy + vz * vz;
+    const d = ux * wx + uy * wy + uz * wz;
+    const e = vx * wx + vy * wy + vz * wz;
+    const D = a * c - b * b;
+    let sc, sN, sD = D;
+    let tc, tN, tD = D;
+    const EPS = 1e-8;
+    if (D < EPS) {
+      sN = 0.0;
+      sD = 1.0;
+      tN = e;
+      tD = c;
+    } else {
+      sN = b * e - c * d;
+      tN = a * e - b * d;
+      if (sN < 0.0) { sN = 0.0; tN = e; tD = c; }
+      else if (sN > sD) { sN = sD; tN = e + b; tD = c; }
+    }
+    if (tN < 0.0) {
+      tN = 0.0;
+      if (-d < 0.0) sN = 0.0;
+      else if (-d > a) sN = sD;
+      else { sN = -d; sD = a; }
+    } else if (tN > tD) {
+      tN = tD;
+      if ((-d + b) < 0.0) sN = 0.0;
+      else if ((-d + b) > a) sN = sD;
+      else { sN = (-d + b); sD = a; }
+    }
+    sc = Math.abs(sN) < EPS ? 0.0 : sN / sD;
+    tc = Math.abs(tN) < EPS ? 0.0 : tN / tD;
+    const dx = wx + sc * ux - tc * vx;
+    const dy = wy + sc * uy - tc * vy;
+    const dz = wz + sc * uz - tc * vz;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  function _ptDist3(p, q) {
+    const dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
   // Debug/audit bridge used by automated geometry checks and visual capture.
   // Safe to overwrite on each 3D mount; no application logic depends on it.
   window.__KASP_3D__ = {
@@ -5329,6 +5593,156 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
     interactiveObjects,
     pipeRoutes,
     pipeLabelMeshes,
+    presets: Object.keys(cameraPresets),
+    setCameraPreset: (name) => {
+      const preset = cameraPresets[name];
+      if (!preset) return false;
+      camera.position.copy(preset.pos);
+      if (controls) {
+        controls.target.copy(preset.look);
+        controls.update();
+      } else {
+        camera.lookAt(preset.look);
+      }
+      return true;
+    },
+    sceneStats: () => {
+      let meshCount = 0;
+      let instancedMeshCount = 0;
+      let lineCount = 0;
+      let spriteCount = 0;
+      let triangleCount = 0;
+      const geoUuids = new Set();
+      const matUuids = new Set();
+      scene.traverse((obj) => {
+        if (obj.isInstancedMesh) {
+          instancedMeshCount += 1;
+          meshCount += 1;
+        } else if (obj.isMesh) {
+          meshCount += 1;
+        } else if (obj.isLine || obj.isLineSegments) {
+          lineCount += 1;
+        } else if (obj.isSprite) {
+          spriteCount += 1;
+        }
+        if (obj.geometry) {
+          if (obj.geometry.uuid) geoUuids.add(obj.geometry.uuid);
+          if (obj.isMesh) {
+            const idx = obj.geometry.index;
+            const pos = obj.geometry.attributes?.position;
+            const tris = idx ? idx.count / 3 : (pos ? pos.count / 3 : 0);
+            const mult = obj.isInstancedMesh ? (obj.count || 1) : 1;
+            triangleCount += Math.round(tris * mult);
+          }
+        }
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => { if (m?.uuid) matUuids.add(m.uuid); });
+        }
+      });
+      return {
+        meshCount,
+        instancedMeshCount,
+        lineCount,
+        spriteCount,
+        geometryCount: geoUuids.size,
+        materialCount: matUuids.size,
+        triangleCount,
+        pipeRouteCount: pipeRoutes.length,
+        interactiveCount: interactiveObjects.length,
+      };
+    },
+    clashAudit: ({ minClearance = 0.02 } = {}) => {
+      let checkedPairs = 0;
+      const clashes = [];
+      const tJunctions = [];
+      const groundPenetrations = [];
+      const routes = pipeRoutes.filter((r) => Array.isArray(r.points) && r.points.length >= 2);
+      const isBuried = (r) => /buried|mainline/i.test(`${r.lineKey || ""} ${r.lineTag || ""} ${r.lineName || ""}`);
+
+      for (let i = 0; i < routes.length; i++) {
+        const ra = routes[i];
+        const radA = Number(ra.radius || 0);
+        if (!isBuried(ra)) {
+          for (let p = 0; p < ra.points.length; p++) {
+            const pt = ra.points[p];
+            if (pt[1] - radA < -0.05) {
+              groundPenetrations.push({
+                lineKey: ra.lineKey,
+                lineTag: ra.lineTag,
+                pointIndex: p,
+                y: Number(pt[1].toFixed(3)),
+                radius: Number(radA.toFixed(3)),
+              });
+              break;
+            }
+          }
+        }
+        for (let j = i + 1; j < routes.length; j++) {
+          const rb = routes[j];
+          if (ra.lineKey && rb.lineKey && ra.lineKey === rb.lineKey) continue;
+          const radB = Number(rb.radius || 0);
+          const isParentChild =
+            (ra.parentLineKey && ra.parentLineKey === rb.lineKey) ||
+            (rb.parentLineKey && rb.parentLineKey === ra.lineKey);
+          const endTol = 0.5 * (radA + radB + 0.35);
+          const nearSharedEnd =
+            (ra.first && rb.first && _ptDist3(ra.first, rb.first) <= endTol) ||
+            (ra.first && rb.last && _ptDist3(ra.first, rb.last) <= endTol) ||
+            (ra.last && rb.first && _ptDist3(ra.last, rb.first) <= endTol) ||
+            (ra.last && rb.last && _ptDist3(ra.last, rb.last) <= endTol);
+          checkedPairs += 1;
+          let minDist = Infinity;
+          let hit = null;
+          for (let sa = 0; sa < ra.points.length - 1; sa++) {
+            const a1 = ra.points[sa], a2 = ra.points[sa + 1];
+            for (let sb = 0; sb < rb.points.length - 1; sb++) {
+              const b1 = rb.points[sb], b2 = rb.points[sb + 1];
+              if (isParentChild || nearSharedEnd) {
+                const aIsEnd = sa === 0 || sa === ra.points.length - 2;
+                const bIsEnd = sb === 0 || sb === rb.points.length - 2;
+                if (isParentChild && (aIsEnd || bIsEnd)) continue;
+                if (nearSharedEnd && aIsEnd && bIsEnd) continue;
+              }
+              const d = _segDist3(a1, a2, b1, b2);
+              if (d < minDist) {
+                minDist = d;
+                hit = { segA: sa, segB: sb };
+              }
+            }
+          }
+          const required = radA + radB - minClearance;
+          if (minDist < required && hit) {
+            // Distinguish intentional manifold T-junction tie-ins from mid-span clashes
+            const aIsEnd = hit.segA === 0 || hit.segA === ra.points.length - 2;
+            const bIsEnd = hit.segB === 0 || hit.segB === rb.points.length - 2;
+            const entry = {
+              lineA: ra.lineKey || ra.lineTag,
+              lineB: rb.lineKey || rb.lineTag,
+              distance: Number(minDist.toFixed(3)),
+              required: Number((radA + radB).toFixed(3)),
+              overlap: Number((radA + radB - minDist).toFixed(3)),
+              ...hit,
+            };
+            if (aIsEnd || bIsEnd) {
+              tJunctions.push(entry);
+            } else {
+              clashes.push(entry);
+            }
+          }
+        }
+      }
+      return {
+        checkedPairs,
+        clashCount: clashes.length,
+        tJunctionCount: tJunctions.length,
+        groundPenetrationCount: groundPenetrations.length,
+        clashes: clashes.slice(0, 50),
+        tJunctions: tJunctions.slice(0, 50),
+        groundPenetrations: groundPenetrations.slice(0, 50),
+        ok: clashes.length === 0 && groundPenetrations.length === 0,
+      };
+    },
     inspect: (key) => {
       const obj =
         interactiveObjects.find((o) => o.userData?.equipKey === key && !o.userData?.isPipeMesh) ||
@@ -5442,6 +5856,9 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         }
       });
 
+      try { iblHandle?.dispose?.(); } catch {}
+      try { pbrTexHandle?.dispose?.(); } catch {}
+      pipeColorMaterials.forEach((m) => { try { m.dispose(); } catch {} });
       renderer.dispose();
       renderer.forceContextLoss?.();
       if (window.__KASP_3D__ && window.__KASP_3D__.scene === scene) {

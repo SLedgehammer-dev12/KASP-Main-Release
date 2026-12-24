@@ -28,6 +28,7 @@ from valve_sizing import (  # noqa: E402
 )
 
 _STANDARD_T_K = 288.15
+_NORMAL_T_K = 273.15
 _STANDARD_P_PA = 101325.0
 BAR_TO_PSI = 14.5037738
 
@@ -135,8 +136,8 @@ class ControlValveAdapter:
         gas_obj = _build_gas_obj_for_eos(composition, eos_key)
         state = solver.get_properties(p_in_bar * 1e5, t_c + 273.15, gas_obj, eos_key)
         std_obj = _build_gas_obj_for_eos(composition, eos_key)
-        std_state = solver.get_properties(_STANDARD_P_PA, _STANDARD_T_K, std_obj, eos_key)
-        return state, std_state, eos_key
+        norm_state = solver.get_properties(_STANDARD_P_PA, _NORMAL_T_K, std_obj, eos_key)
+        return state, norm_state, eos_key
 
     def calculate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         service = str(payload.get("service", "gas")).strip().lower()
@@ -155,16 +156,23 @@ class ControlValveAdapter:
             composition = payload.get("composition") or {}
             if not composition:
                 raise ValueError("Gaz vana boyutlandırması için composition gerekli.")
-            state, std_state, eos_used = self._gas_properties(composition, p_in, t_c, eos_used)
+            state, norm_state, eos_used = self._gas_properties(composition, p_in, t_c, eos_used)
             mass_flow = _f(payload.get("mass_flow_kgs"), _f(payload.get("mass_flow_kg_s"), 0.0)) or 0.0
-            flow_nm3h = mass_flow / max(1e-9, std_state.density) * 3600.0
+            flow_nm3h = mass_flow / max(1e-9, norm_state.density) * 3600.0
+            k_s_raw = getattr(state, "k_s", None)
+            k_s_val = float(k_s_raw) if k_s_raw is not None else None
+            effective_k = (
+                k_s_val
+                if (k_s_val is not None and 1.0 < k_s_val <= 2.5)
+                else state.k
+            )
             data = GasSizingInput(
                 flow_nm3h=flow_nm3h,
                 inlet_pressure_bar_a=p_in,
                 outlet_pressure_bar_a=p_out,
                 temperature_c=t_c,
                 molecular_weight=state.MW,
-                specific_heat_ratio=state.k,
+                specific_heat_ratio=effective_k,
                 viscosity_pa_s=_f(payload.get("viscosity_pa_s"), state.raw_props.get("mu", 1.1e-5)),
                 z=state.Z,
                 pipe_inlet_diameter_mm=pipe_in,

@@ -3,7 +3,7 @@
 All agents working on the KASP codebase in Antigravity and OpenCode must follow these principles:
 
 ## 1. Impact Mapping via Graphify
-- Before modifying or refactoring any core module (`kasp/core/`, `kasp/data/`, `kasp/ui/`), run Graphify impact analysis:
+- Before modifying or refactoring any core module (`kasp/core/`, `kasp/services/`, `kasp/api/`, `kasp/integrations/`, `kasp/data/`, `kasp/ui/`, `kasp/web/`), run Graphify impact analysis:
   ```bash
   python3 .agents/skills/graphify/scripts/graphify.py impact <filename_or_symbol>
   ```

@@ -654,8 +654,25 @@ def _size_compressor_auxiliaries(
 
     lhv_kj_kg = float(fuel_props.get("lhv_kj_kg") or 0.0)
     hhv_kj_kg = float(fuel_props.get("hhv_kj_kg") or 0.0)
-    std_rho_kg_sm3 = float(fuel_props.get("standard_density_kg_sm3") or 0.772)
-    wobbe_mj_sm3 = float(fuel_props.get("wobbe_index_mj_sm3") or 0.0)
+    std_rho_raw = fuel_props.get("standard_density_kg_sm3")
+    if std_rho_raw is not None and float(std_rho_raw) > 0:
+        std_rho_kg_sm3 = float(std_rho_raw)
+    else:
+        mw_fg = float(fuel_props.get("mw_g_mol") or fuel_props.get("molecular_weight") or 0.0)
+        z_std_fg = float(fuel_props.get("z_std") or 1.0)
+        if mw_fg > 0 and z_std_fg > 0:
+            std_rho_kg_sm3 = round((101325.0 * (mw_fg / 1000.0)) / (z_std_fg * 8.314462618 * 288.15), 4)
+        else:
+            std_rho_kg_sm3 = 0.772
+    wobbe_mj_sm3 = round(
+        float(
+            fuel_props.get("wobbe_index_mj_sm3")
+            or fuel_props.get("wobbe_gross_mj_sm3")
+            or fuel_props.get("wobbe_net_mj_sm3")
+            or 0.0
+        ),
+        3,
+    )
     therm_frac = max(0.15, min(0.65, float(thermal_eff_pct) / 100.0))
     heat_rate_kj_kwh = round(3600.0 / therm_frac, 1)
 
@@ -1039,6 +1056,151 @@ def _size_station_utilities_and_relief(
     }
 
 
+def _build_pid_topology(
+    *,
+    p_lines: Dict[str, Dict[str, Any]],
+    pipe_flows: Dict[str, Any],
+    nodes: List[Dict[str, Any]],
+    comp_op_count: int,
+    cyclone_op_count: int,
+    filter_op_count: int,
+    cooler_bays_count: int,
+    psv_count: int,
+    psv_duty_count: int,
+    esd_count: int,
+    dp_cyclone: float,
+    dp_filter: float,
+    dp_cooler: float,
+    t_cooler_outlet_c: float,
+    psv_set_bar: float,
+    bdv_time_min: float,
+    asv_size_in: str,
+    suction_pressure_bar: float,
+    discharge_pressure_bar: float,
+    total_mass_flow_kgs: float,
+) -> Dict[str, Any]:
+    """Build structured ANSI/ISA-5.1 + ISO 10628-2 P&ID topology contract."""
+    discharge_keys = {
+        "comp_discharge_branch",
+        "unit_discharge_header",
+        "discharge_header",
+        "cooler_inlet",
+        "cooler_outlet",
+        "cooler_bypass",
+        "cooler_bay_risers",
+        "cooler_bay_outlet_risers",
+        "mainline_outlet",
+        "pig_kicker_launcher",
+        "psv_relief_riser",
+        "esd_blowdown_hp",
+    }
+    pid_lines: List[Dict[str, Any]] = []
+    for line_key, line in (p_lines or {}).items():
+        if not isinstance(line, dict):
+            continue
+        tag = str(line.get("tag") or line_key.upper())
+        nps = str(line.get("nominal_size_in") or "-")
+        p_class = "CL900" if line_key in discharge_keys else "CL600"
+        flow_meta = pipe_flows.get(line_key) if isinstance(pipe_flows, dict) else None
+        status = str((flow_meta or {}).get("status") or ("closed" if "bypass" in line_key or "recycle" in line_key else "active"))
+        speed_factor = float((flow_meta or {}).get("speed_factor") or (0.0 if status == "closed" else 1.0))
+        service = "BD" if "blowdown" in line_key else ("RV" if "psv" in line_key else ("FG" if "fuel" in line_key else ("CD" if "drain" in line_key else "PG")))
+        pid_lines.append({
+            "line_key": line_key,
+            "tag": tag,
+            "name": str(line.get("name") or line_key),
+            "service": service,
+            "nominal_size_in": nps,
+            "od_mm": line.get("od_mm"),
+            "schedule": line.get("schedule") or "-",
+            "pressure_class": p_class,
+            "velocity_ms": line.get("velocity_ms"),
+            "erosion_ratio_pct": line.get("erosion_ratio_pct"),
+            "status": status,
+            "speed_factor": round(speed_factor, 3),
+            "designation": f'{nps.replace(chr(34), "")}"-{service}-{tag}-{p_class}',
+        })
+
+    n1_temp = round(float(nodes[0]["temp_c"]), 1) if nodes and nodes[0].get("temp_c") is not None else 20.0
+    n4_pres = round(float(nodes[3]["pressure_bar"]), 1) if len(nodes) > 3 and nodes[3].get("pressure_bar") is not None else round(suction_pressure_bar, 1)
+    n5_temp = round(float(nodes[4]["temp_c"]), 1) if len(nodes) > 4 and nodes[4].get("temp_c") is not None else 45.0
+    n7_pres = round(float(nodes[6]["pressure_bar"]), 1) if len(nodes) > 6 and nodes[6].get("pressure_bar") is not None else round(discharge_pressure_bar, 1)
+    n8_pres = round(float(nodes[7]["pressure_bar"]), 1) if len(nodes) > 7 and nodes[7].get("pressure_bar") is not None else round(discharge_pressure_bar - dp_cooler, 1)
+
+    suct_nps = str((p_lines.get("suction_header") or {}).get("nominal_size_in") or '48"')
+    disch_nps = str((p_lines.get("discharge_header") or {}).get("nominal_size_in") or suct_nps)
+    recycle_nps = str((p_lines.get("station_recycle") or {}).get("nominal_size_in") or suct_nps)
+
+    valves: List[Dict[str, Any]] = [
+        {"tag": "SV-IN", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FC", "size_in": suct_nps, "equip_key": "station_suction_valve"},
+        {"tag": "SV-OUT", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FC", "size_in": disch_nps, "equip_key": "station_discharge_valve"},
+        {"tag": "MLBV-101", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": suct_nps, "equip_key": "mainline_block_valve"},
+        {"tag": "NRV-BP-101", "valve_type": "check", "actuator": "none", "fail_action": "NA", "size_in": disch_nps, "equip_key": "station_bypass_valve"},
+        {"tag": "PCV-101", "valve_type": "globe", "actuator": "pneumatic", "fail_action": "FC", "size_in": recycle_nps, "equip_key": "station_recycle"},
+        {"tag": "TCV-101", "valve_type": "globe", "actuator": "pneumatic", "fail_action": "FO", "size_in": disch_nps, "equip_key": "cooler_bypass"},
+        {"tag": "PSV-101A/B", "valve_type": "psv", "actuator": "spring", "fail_action": "FO", "size_in": '8"x10"', "equip_key": "safety_relief"},
+        {"tag": "BDV-LP", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": '6"', "equip_key": "esd_valves"},
+        {"tag": "BDV-HP", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": '6"', "equip_key": "esd_valves"},
+    ]
+    for idx in range(comp_op_count + 1):
+        valves.append({
+            "tag": f"ASV-{idx + 1}",
+            "valve_type": "globe",
+            "actuator": "pneumatic",
+            "fail_action": "FO",
+            "size_in": str(asv_size_in),
+            "equip_key": "anti_surge",
+        })
+
+    instruments: List[Dict[str, Any]] = [
+        {"tag_code": "PT", "loop_num": "101", "mount": "field", "signal": "electric", "value": round(suction_pressure_bar, 1), "unit": "bar"},
+        {"tag_code": "TT", "loop_num": "101", "mount": "field", "signal": "electric", "value": n1_temp, "unit": "°C"},
+        {"tag_code": "FT", "loop_num": "101", "mount": "field", "signal": "electric", "value": round(total_mass_flow_kgs, 1), "unit": "kg/s"},
+        {"tag_code": "PDT", "loop_num": "101", "mount": "field", "signal": "electric", "value": round(float(dp_cyclone), 2), "unit": "Δbar"},
+        {"tag_code": "PDT", "loop_num": "102", "mount": "field", "signal": "electric", "value": round(float(dp_filter), 2), "unit": "Δbar"},
+        {"tag_code": "LIC", "loop_num": "101", "mount": "dcs", "signal": "pneumatic", "value": "AUTO", "unit": ""},
+        {"tag_code": "LSHH", "loop_num": "101", "mount": "sis", "signal": "electric", "value": "TRIP", "unit": ""},
+        {"tag_code": "PT", "loop_num": "201", "mount": "field", "signal": "electric", "value": n4_pres, "unit": "bar"},
+        {"tag_code": "UIC", "loop_num": "201", "mount": "dcs", "signal": "software", "value": "ASC", "unit": ""},
+        {"tag_code": "PT", "loop_num": "202", "mount": "field", "signal": "electric", "value": round(discharge_pressure_bar, 1), "unit": "bar"},
+        {"tag_code": "TT", "loop_num": "202", "mount": "field", "signal": "electric", "value": n5_temp, "unit": "°C"},
+        {"tag_code": "TIC", "loop_num": "301", "mount": "dcs", "signal": "software", "value": round(float(t_cooler_outlet_c), 1), "unit": "°C"},
+        {"tag_code": "TT", "loop_num": "301", "mount": "field", "signal": "electric", "value": round(float(t_cooler_outlet_c), 1), "unit": "°C"},
+        {"tag_code": "PT", "loop_num": "301", "mount": "field", "signal": "electric", "value": n7_pres, "unit": "bar"},
+        {"tag_code": "ESD", "loop_num": "101", "mount": "sis", "signal": "electric", "value": f"{int(round(bdv_time_min))}m", "unit": ""},
+        {"tag_code": "PT", "loop_num": "401", "mount": "field", "signal": "electric", "value": n8_pres, "unit": "bar"},
+        {"tag_code": "FT", "loop_num": "401", "mount": "field", "signal": "electric", "value": round(total_mass_flow_kgs, 1), "unit": "kg/s"},
+    ]
+
+    interlocks = [
+        {"tag": "ESD-101", "type": "SIS", "action": "Close SV-IN/SV-OUT, Open BDV-LP/BDV-HP, Open MLBV-101"},
+        {"tag": "LSHH-101", "type": "SIS", "action": "High-High liquid level trip in MFS/CFS -> Unit ESD"},
+        {"tag": "UIC-201", "type": "DCS", "action": "Anti-Surge fast-open ASV (<0.8 s) on surge margin < 10%"},
+    ]
+
+    return {
+        "schema": "kasp-pid-topology/1",
+        "standards": ["ANSI/ISA-5.1", "ISO 10628-2", "ASME Y32.11"],
+        "pressure_classes": {"suction": "CL600", "discharge": "CL900"},
+        "counts": {
+            "cyclones_op": cyclone_op_count,
+            "cyclones_total": cyclone_op_count + 1,
+            "filters_op": filter_op_count,
+            "filters_total": filter_op_count + 1,
+            "comps_op": comp_op_count,
+            "comps_total": comp_op_count + 1,
+            "cooler_bays": cooler_bays_count,
+            "psv_total": psv_count,
+            "psv_duty": psv_duty_count,
+            "esd_total": esd_count,
+        },
+        "lines": pid_lines,
+        "valves": valves,
+        "instruments": instruments,
+        "interlocks": interlocks,
+    }
+
+
 def calculate_station_process_model(
     inputs: Dict[str, Any],
     design_results: Optional[Dict[str, Any]] = None,
@@ -1368,7 +1530,7 @@ def calculate_station_process_model(
 
         try:
             live_calc_inputs = {
-                "p_in": p_in,
+                "p_in": max(1.0, p_comp_inlet),
                 "p_in_unit": "bar(a)",
                 "p_out": p_out,
                 "p_out_unit": "bar(a)",
@@ -1394,9 +1556,13 @@ def calculate_station_process_model(
             }
             live_thermo_res = engine.calculate_design_performance_with_mode(live_calc_inputs)
             if live_thermo_res:
+                live_head_kj = _first_number(live_thermo_res.get("head_kj_kg"))
                 live_head_j = _first_number(live_thermo_res.get("head_polytropic"))
-                if design_head is None and live_head_j and live_head_j > 0:
-                    design_head = live_head_j / 1000.0
+                if design_head is None:
+                    if live_head_kj and live_head_kj > 0:
+                        design_head = live_head_kj
+                    elif live_head_j and live_head_j > 0:
+                        design_head = live_head_j / 1000.0
                 live_eff_val = _first_number(live_thermo_res.get("actual_poly_efficiency"), raw_poly_eff)
                 if live_eff_val is not None and 0.0 < live_eff_val <= 1.0:
                     live_eff_val *= 100.0
@@ -1617,11 +1783,14 @@ def calculate_station_process_model(
     else:
         t_cooler_avg_k = max(120.0, ((t_cooler_inlet_c + t_target_pipeline) * 0.5) + 273.15)
         rho_cooler_avg = max(1.0, (p_out * 1e5) / (max(0.1, z_in_real) * R_gas * t_cooler_avg_k))
-    _mu_vals = [
-        float(getattr(st, "viscosity", 0.0))
-        for st in (hot_state, cooled_state)
-        if st is not None and getattr(st, "viscosity", None) and math.isfinite(st.viscosity) and st.viscosity > 0
-    ]
+    _mu_vals = []
+    for st in (hot_state, cooled_state):
+        if st is None:
+            continue
+        raw_mu = st.raw_props.get("mu") if isinstance(getattr(st, "raw_props", None), dict) else None
+        cand_mu = raw_mu if raw_mu is not None else getattr(st, "viscosity", None)
+        if cand_mu is not None and math.isfinite(float(cand_mu)) and float(cand_mu) > 0:
+            _mu_vals.append(float(cand_mu))
     if _mu_vals:
         mu_cooler_avg = sum(_mu_vals) / len(_mu_vals)
 
@@ -1726,13 +1895,15 @@ def calculate_station_process_model(
         if relieve_state is not None:
             z_ok = bool(relieve_state.Z and math.isfinite(relieve_state.Z) and 0.05 < relieve_state.Z <= 2.0)
             mw_ok = bool(relieve_state.MW and math.isfinite(relieve_state.MW) and relieve_state.MW > 0)
-            k_ok = bool(relieve_state.k and math.isfinite(relieve_state.k) and 1.0 < relieve_state.k <= 2.5)
+            k_s_raw = getattr(relieve_state, "k_s", None)
+            k_eff_val = k_s_raw if (k_s_raw is not None and math.isfinite(float(k_s_raw)) and 1.0 < float(k_s_raw) <= 2.5) else relieve_state.k
+            k_ok = bool(k_eff_val and math.isfinite(float(k_eff_val)) and 1.0 < float(k_eff_val) <= 2.5)
             if z_ok:
                 psv_payload["z"] = round(float(relieve_state.Z), 4)
             if mw_ok:
                 psv_payload["mw"] = round(float(relieve_state.MW), 3)
             if k_ok:
-                psv_payload["k"] = round(float(relieve_state.k), 4)
+                psv_payload["k"] = round(float(k_eff_val), 4)
             has_full_eos_props = z_ok and mw_ok and k_ok
         if not has_full_eos_props:
             psv_payload["composition"] = gas_comp
@@ -2026,6 +2197,42 @@ def calculate_station_process_model(
         duty_count=esd_duty_count,
     )
     esd_warnings = list(esd_suction_warnings) + list(esd_discharge_warnings)
+
+    # 10b. Isenthalpic Joule-Thomson (JT) cooling screening for ASV recycle & HP blowdown
+    jt_cooling_screening: Dict[str, Any] = {}
+    if gas_obj is not None:
+        try:
+            from kasp.core.vle import calculate_isenthalpic_jt_flash
+            asv_jt = calculate_isenthalpic_jt_flash(
+                p_in_pa=max(1.0, p_out) * 1e5,
+                t_in_k=max(120.0, float(t_cooler_inlet_c) + 273.15),
+                p_out_pa=max(1.0, p_comp_inlet) * 1e5,
+                gas_obj=gas_obj,
+                thermo_solver=solver,
+                eos=eos_key,
+            )
+            bdv_jt = calculate_isenthalpic_jt_flash(
+                p_in_pa=max(1.0, p_out) * 1e5,
+                t_in_k=max(120.0, float(t_target_pipeline) + 273.15),
+                p_out_pa=2.0e5,
+                gas_obj=gas_obj,
+                thermo_solver=solver,
+                eos=eos_key,
+            )
+            jt_cooling_screening = {
+                "asv_recycle": asv_jt,
+                "hp_blowdown": bdv_jt,
+            }
+            if bdv_jt.get("mdmt_risk"):
+                esd_warnings.append(
+                    f"HP Blowdown JT soğuma riski: çıkış sıcaklığı {bdv_jt['t_out_c']} °C <= -29 °C (MDMT limiti). Düşük sıcaklık karbon çeliği (LTCS) veya paslanmaz çelik değerlendirilmelidir."
+                )
+            if bdv_jt.get("hydrate_risk"):
+                esd_warnings.append(
+                    f"HP Blowdown hidrat riski: çıkış sıcaklığı {bdv_jt['t_out_c']} °C <= hidrat eşiği {bdv_jt['hydrate_temp_c']} °C."
+                )
+        except Exception as exc:
+            logger.debug("JT cooling screening skipped: %s", exc)
     esd_input_contract = [
         {"key": "esd_hp_volume_m3", "label": "Boşaltılacak yüksek basınç borulama hacmi (m³)", "value": round(esd_hp_volume_m3, 2), "source": "user" if esd_hp_user_override else "derived"},
         {"key": "esd_lp_volume_m3", "label": "Boşaltılacak düşük basınç borulama hacmi (m³)", "value": round(esd_lp_volume_m3, 2), "source": "user" if esd_lp_user_override else "derived"},
@@ -2713,7 +2920,9 @@ def calculate_station_process_model(
             "total_mass_flow_kgs": round(mass_flow_kgs, 2),
             "volumetric_flow_mmscmd": round(vol_flow_mmscmd, 2),
             "suction_pressure_bar": round(p_in, 2),
+            "suction_dp_total_bar": round(max(0.0, p_in - p_comp_inlet), 3),
             "discharge_pressure_bar": round(p_out, 2),
+            "jt_cooling_screening": jt_cooling_screening,
             "pressure_ratio": round(p_out / p_in, 2),
             "suction_temp_c": round(t_in, 1),
             "compressor_outlet_temp_c": t_cooler_inlet_c,
@@ -2998,4 +3207,26 @@ def calculate_station_process_model(
         "pipe_flows": pipe_flows,
         "station_piping": station_piping,
         "parameter_sources": parameter_sources,
+        "pid_topology": _build_pid_topology(
+            p_lines=p_lines,
+            pipe_flows=pipe_flows,
+            nodes=nodes,
+            comp_op_count=comp_op_count,
+            cyclone_op_count=cyclone_op_count,
+            filter_op_count=filter_op_count,
+            cooler_bays_count=cooler_bays_count,
+            psv_count=psv_count,
+            psv_duty_count=psv_duty_count,
+            esd_count=esd_count,
+            dp_cyclone=dp_cyclone,
+            dp_filter=dp_filter,
+            dp_cooler=dp_cooler,
+            t_cooler_outlet_c=t_target_pipeline,
+            psv_set_bar=psv_set_pressure_bar,
+            bdv_time_min=bdv_depressurization_time_min,
+            asv_size_in=str((p_lines.get("anti_surge_loop") or {}).get("nominal_size_in") or '10"'),
+            suction_pressure_bar=p_in,
+            discharge_pressure_bar=p_out,
+            total_mass_flow_kgs=mass_flow_kgs,
+        ),
     }

@@ -23,6 +23,9 @@ renumbering.
 | F14 | users | User administration | Header > Kullanıcılar |
 | F15 | modules | Integration modules | Results > modüller |
 | F16 | harness | OpenCode + Antigravity skill discovery | Repository root |
+| F17 | design | Golden thermodynamic accuracy benchmarks | CLI > thermo-benchmark |
+| F18 | station-3d | 3D spatial clash and continuity gate | CLI > station-3d-cad |
+| F19 | station | ISA-5.1 2D P&ID SVG topology gate | CLI > pid-isa51 |
 
 ## Usage
 

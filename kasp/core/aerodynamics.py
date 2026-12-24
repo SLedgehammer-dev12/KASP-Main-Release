@@ -305,18 +305,112 @@ class CompressorAerodynamics:
             return 1.0
 
     @staticmethod
+    def calculate_polytropic_efficiency_ptc10_2022(
+        state_in: ThermodynamicState,
+        state_out: ThermodynamicState,
+        R_specific: float,
+        thermo_solver=None,
+        gas_obj=None,
+        eos: str = None,
+        n_steps: int = 16,
+    ) -> float:
+        """
+        ASME PTC 10-2022 (Sandberg-Colby çok adımlı yol integrasyonu) ile politropik verim hesabı.
+        Herhangi bir çözücü eksikliğinde veya hatada PTC 10-1997 Schultz yöntemine döner.
+        """
+        if thermo_solver is None or gas_obj is None or eos is None:
+            return CompressorAerodynamics.calculate_polytropic_efficiency(
+                state_in, state_out, R_specific, standard="ptc10_1997"
+            )
+
+        p1 = float(state_in.P)
+        p2 = float(state_out.P)
+        t1 = float(state_in.T)
+        t2 = float(state_out.T)
+        h1 = float(state_in.H)
+        h2 = float(state_out.H)
+        dh_total = h2 - h1
+
+        if p1 <= 0 or p2 <= 0 or t1 <= 0 or t2 <= 0 or abs(p2 - p1) < 1e-5 or not math.isfinite(dh_total) or dh_total <= 0:
+            return 0.0
+
+        steps = max(4, min(64, int(n_steps or 16)))
+        try:
+            # Başlangıç tahmini: PTC 10-1997 Schultz politropik verimi
+            eta_p = CompressorAerodynamics.calculate_polytropic_efficiency(
+                state_in, state_out, R_specific, thermo_solver, gas_obj, eos, standard="ptc10_1997"
+            )
+            if not math.isfinite(eta_p) or eta_p <= 0.05:
+                eta_p = 0.75
+
+            ln_ratio = math.log(p2 / p1)
+            for _ in range(12):
+                p_prev = p1
+                t_prev = t1
+                st_prev = state_in
+                v_prev = CompressorAerodynamics._specific_volume_m3_kg(st_prev, R_specific)
+                h_path_sum = 0.0
+
+                for i in range(1, steps + 1):
+                    p_curr = p1 * math.exp(ln_ratio * (i / steps))
+                    dp = p_curr - p_prev
+                    cp_prev = float(getattr(st_prev, "Cp", 0.0) or 0.0)
+                    if not math.isfinite(cp_prev) or cp_prev <= 100.0:
+                        cp_prev = 2200.0
+                    # Gerçek gaz politropik yol adımı: dh = v*dP / eta_p
+                    # Sabit basınç sıcaklık tahmini (birinci derece)
+                    t_curr = t_prev + ((v_prev * dp) / max(0.10, eta_p)) / cp_prev
+                    t_curr = max(100.0, min(1000.0, t_curr))
+                    st_curr = thermo_solver.get_properties(p_curr, t_curr, gas_obj, eos)
+                    v_curr = CompressorAerodynamics._specific_volume_m3_kg(st_curr, R_specific)
+
+                    # Trapezoidal v*dP ve düzeltilmiş T_curr güncellemesi (tek iç adım)
+                    v_mid = 0.5 * (v_prev + v_curr)
+                    dh_step = (v_mid * dp) / max(0.10, eta_p)
+                    h_target_curr = float(st_prev.H) + dh_step
+                    cp_mid = 0.5 * (cp_prev + float(getattr(st_curr, "Cp", cp_prev) or cp_prev))
+                    if math.isfinite(cp_mid) and cp_mid > 100.0:
+                        t_curr_corr = max(100.0, min(1000.0, t_curr + (h_target_curr - float(st_curr.H)) / cp_mid))
+                        st_curr = thermo_solver.get_properties(p_curr, t_curr_corr, gas_obj, eos)
+                        v_curr = CompressorAerodynamics._specific_volume_m3_kg(st_curr, R_specific)
+                        t_curr = t_curr_corr
+
+                    h_path_sum += 0.5 * (v_prev + v_curr) * dp
+                    p_prev, t_prev, st_prev, v_prev = p_curr, t_curr, st_curr, v_curr
+
+                if not math.isfinite(h_path_sum) or h_path_sum <= 0.0:
+                    break
+                eta_new = max(0.05, min(1.0, h_path_sum / dh_total))
+                if abs(eta_new - eta_p) < 1e-5:
+                    eta_p = eta_new
+                    break
+                eta_p = eta_p + 0.7 * (eta_new - eta_p)
+
+            return max(0.0, min(1.0, eta_p))
+        except Exception as exc:
+            logger.warning("PTC 10-2022 polytropic efficiency failed: %s. Falling back to PTC 10-1997.", exc)
+            return CompressorAerodynamics.calculate_polytropic_efficiency(
+                state_in, state_out, R_specific, thermo_solver, gas_obj, eos, standard="ptc10_1997"
+            )
+
+    @staticmethod
     def calculate_polytropic_efficiency(state_in: ThermodynamicState,
                                         state_out: ThermodynamicState,
                                         R_specific: float,
                                         thermo_solver=None,
                                         gas_obj=None,
-                                        eos: str = None) -> float:
+                                        eos: str = None,
+                                        standard: str = "ptc10_1997") -> float:
         """
         Giriş ve Çıkış koşulları (Test/Gerçek) bilindiğinde Politropik Verimi hesaplar.
-        ASME PTC 10 / Schultz (1962) Eq. 26-27 hacimsel politropik yük formülasyonunu kullanır:
-            H_p = f_s * (n_v / (n_v - 1)) * (P_2 * v_2 - P_1 * v_1)
-            η_p = H_p / (h_2 - h_1)
+        standard='ptc10_1997': ASME PTC 10 / Schultz (1962) Eq. 26-27 hacimsel politropik yük formülasyonu.
+        standard='ptc10_2022': ASME PTC 10-2022 / Sandberg-Colby çok adımlı yol integrasyonu.
         """
+        if str(standard or "").strip().lower() == "ptc10_2022":
+            return CompressorAerodynamics.calculate_polytropic_efficiency_ptc10_2022(
+                state_in, state_out, R_specific, thermo_solver, gas_obj, eos
+            )
+
         if state_in.P <= 0 or state_out.P <= 0 or state_in.T <= 0 or state_out.T <= 0:
             return 0.0
 
@@ -490,6 +584,12 @@ class CompressorAerodynamics:
                 Ns = round((omega * math.sqrt(Q_m3s)) / (head_stage_j_kg ** 0.75), 3)
                 Ds = round((D_ref * (head_stage_j_kg ** 0.25)) / math.sqrt(Q_m3s), 3)
 
+            # Tek çark için API 617 tipik maksimum politropik yük (~45 kJ/kg @ U≈300 m/s, ψ≈0.50)
+            max_head_per_impeller_j_kg = psi_target * (300.0 ** 2)
+            estimated_impellers = max(num_stages, int(math.ceil(head_total_j_kg / max_head_per_impeller_j_kg)))
+            head_per_impeller_j_kg = head_total_j_kg / estimated_impellers
+            U_impeller_m_s = min(450.0, max(10.0, math.sqrt(head_per_impeller_j_kg / psi_target)))
+
             return {
                 "psi": round(psi, 4),
                 "phi": round(phi, 4),
@@ -502,6 +602,9 @@ class CompressorAerodynamics:
                 "Ds": Ds if Ds is not None else "-",
                 "head_stage_kj_kg": round(head_stage_j_kg / 1000.0, 2),
                 "num_stages": num_stages,
+                "estimated_impellers": estimated_impellers,
+                "head_per_impeller_kj_kg": round(head_per_impeller_j_kg / 1000.0, 2),
+                "U_impeller_m_s": round(U_impeller_m_s, 1),
             }
         except Exception:
             return None
@@ -678,9 +781,9 @@ class CompressorAerodynamics:
         n_isen    = (k_avg - 1) / k_avg if k_avg > 1.0 else 0.2308
         t2_guess  = t_in * (pr ** n_isen)
 
-        max_iter          = 20
-        tolerance_entropy = 5.0   # J/kg/K
-        tolerance_temp    = 0.5    # K
+        max_iter          = 25
+        tolerance_entropy = 0.01   # J/kg/K
+        tolerance_temp    = 1e-3   # K
         t2_prev           = t2_guess
         
         iter_count = 0
@@ -698,20 +801,20 @@ class CompressorAerodynamics:
             residual = abs(dS)
 
             if residual < tolerance_entropy:
-                if i > 0 and abs(t2_guess - t2_prev) < tolerance_temp:
-                    break
-                elif i == 0:
-                    break
+                break
+            if i > 0 and residual < 0.05 and abs(t2_guess - t2_prev) < tolerance_temp:
+                break
 
             t2_prev = t2_guess
 
-            # Sayısal türev (dS/dT)
-            dT = 1.0
+            # Sayısal türev (dS/dT) - merkezi fark
+            dT = 0.25
             try:
                 state2p = thermo_solver.get_properties(p_out, t2_guess + dT, gas_obj, eos)
-                dS_dT   = (state2p.S - S2) / dT
+                state2m = thermo_solver.get_properties(p_out, max(80.0, t2_guess - dT), gas_obj, eos)
+                dS_dT   = (state2p.S - state2m.S) / max(1e-6, (t2_guess + dT) - max(80.0, t2_guess - dT))
             except Exception:
-                dS_dT = 1.0  # Güvenli fallback
+                dS_dT = state2.Cp / max(t2_guess, 1.0) if state2.Cp > 0 else 1.0  # Güvenli fallback
 
             if abs(dS_dT) < 1e-10:
                 break
@@ -739,9 +842,9 @@ class CompressorAerodynamics:
         n_isen    = (k_avg - 1) / k_avg if k_avg > 1.0 else 0.2308
         t2_guess  = t_in * (pr ** n_isen)
 
-        max_iter          = 20
-        tolerance_entropy = 5.0   # J/kg/K
-        tolerance_temp    = 0.5    # K
+        max_iter          = 25
+        tolerance_entropy = 0.01   # J/kg/K
+        tolerance_temp    = 1e-3   # K
         t2_prev           = t2_guess
         
         iter_count = 0
@@ -759,10 +862,9 @@ class CompressorAerodynamics:
             residual = abs(dS)
 
             if residual < tolerance_entropy:
-                if i > 0 and abs(t2_guess - t2_prev) < tolerance_temp:
-                    break
-                elif i == 0:
-                    break
+                break
+            if i > 0 and residual < 0.05 and abs(t2_guess - t2_prev) < tolerance_temp:
+                break
 
             t2_prev = t2_guess
 

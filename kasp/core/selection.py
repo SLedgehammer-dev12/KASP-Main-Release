@@ -216,8 +216,10 @@ class TurbineSelector:
                 pressure_ratio = (1.0 - 2.25577e-5 * max(0.0, min(float(alt), 11000.0))) ** 5.25588
             else:
                 pressure_ratio = p_amb_safe / 101.325
-            power_factor = (T_ref_k / T_amb_k) * pressure_ratio
-            hr_factor = T_amb_k / max(1e-9, T_ref_k)
+            delta_t_c = float(t_amb) - 15.0
+            temp_power_factor = max(0.50, min(1.30, 1.0 - 0.0065 * delta_t_c))
+            power_factor = temp_power_factor * pressure_ratio
+            hr_factor = max(0.92, min(1.25, 1.0 + 0.0015 * delta_t_c))
             source = "generic_formula"
 
         corr_power = iso_power * power_factor

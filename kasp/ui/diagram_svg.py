@@ -21,7 +21,7 @@ def generate_3layer_diagram_svg(theme: dict) -> str:
     group_fill = bg
     group_hdr = theme.get("surface", surface)
 
-    w, h = 720, 520
+    w, h = 720, 560
     mx, layer_h = 20, 110
     l1_y, l2_y, l3_y = 60, 240, 420
     layer_w = w - 2 * mx
@@ -74,7 +74,7 @@ def generate_3layer_diagram_svg(theme: dict) -> str:
 <line x1="640" y1="{l1_y + 70}" x2="640" y2="{l2_y}" stroke="{success}" stroke-width="1.2" marker-end="url(#arrow)" />
 
 <!-- Veri akışı etiketi -->
-<rect x="130" y="{l1_y + l2_y - 10 //2}" width="210" height="18" fill="{bg}" stroke="{border}" stroke-width="0.5" rx="3" />
+<rect x="130" y="{l1_y + (l2_y - l1_y) // 2 - 9}" width="210" height="18" fill="{bg}" stroke="{border}" stroke-width="0.5" rx="3" />
 <text x="235" y="{l1_y + (l2_y - l1_y) // 2 + 4}" text-anchor="middle" font-size="9" fill="{text_sec}">P, T, X → Z, H, S, Cp, Cv, k</text>
 
 <!-- === KATMAN 2 === -->
@@ -106,7 +106,7 @@ def generate_3layer_diagram_svg(theme: dict) -> str:
 <line x1="415" y1="{l2_y + 80}" x2="415" y2="{l3_y}" stroke="{line_color}" stroke-width="1" marker-end="url(#arrow)" />
 <line x1="567" y1="{l2_y + 80}" x2="567" y2="{l3_y}" stroke="{line_color}" stroke-width="1" marker-end="url(#arrow)" />
 
-<rect x="380" y="{l2_y + l3_y - 10 //2}" width="180" height="18" fill="{bg}" stroke="{border}" stroke-width="0.5" rx="3" />
+<rect x="380" y="{l2_y + (l3_y - l2_y) // 2 - 9}" width="180" height="18" fill="{bg}" stroke="{border}" stroke-width="0.5" rx="3" />
 <text x="470" y="{l2_y + (l3_y - l2_y) // 2 + 4}" text-anchor="middle" font-size="9" fill="{text_sec}">T_isen, H_isen</text>
 
 <!-- === KATMAN 3 === -->

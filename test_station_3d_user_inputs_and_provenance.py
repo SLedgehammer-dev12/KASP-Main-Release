@@ -932,6 +932,8 @@ class TestParameterProvenanceMatrixAndWebSyntax:
     def test_station_3d_and_2d_expose_4500_valves_loading_and_bypass(self):
         s3d = (REPO_ROOT / "kasp" / "web" / "src" / "components" / "station3dView.js").read_text(encoding="utf-8")
         stab = (REPO_ROOT / "kasp" / "web" / "src" / "components" / "stationTab.js").read_text(encoding="utf-8")
+        pid_renderer = REPO_ROOT / "kasp" / "web" / "src" / "components" / "pid" / "renderer.js"
+        stab_pid = stab + ("\n" + pid_renderer.read_text(encoding="utf-8") if pid_renderer.exists() else "")
 
         for key in (
             "station_suction_valve",
@@ -941,9 +943,9 @@ class TestParameterProvenanceMatrixAndWebSyntax:
             "station_bypass_valve",
         ):
             assert f'"{key}"' in s3d, f"{key} missing in station3dView.js"
-            assert f'data-equip-key="{key}"' in stab, f"{key} missing in 2D SVG in stationTab.js"
+            assert f'data-equip-key="{key}"' in stab_pid, f"{key} missing in 2D SVG (stationTab.js / pid/renderer.js)"
             assert f'key === "{key}"' in stab, f"{key} inspector missing in stationTab.js"
-        assert 'data-equip-key="ultrasonic_meter"' in stab
+        assert 'data-equip-key="ultrasonic_meter"' in stab_pid
 
 
 

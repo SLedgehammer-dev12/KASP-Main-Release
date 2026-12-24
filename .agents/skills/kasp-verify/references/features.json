@@ -222,5 +222,38 @@
     ],
     "expected": "Both harnesses discover the same skills from .agents/skills with no duplicated copies.",
     "gotchas": "Skill name must equal its folder name. Do not use harness-only tool names inside SKILL.md; use shell commands and relative paths."
+  },
+  {
+    "id": "F17",
+    "area": "design",
+    "title": "Golden thermodynamic accuracy benchmarks",
+    "entrypoint": "CLI > thermo-benchmark run_benchmarks.py",
+    "verify": [
+      "python3 .agents/skills/thermo-benchmark/scripts/run_benchmarks.py"
+    ],
+    "expected": "Lean, dense supercritical, sour, and H2-blend EOS/method cases and P0 coupling probes pass with zero unexpected silent fallbacks.",
+    "gotchas": "Use --report-only during baseline capture before fixing P0 defects."
+  },
+  {
+    "id": "F18",
+    "area": "station-3d",
+    "title": "3D spatial clash and continuity gate",
+    "entrypoint": "CLI > station-3d-cad audit_3d_scene.mjs",
+    "verify": [
+      "node .agents/skills/station-3d-cad/scripts/audit_3d_scene.mjs --units 2,3,4"
+    ],
+    "expected": "Headless Three.js audit confirms >30 pipe routes, zero pipe-pipe clashes, zero ground penetrations, and valid sceneStats/camera presets across 2, 3, and 4 operating units.",
+    "gotchas": "Buried mainline segments are excluded from the above-ground penetration check."
+  },
+  {
+    "id": "F19",
+    "area": "station",
+    "title": "ISA-5.1 2D P&ID SVG topology and export gate",
+    "entrypoint": "CLI > pid-isa51 audit_pid_svg.mjs",
+    "verify": [
+      "node .agents/skills/pid-isa51/scripts/audit_pid_svg.mjs"
+    ],
+    "expected": "Generated SVG is well-formed XML, stays inside viewBox for 2+1..5+1 unit and 4..8 cooler bay layouts, contains core equipment/instrument tokens, and exposes line tags.",
+    "gotchas": "Use --report-only to record baseline overflow/overlap counts before parametric layout refactoring."
   }
 ]

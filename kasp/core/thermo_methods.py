@@ -138,6 +138,22 @@ class ThermoMethodSuite:
         }
         integral_analysis = None
         use_integral_local = use_integral
+        n_integral_cached = None
+        k_integral_cached = None
+
+        if use_integral_local:
+            try:
+                n_integral_cached, k_integral_cached, integral_analysis = (
+                    CompressorAerodynamics.calculate_polytropic_exponent_integral(
+                        p_in, t_in, p_out, poly_eff, self.thermo_solver, gas_obj, eos, steps=20
+                    )
+                )
+                history["k_integral"] = k_integral_cached
+                history["integral_analysis"] = integral_analysis
+            except Exception as error:
+                self.logger.warning(f"⚠ İntegral metot başarısız, ortalamaya dönülüyor: {error}")
+                use_integral_local = False
+                history["method_used"] = "averaging_fallback"
 
         for iteration in range(max_iter):
             t2_old = t2_guess
@@ -149,22 +165,9 @@ class ThermoMethodSuite:
             except Exception as error:
                 raise RuntimeError(f"Çıkış özellikleri hesaplanamadı (Metot 1, iter {iteration}): {error}")
 
-            if use_integral_local:
-                try:
-                    n_minus_1_over_n, k_integral, integral_analysis = (
-                        CompressorAerodynamics.calculate_polytropic_exponent_integral(
-                            p_in, t_in, p_out, poly_eff, self.thermo_solver, gas_obj, eos, steps=20
-                        )
-                    )
-                    k_avg = k_integral
-                    history["k_integral"] = k_integral
-                    history["integral_analysis"] = integral_analysis
-                except Exception as error:
-                    self.logger.warning(f"⚠ İntegral metot başarısız, ortalamaya dönülüyor: {error}")
-                    k_avg = (k1 + k2) / 2.0
-                    n_minus_1_over_n = (m1 + m2) / 2.0
-                    use_integral_local = False
-                    history["method_used"] = "averaging_fallback"
+            if use_integral_local and n_integral_cached is not None and k_integral_cached is not None:
+                k_avg = k_integral_cached
+                n_minus_1_over_n = n_integral_cached
             else:
                 k_avg = (k1 + k2) / 2.0
                 n_minus_1_over_n = (m1 + m2) / 2.0

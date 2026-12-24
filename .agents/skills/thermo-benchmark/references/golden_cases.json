@@ -1,0 +1,125 @@
+{
+  "schema": "kasp-thermo-benchmark/1",
+  "cases": [
+    {
+      "id": "lean_ng_pipeline",
+      "description": "Lean pipeline natural gas transmission compression (45->75 bar(a), 20 C, 80 kg/s)",
+      "gas": { "METHANE": 92.0, "ETHANE": 5.0, "PROPANE": 2.0, "NITROGEN": 1.0 },
+      "inputs": {
+        "p_in": 45.0,
+        "p_in_unit": "bar(a)",
+        "p_out": 75.0,
+        "p_out_unit": "bar(a)",
+        "t_in": 20.0,
+        "t_in_unit": "°C",
+        "flow": 80.0,
+        "flow_unit": "kg/s",
+        "poly_eff": 82.0,
+        "mech_eff": 98.0,
+        "therm_eff": 36.0,
+        "num_stages": 1,
+        "num_units": 1,
+        "intercooler_t": 40.0
+      },
+      "eos_compare": ["coolprop", "pr", "srk", "aga8"],
+      "methods_compare": [
+        "Metot 6: Schultz 3-Üs (ASME PTC 10)",
+        "Metot 5: Huntington-RK45 Diferansiyel"
+      ],
+      "tolerances": {
+        "head_eos_rel": 0.035,
+        "head_method_rel": 0.015,
+        "t_out_c_diff": 3.0
+      }
+    },
+    {
+      "id": "dense_high_p_ng",
+      "description": "High-pressure supercritical dense-phase natural gas (110->180 bar(a), 35 C)",
+      "gas": { "METHANE": 90.0, "ETHANE": 6.0, "PROPANE": 2.5, "CARBONDIOXIDE": 1.5 },
+      "inputs": {
+        "p_in": 110.0,
+        "p_in_unit": "bar(a)",
+        "p_out": 180.0,
+        "p_out_unit": "bar(a)",
+        "t_in": 35.0,
+        "t_in_unit": "°C",
+        "flow": 95.0,
+        "flow_unit": "kg/s",
+        "poly_eff": 80.0,
+        "mech_eff": 98.0,
+        "therm_eff": 36.0,
+        "num_stages": 1,
+        "num_units": 1,
+        "intercooler_t": 45.0
+      },
+      "methods_compare": [
+        "Metot 6: Schultz 3-Üs (ASME PTC 10)",
+        "Metot 5: Huntington-RK45 Diferansiyel"
+      ],
+      "tolerances": {
+        "head_method_rel": 0.025,
+        "t_out_c_diff": 4.0
+      },
+      "expect_not_critical_supercritical": true
+    },
+    {
+      "id": "sour_gas_co2_h2s",
+      "description": "Sour gas with CO2 and H2S (30->90 bar(a), 30 C)",
+      "gas": { "METHANE": 78.0, "CARBONDIOXIDE": 12.0, "HYDROGENSULFIDE": 5.0, "ETHANE": 5.0 },
+      "inputs": {
+        "p_in": 30.0,
+        "p_in_unit": "bar(a)",
+        "p_out": 90.0,
+        "p_out_unit": "bar(a)",
+        "t_in": 30.0,
+        "t_in_unit": "°C",
+        "flow": 60.0,
+        "flow_unit": "kg/s",
+        "poly_eff": 80.0,
+        "mech_eff": 98.0,
+        "therm_eff": 35.0,
+        "num_stages": 1,
+        "num_units": 1,
+        "intercooler_t": 45.0
+      },
+      "eos_compare": ["coolprop", "pr", "srk"],
+      "tolerances": {
+        "head_eos_rel": 0.05
+      }
+    },
+    {
+      "id": "hydrogen_blend_15",
+      "description": "Natural gas with 15 mol% hydrogen blend (40->70 bar(a), 20 C)",
+      "gas": { "METHANE": 85.0, "HYDROGEN": 15.0 },
+      "inputs": {
+        "p_in": 40.0,
+        "p_in_unit": "bar(a)",
+        "p_out": 70.0,
+        "p_out_unit": "bar(a)",
+        "t_in": 20.0,
+        "t_in_unit": "°C",
+        "flow": 50.0,
+        "flow_unit": "kg/s",
+        "poly_eff": 82.0,
+        "mech_eff": 98.0,
+        "therm_eff": 36.0,
+        "num_stages": 1,
+        "num_units": 1,
+        "intercooler_t": 40.0
+      },
+      "eos_compare": ["coolprop", "pr"],
+      "tolerances": {
+        "head_eos_rel": 0.04,
+        "std_density_max_kg_sm3": 0.70,
+        "wobbe_gross_min_mj_sm3": 45.0
+      }
+    }
+  ],
+  "p0_probes": [
+    "control_valve_nm3_sm3",
+    "station_service_keys",
+    "turbine_altitude_hr",
+    "ccp_poly_eff_honored",
+    "mech_loss_no_double_count"
+  ]
+}

@@ -182,6 +182,33 @@ def calculate_erosion_velocity(density_kg_m3: float, C_empirical: float = 122.0)
     return round(c_val / math.sqrt(density_kg_m3), 2)
 
 
+def asme_b318_temperature_factor(temp_c: float) -> float:
+    """
+    ASME B31.8 Tablo 841.1.8-1 Sıcaklık Azaltma Faktörü (T).
+    <=121°C: 1.000 | 149°C: 0.967 | 177°C: 0.933 | 204°C: 0.900 | >=232°C: 0.867
+    Ara değerler doğrusal interpolasyonla hesaplanır.
+    """
+    try:
+        t = float(temp_c)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(t) or t <= 121.0:
+        return 1.0
+    breakpoints = (
+        (121.0, 1.000),
+        (149.0, 0.967),
+        (177.0, 0.933),
+        (204.0, 0.900),
+        (232.0, 0.867),
+    )
+    if t >= breakpoints[-1][0]:
+        return breakpoints[-1][1]
+    for (t0, f0), (t1, f1) in zip(breakpoints, breakpoints[1:]):
+        if t0 <= t <= t1:
+            return round(f0 + (f1 - f0) * ((t - t0) / (t1 - t0)), 4)
+    return 1.0
+
+
 def get_sorted_pipes(
     P_design_pa: float,
     SMYS_mpa: float = 483.0,
@@ -294,13 +321,16 @@ def size_single_pipe(
     SMYS_mpa = PIPE_MATERIALS.get(material, 483.0)
     roughness = PIPE_ROUGHNESS.get(material, 0.0457e-3)
 
+    # ASME B31.8 Table 841.1.8-1 temperature derating factor
+    temp_factor_T = asme_b318_temperature_factor(t_val) if t_val > 121.0 else 1.0
+
     # Get valid candidates from ASME B36.10M
     candidates = get_sorted_pipes(
         P_design_pa=p_design_pa,
         SMYS_mpa=SMYS_mpa,
         F=design_factor_F,
         E=1.0,
-        T=1.0,
+        T=temp_factor_T,
     )
 
     if not candidates:
@@ -485,6 +515,7 @@ def size_single_pipe(
         "pipe_material": material,
         "smys_mpa": SMYS_mpa,
         "design_factor_F": design_factor_F,
+        "temperature_factor_T": round(temp_factor_T, 4),
         "velocity_status": vel_status,
         "design_standard": "ASME B31.8 / API 5L / API RP 14E",
     }

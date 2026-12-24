@@ -17,6 +17,8 @@ License: Same as KASP V4
 import logging
 from typing import Dict, Optional, Any
 
+logger = logging.getLogger(__name__)
+
 # Try to import ccp
 try:
     import ccp
@@ -163,36 +165,72 @@ class CCPAdapter:
             # (CCP needs discharge for Point creation)
             p_out_q = Q_(p_out, p_out_unit)
             
-            # Initial temperature estimate using isentropic relation
+            # Initial temperature estimate using target polytropic efficiency
             pressure_ratio = float((p_out_q / suc.p()).to_base_units().magnitude)
+            raw_eff = inputs.get('poly_eff', 0.82)
+            try:
+                target_eff = float(raw_eff)
+            except (TypeError, ValueError):
+                target_eff = 0.82
+            if target_eff > 1.5:
+                target_eff /= 100.0
+            target_eff = max(0.30, min(0.99, target_eff))
+
             k_guess = 1.3  # Typical for natural gas
             t_in_k = float(suc.T().to('K').magnitude)
-            t_out_guess = t_in_k * (pressure_ratio ** ((k_guess - 1) / k_guess))
-            
-            disch_initial = ccp.State(
-                fluid=fluid,
-                p=p_out_q,
-                T=Q_(t_out_guess, 'K'),
-                EOS=eos,
-            )
-            
+            n_poly = ((k_guess - 1.0) / k_guess) / target_eff
+            t_out_guess = t_in_k * (pressure_ratio ** n_poly)
+
             # Convert flow rate
             flow_q = self._convert_flow_rate(flow, flow_unit)
-            
+
             # Get geometric parameters (if available)
             b = float(inputs.get('blade_height', 0.0285))  # Default: 28.5 mm
             D = float(inputs.get('impeller_diameter', 0.365))  # Default: 365 mm
             speed = float(inputs.get('speed', 7500))  # Default: 7500 RPM
-            
-            # Create performance point
-            point = ccp.Point(
-                suc=suc,
-                disch=disch_initial,
-                speed=Q_(speed, 'RPM'),
-                flow_m=flow_q,
-                b=b,
-                D=D
-            )
+
+            def _make_point(t_disch_k: float):
+                disch_state = ccp.State(
+                    fluid=fluid,
+                    p=p_out_q,
+                    T=Q_(t_disch_k, 'K'),
+                    EOS=eos,
+                )
+                return ccp.Point(
+                    suc=suc,
+                    disch=disch_state,
+                    speed=Q_(speed, 'RPM'),
+                    flow_m=flow_q,
+                    b=b,
+                    D=D,
+                )
+
+            # Iterate discharge temperature via secant method so point.eff matches target_eff
+            point = _make_point(t_out_guess)
+            try:
+                eff_curr = float(point.eff.magnitude)
+                if abs(eff_curr - target_eff) > 1e-3:
+                    t_prev = t_out_guess
+                    f_prev = eff_curr - target_eff
+                    t_curr = t_in_k + max(2.0, (t_out_guess - t_in_k) * (eff_curr / target_eff))
+                    for _ in range(8):
+                        pt_try = _make_point(t_curr)
+                        eff_try = float(pt_try.eff.magnitude)
+                        f_curr = eff_try - target_eff
+                        point = pt_try
+                        if abs(f_curr) <= 1e-3:
+                            break
+                        denom = f_curr - f_prev
+                        if abs(denom) < 1e-9:
+                            break
+                        t_next = t_curr - f_curr * (t_curr - t_prev) / denom
+                        t_next = max(t_in_k + 0.5, min(2000.0, t_next))
+                        if abs(t_next - t_curr) < 1e-3:
+                            break
+                        t_prev, f_prev = t_curr, f_curr
+                        t_curr = t_next
+            except Exception as eff_exc:
+                self.logger.debug(f"CCP poly_eff iteration skipped: {eff_exc}")
             
             # Extract results
             results = {

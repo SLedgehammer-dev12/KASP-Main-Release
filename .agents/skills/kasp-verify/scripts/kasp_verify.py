@@ -901,6 +901,138 @@ def command_evidence(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# js-check / smoke-calc / benchmark / audit-3d / audit-pid
+# ---------------------------------------------------------------------------
+
+
+def command_js_check(args: argparse.Namespace) -> None:
+    node = shutil.which("node")
+    if not node:
+        fail("node is required for js-check.", 3)
+    js_files = sorted((ROOT / "kasp" / "web" / "src").rglob("*.js"))
+    failed: list[dict[str, str]] = []
+    for path in js_files:
+        proc = subprocess.run([node, "--check", str(path)], cwd=ROOT, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            failed.append({"file": str(path.relative_to(ROOT)), "error": (proc.stderr or proc.stdout).strip()[:400]})
+    ok = len(failed) == 0
+    emit({"command": "js-check", "ok": ok, "checked": len(js_files), "failed": failed}, 0 if ok else 1)
+
+
+def _run_json_subprocess(cmd: list[str], timeout: int = 180) -> tuple[int, dict[str, Any]]:
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout, check=False)
+    stdout = (proc.stdout or "").strip()
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        idx = stdout.find("{")
+        if idx >= 0:
+            try:
+                data = json.loads(stdout[idx:])
+            except json.JSONDecodeError:
+                data = {"ok": False, "error": "invalid json output", "stdout_tail": stdout[-500:], "stderr_tail": (proc.stderr or "")[-500:]}
+        else:
+            data = {"ok": False, "error": "invalid json output", "stdout_tail": stdout[-500:], "stderr_tail": (proc.stderr or "")[-500:]}
+    return proc.returncode, data
+
+
+def command_benchmark(args: argparse.Namespace) -> None:
+    script = SKILLS_DIR / "thermo-benchmark" / "scripts" / "run_benchmarks.py"
+    cmd = [sys.executable, str(script)]
+    if args.report_only:
+        cmd.append("--report-only")
+    if args.case:
+        cmd.extend(["--case", args.case])
+    code, data = _run_json_subprocess(cmd)
+    emit(data, code)
+
+
+def command_audit_3d(args: argparse.Namespace) -> None:
+    node = shutil.which("node")
+    if not node:
+        fail("node is required for audit-3d.", 3)
+    script = SKILLS_DIR / "station-3d-cad" / "scripts" / "audit_3d_scene.mjs"
+    cmd = [node, str(script), "--units", args.units]
+    if args.report_only:
+        cmd.append("--report-only")
+    code, data = _run_json_subprocess(cmd)
+    emit(data, code)
+
+
+def command_audit_pid(args: argparse.Namespace) -> None:
+    node = shutil.which("node")
+    if not node:
+        fail("node is required for audit-pid.", 3)
+    script = SKILLS_DIR / "pid-isa51" / "scripts" / "audit_pid_svg.mjs"
+    cmd = [node, str(script)]
+    if args.report_only:
+        cmd.append("--report-only")
+    code, data = _run_json_subprocess(cmd)
+    emit(data, code)
+
+
+def command_smoke_calc(args: argparse.Namespace) -> None:
+    import math
+
+    checks: list[dict[str, Any]] = []
+    if args.offline:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from fastapi.testclient import TestClient
+        from kasp.api.server import app
+        from kasp.core.thermo import ThermoEngine
+        from kasp.services.station_service import calculate_station_process_model
+
+        client = TestClient(app)
+        for path in ("/api/health", "/api/constants"):
+            resp = client.get(path)
+            checks.append({"name": f"GET {path}", "status": resp.status_code, "ok": resp.status_code == 200})
+
+        gas = {"METHANE": 92.0, "ETHANE": 5.0, "PROPANE": 2.0, "NITROGEN": 1.0}
+        eng = ThermoEngine()
+        dres = eng.calculate_design_performance(
+            {
+                "p_in": 45.0, "p_in_unit": "bar(a)",
+                "p_out": 75.0, "p_out_unit": "bar(a)",
+                "t_in": 20.0, "t_in_unit": "°C",
+                "flow": 80.0, "flow_unit": "kg/s",
+                "poly_eff": 82.0, "mech_eff": 98.0, "therm_eff": 36.0,
+                "eos_method": "coolprop", "method": "Metot 6: Schultz 3-Üs (ASME PTC 10)",
+                "gas_comp": gas,
+            }
+        )
+        head = dres.get("head_kj_kg")
+        pwr = dres.get("power_shaft_per_unit_kw") or dres.get("shaft_power_kw") or dres.get("total_shaft_kw") or 0.0
+        checks.append({
+            "name": "design_calc_finite",
+            "ok": isinstance(head, (int, float)) and math.isfinite(head) and head > 0 and math.isfinite(float(pwr)) and float(pwr) > 0,
+            "head_kj_kg": head,
+            "shaft_power_kw": pwr,
+        })
+
+        sres = calculate_station_process_model({
+            "p_in": 45.0, "p_out": 75.0, "t_in": 20.0, "flow": 80.0,
+            "poly_eff": 82.0, "mech_eff": 98.0, "therm_eff": 36.0,
+            "gas_comp": gas, "design_num_units": 3,
+        })
+        lines = (sres.get("station_piping") or {}).get("lines") or {}
+        checks.append({
+            "name": "station_piping_lines",
+            "ok": bool(sres.get("station_summary")) and len(lines) >= 15,
+            "line_count": len(lines),
+        })
+    else:
+        run_dir, state = resolve_run(args.run)
+        base_url = state["base_url"]
+        for path in ("/api/health", "/api/constants"):
+            r = http_request(f"{base_url}{path}")
+            checks.append({"name": f"GET {path}", "status": r.get("status"), "ok": r.get("status") == 200})
+
+    ok = all(c["ok"] for c in checks)
+    emit({"command": "smoke-calc", "ok": ok, "offline": bool(args.offline), "checks": checks}, 0 if ok else 1)
+
+
+# ---------------------------------------------------------------------------
 # selftest
 # ---------------------------------------------------------------------------
 
@@ -1014,6 +1146,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     selftest = sub.add_parser("selftest", help="test CLI helpers")
     selftest.set_defaults(func=command_selftest)
+
+    js_check = sub.add_parser("js-check", help="syntax-check all JS modules under kasp/web/src")
+    js_check.set_defaults(func=command_js_check)
+
+    smoke_calc = sub.add_parser("smoke-calc", help="verify core/station calculations produce finite outputs")
+    smoke_calc.add_argument("--offline", action="store_true", help="run in-process without starting a server")
+    smoke_calc.add_argument("--run", help="run directory when probing a live server")
+    smoke_calc.set_defaults(func=command_smoke_calc)
+
+    bench = sub.add_parser("benchmark", help="run thermo-benchmark golden cases and P0 probes")
+    bench.add_argument("--report-only", action="store_true")
+    bench.add_argument("--case")
+    bench.set_defaults(func=command_benchmark)
+
+    audit3d = sub.add_parser("audit-3d", help="run headless station-3d-cad spatial clash audit")
+    audit3d.add_argument("--units", default="2,3,4")
+    audit3d.add_argument("--report-only", action="store_true")
+    audit3d.set_defaults(func=command_audit_3d)
+
+    auditpid = sub.add_parser("audit-pid", help="run headless pid-isa51 SVG audit")
+    auditpid.add_argument("--report-only", action="store_true")
+    auditpid.set_defaults(func=command_audit_pid)
 
     return parser
 

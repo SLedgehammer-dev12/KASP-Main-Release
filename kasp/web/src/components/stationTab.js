@@ -30,6 +30,13 @@ import { showToast, uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 import { api } from "../api/client.js";
 import { createStation3dView } from "./station3dView.js";
+import { renderStationSvg, computePidLayout } from "./pid/renderer.js";
+import { exportCleanSvg, exportCleanPng, exportPidDxf } from "./pid/export.js";
+import { openEquipmentTeardown } from "./equipmentTeardown.js";
+
+export { renderStationSvg };
+
+const TEARDOWN_EQUIP_KEYS = new Set(["air_coolers", "cyclones", "cartridge_filters", "turbo_compressors", "anti_surge", "safety_relief"]);
 
 // Same unit menus as the design sidebar so station inputs stay familiar.
 const STATION_FLOW_UNITS = ["kg/s", "Sm³/h", "Nm³/h", "kg/h", "MMSCFD", "MMSCMD"];
@@ -105,6 +112,17 @@ function renderStation2dViewport(data, lang) {
           pointer-events: none;
           transition: opacity 150ms ease;
         }
+        #station-2d-viewport.pid-hide-linetags .pid-layer-linetags {
+          opacity: 0;
+          pointer-events: none;
+        }
+        #station-2d-viewport.pid-hide-safety .pid-layer-safety {
+          opacity: 0.12;
+          pointer-events: none;
+        }
+        #station-2d-viewport.pid-hide-titleblock .pid-layer-titleblock {
+          display: none;
+        }
       </style>
       <div class="station-2d-toolbar" role="toolbar" aria-label="2D P&amp;ID Kontrolleri">
         <select id="select-2d-focus-equip" aria-label="${escapeHtml(t("select_2d_focus", lang))}" style="background: var(--color-bg); color: var(--color-text); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 2px 6px; font-size: 10.5px; cursor: pointer;">
@@ -120,18 +138,22 @@ function renderStation2dViewport(data, lang) {
         <button type="button" id="btn-2d-zoom-out" class="btn btn-sm" title="${escapeHtml(t("btn_2d_zoom_out", lang))}" style="padding: 2px 7px; font-size: 11px; font-weight: 700;">−</button>
         <button type="button" id="btn-2d-zoom-reset" class="btn btn-sm" title="${escapeHtml(t("btn_2d_zoom_reset", lang))} (0)" style="padding: 2px 7px; font-size: 10.5px;">${escapeHtml(t("btn_2d_zoom_reset", lang))}</button>
         <button type="button" id="btn-2d-toggle-tags" class="btn btn-sm" aria-pressed="true" title="${escapeHtml(t("btn_2d_tags", lang))}" style="padding: 2px 7px; font-size: 10.5px; display: inline-flex; align-items: center; gap: 4px;">${uiIcon("tag", 12)} <span>${escapeHtml(t("btn_2d_tags", lang))}</span></button>
+        <button type="button" id="btn-2d-toggle-linetags" class="btn btn-sm" aria-pressed="true" style="padding: 2px 6px; font-size: 10px;">${escapeHtml(t("btn_2d_linetags", lang))}</button>
+        <button type="button" id="btn-2d-toggle-safety" class="btn btn-sm" aria-pressed="true" style="padding: 2px 6px; font-size: 10px;">${escapeHtml(t("btn_2d_safety", lang))}</button>
+        <button type="button" id="btn-2d-toggle-titleblock" class="btn btn-sm" aria-pressed="true" style="padding: 2px 6px; font-size: 10px;">${escapeHtml(t("btn_2d_titleblock", lang))}</button>
         <button type="button" id="btn-2d-fullscreen" class="btn btn-sm" aria-pressed="false" title="${escapeHtml(t("btn_3d_fullscreen", lang))}" style="padding: 2px 7px; font-size: 10.5px; display: inline-flex; align-items: center; gap: 4px;">${uiIcon("maximize", 12)} <span>${escapeHtml(t("btn_3d_fullscreen", lang))}</span></button>
         <button type="button" id="btn-2d-export-svg" class="btn btn-sm btn-primary" title="${escapeHtml(t("btn_2d_export_svg", lang))}" style="padding: 2px 8px; font-size: 10.5px;">${escapeHtml(t("btn_2d_export_svg", lang))}</button>
         <button type="button" id="btn-2d-export-png" class="btn btn-sm" title="${escapeHtml(t("btn_2d_export_png", lang))}" style="padding: 2px 8px; font-size: 10.5px;">${escapeHtml(t("btn_2d_export_png", lang))}</button>
+        <button type="button" id="btn-2d-export-dxf" class="btn btn-sm" title="${escapeHtml(t("btn_2d_export_dxf", lang))}" style="padding: 2px 8px; font-size: 10.5px;">${escapeHtml(t("btn_2d_export_dxf", lang))}</button>
       </div>
       <div class="station-2d-stage">
-        ${renderStationSvg(data)}
+        ${renderStationSvg(data, lang)}
       </div>
     </div>
   `;
 }
 
-function bindStation2dControls(container, lang) {
+function bindStation2dControls(container, lang, data) {
   container._s2dAbort?.abort();
   const ac = new AbortController();
   container._s2dAbort = ac;
@@ -140,8 +162,10 @@ function bindStation2dControls(container, lang) {
   const svg = viewport.querySelector("svg");
   if (!svg) return;
 
-  const BASE_W = 1180;
-  const BASE_H = 580;
+  const layout = data ? computePidLayout(data) : null;
+  const BASE_W = Number(svg.getAttribute("data-base-w")) || layout?.totalW || 1180;
+  const BASE_H = Number(svg.getAttribute("data-base-h")) || layout?.totalH || 580;
+  const focusZones = layout?.focusZones || STATION_2D_FOCUS_ZONES;
   let vb = { x: 0, y: 0, w: BASE_W, h: BASE_H };
   let isPanning = false;
   let didDrag = false;
@@ -182,7 +206,7 @@ function bindStation2dControls(container, lang) {
   });
 
   viewport.querySelector("#select-2d-focus-equip")?.addEventListener("change", (ev) => {
-    const zone = STATION_2D_FOCUS_ZONES[ev.target.value] || STATION_2D_FOCUS_ZONES.all;
+    const zone = focusZones[ev.target.value] || focusZones.all;
     vb = { x: zone.x, y: zone.y, w: zone.w, h: zone.h };
     applyViewBox();
   });
@@ -191,6 +215,21 @@ function bindStation2dControls(container, lang) {
   tagsBtn?.addEventListener("click", () => {
     const hidden = viewport.classList.toggle("pid-hide-tags");
     tagsBtn.setAttribute("aria-pressed", hidden ? "false" : "true");
+  });
+  const lineTagsBtn = viewport.querySelector("#btn-2d-toggle-linetags");
+  lineTagsBtn?.addEventListener("click", () => {
+    const hidden = viewport.classList.toggle("pid-hide-linetags");
+    lineTagsBtn.setAttribute("aria-pressed", hidden ? "false" : "true");
+  });
+  const safetyBtn = viewport.querySelector("#btn-2d-toggle-safety");
+  safetyBtn?.addEventListener("click", () => {
+    const hidden = viewport.classList.toggle("pid-hide-safety");
+    safetyBtn.setAttribute("aria-pressed", hidden ? "false" : "true");
+  });
+  const tbBtn = viewport.querySelector("#btn-2d-toggle-titleblock");
+  tbBtn?.addEventListener("click", () => {
+    const hidden = viewport.classList.toggle("pid-hide-titleblock");
+    tbBtn.setAttribute("aria-pressed", hidden ? "false" : "true");
   });
 
   viewport.addEventListener("keydown", (ev) => {
@@ -228,53 +267,20 @@ function bindStation2dControls(container, lang) {
   }, { signal: ac.signal });
 
   viewport.querySelector("#btn-2d-export-svg")?.addEventListener("click", () => {
-    const clone = svg.cloneNode(true);
-    clone.setAttribute("viewBox", `0 0 ${BASE_W} ${BASE_H}`);
-    const xml = new XMLSerializer().serializeToString(clone);
-    const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "kasp_station_pid.svg";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    exportCleanSvg(svg, "kasp_station_pid.svg");
     showToast(t("toast_2d_svg_exported", lang), "success");
   });
 
   viewport.querySelector("#btn-2d-export-png")?.addEventListener("click", () => {
-    const clone = svg.cloneNode(true);
-    clone.setAttribute("viewBox", `0 0 ${BASE_W} ${BASE_H}`);
-    clone.setAttribute("width", String(BASE_W * 2));
-    clone.setAttribute("height", String(BASE_H * 2));
-    const xml = new XMLSerializer().serializeToString(clone);
-    const svgBlob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = BASE_W * 2;
-      canvas.height = BASE_H * 2;
-      const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#0b1120";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      URL.revokeObjectURL(url);
-      canvas.toBlob((pngBlob) => {
-        if (!pngBlob) return;
-        const pngUrl = URL.createObjectURL(pngBlob);
-        const a = document.createElement("a");
-        a.href = pngUrl;
-        a.download = "kasp_station_pid.png";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(pngUrl);
-        showToast(t("toast_2d_png_exported", lang), "success");
-      }, "image/png");
-    };
-    img.src = url;
+    exportCleanPng(svg, BASE_W, BASE_H, "kasp_station_pid.png");
+    showToast(t("toast_2d_png_exported", lang), "success");
+  });
+
+  viewport.querySelector("#btn-2d-export-dxf")?.addEventListener("click", () => {
+    if (data) {
+      exportPidDxf(data, "kasp_station_pid.dxf");
+      showToast(t("toast_2d_dxf_exported", lang), "success");
+    }
   });
 
   svg.addEventListener("wheel", (ev) => {
@@ -752,6 +758,19 @@ export function renderStationTab(container) {
     const lang = uiStore.getState().lang || "tr";
     inspMount.innerHTML = renderInspectorDrawer(selectedEquip, eq, sm, gasComp, viewMode, lang);
     inspMount.querySelector("#btn-close-inspector")?.addEventListener("click", clearEquipmentSelection);
+    inspMount.querySelector("#btn-inspector-open-teardown")?.addEventListener("click", () => {
+      if (!selectedEquip || !TEARDOWN_EQUIP_KEYS.has(selectedEquip)) return;
+      const pLines = stationData.station_piping?.lines || {};
+      openEquipmentTeardown(selectedEquip, {
+        eq,
+        sm,
+        sucLine: pLines.suction_header,
+        numCyclones: (eq.cyclones?.operating_count || 2) + 1,
+        numFilters: (eq.cartridge_filters?.operating_count || 2) + 1,
+        numCoolerBays: eq.air_coolers?.bay_count || 4,
+        lang,
+      });
+    });
     inspMount.querySelector("#btn-detailed-air-cooler")?.addEventListener("click", async (event) => {
       const btn = event.currentTarget;
       const detail = inspMount.querySelector("#air-cooler-detail");
@@ -1570,7 +1589,7 @@ export function renderStationTab(container) {
       mount3dView();
     }
     if (viewMode === "2d" || viewMode === "split") {
-      bindStation2dControls(container, lang);
+      bindStation2dControls(container, lang, stationData);
     }
 
     // Inspector Close & Air Cooler Detail handlers
@@ -1626,558 +1645,6 @@ export function renderStationTab(container) {
   // Auto-fetch on mount
   fetchStationData();
   return { destroy: cleanupStationTab };
-}
-
-/**
- * Helper to render an ISA 5.1 compliant instrument bubble with live DCS readout.
- */
-function renderIsaBubble(cx, cy, tapX, tapY, tagCode, loopNum, valStr, unitStr, color = "#38bdf8") {
-  const isTapBelow = tapY >= cy;
-  const leadStartY = isTapBelow ? cy + 13 : cy - 13;
-  const pillY = isTapBelow ? cy - 27 : cy + 15;
-
-  return `
-    <g class="isa-instrument-group" style="cursor: default;">
-      <title>${tagCode}-${loopNum}: ${valStr} ${unitStr}</title>
-      <!-- Instrument Process Tap Lead Line -->
-      <line x1="${cx}" y1="${leadStartY}" x2="${tapX}" y2="${tapY}" stroke="${color}" stroke-width="1.2" stroke-dasharray="2 2" opacity="0.85" />
-      <circle cx="${tapX}" cy="${tapY}" r="2.5" fill="${color}" />
-
-      <!-- ISA 5.1 Instrument Circle (Field / DCS Mounted) -->
-      <circle cx="${cx}" cy="${cy}" r="13" fill="#0b1120" stroke="${color}" stroke-width="1.6" />
-      <line x1="${cx - 13}" y1="${cy}" x2="${cx + 13}" y2="${cy}" stroke="${color}" stroke-width="1" opacity="0.5" />
-      
-      <!-- ISA Functional Tag & Loop Number -->
-      <text x="${cx}" y="${cy - 3}" fill="${color}" font-size="7.5" font-weight="700" font-family="var(--font-mono)" text-anchor="middle">${tagCode}</text>
-      <text x="${cx}" y="${cy + 8}" fill="#94a3b8" font-size="6.5" font-weight="600" font-family="var(--font-mono)" text-anchor="middle">${loopNum}</text>
-
-      <!-- DCS Readout Pill -->
-      <g transform="translate(${cx - 24}, ${pillY})">
-        <rect width="48" height="12" rx="3" fill="#030712" stroke="${color}" stroke-width="0.8" opacity="0.95" />
-        <text x="24" y="9" fill="#f8fafc" font-size="7" font-weight="600" font-family="var(--font-mono)" text-anchor="middle">${valStr} ${unitStr}</text>
-      </g>
-    </g>
-  `;
-}
-
-/**
- * Renders high-fidelity P&ID SVG with dynamic units, cyclones, filters, coolers, and animated flow.
- */
-function renderStationSvg(data) {
-  const { equipment_sizing: eq, station_summary: sm, nodes = [] } = data;
-  const numCyclones = eq.cyclones.operating_count + 1;
-  const numFilters = eq.cartridge_filters.operating_count + 1;
-  const numComps = eq.turbo_compressors.operating_count + 1;
-  const numCoolers = eq.air_coolers.bay_count;
-  const pLines = data.station_piping?.lines || {};
-  const npsLabel = (key, fallback) => (pLines[key]?.nominal_size_in || fallback).replace('"', '');
-  const suctionNps = npsLabel("suction_header", "48");
-  const dischargeNps = npsLabel("discharge_header", `${suctionNps}"`);
-  const recycleNps = npsLabel("station_recycle", "48");
-  const compSuctionNps = npsLabel("comp_suction_branch", "30");
-  const suctionVal = parseInt(suctionNps, 10) || 48;
-  const dischargeVal = parseInt(dischargeNps, 10) || suctionVal;
-  const pigReceiverBarrel = `${suctionVal + 8}"x${suctionVal}"`;
-  const pigLauncherBarrel = `${dischargeVal + 8}"x${dischargeVal}"`;
-
-  // Extract nodal values safely
-  const n1Temp = nodes[0]?.temp_c ? nodes[0].temp_c.toFixed(1) : "20.0";
-  const n4Pres = nodes[3]?.pressure_bar ? nodes[3].pressure_bar.toFixed(1) : "44.6";
-  const n5Temp = nodes[4]?.temp_c ? nodes[4].temp_c.toFixed(1) : "43.8";
-  const n7Pres = nodes[6]?.pressure_bar ? nodes[6].pressure_bar.toFixed(1) : "74.6";
-  const n8Pres = nodes[7]?.pressure_bar ? nodes[7].pressure_bar.toFixed(1) : "74.6";
-
-  return `
-    <svg viewBox="0 0 1180 580" style="width: 100%; height: auto; display: block;" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <style>
-          .station-equip-group {
-            cursor: pointer;
-            transition: filter 0.25s ease, transform 0.2s ease;
-          }
-          .station-equip-group:hover rect,
-          .station-equip-group:hover polygon,
-          .station-equip-group:hover circle:not(.station-equip-no-glow) {
-            filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.75));
-          }
-          .station-equip-group.active-selected rect,
-          .station-equip-group.active-selected polygon,
-          .station-equip-group.active-selected circle:not(.station-equip-no-glow) {
-            stroke: #fbbf24 !important;
-            stroke-width: 3px !important;
-            filter: drop-shadow(0 0 12px rgba(251, 191, 36, 0.95)) !important;
-          }
-          .isa-instrument-group {
-            transition: transform 0.2s ease, opacity 0.2s ease;
-          }
-          .isa-instrument-group:hover {
-            filter: drop-shadow(0 0 6px #38bdf8);
-          }
-        </style>
-
-        <!-- Gradients -->
-        <linearGradient id="grad-suction" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#38bdf8" />
-          <stop offset="100%" stop-color="#0284c7" />
-        </linearGradient>
-        <linearGradient id="grad-discharge" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#f87171" />
-          <stop offset="100%" stop-color="#dc2626" />
-        </linearGradient>
-        <linearGradient id="grad-cooled" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#34d399" />
-          <stop offset="100%" stop-color="#059669" />
-        </linearGradient>
-        <linearGradient id="grad-shelter" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="#1e293b" stop-opacity="0.15" />
-          <stop offset="100%" stop-color="#0f172a" stop-opacity="0.3" />
-        </linearGradient>
-
-        <!-- Valve Marker / Symbols -->
-        <marker id="arrow-blue" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#0ea5e9" />
-        </marker>
-        <marker id="arrow-red" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#ef4444" />
-        </marker>
-        <marker id="arrow-green" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#10b981" />
-        </marker>
-        <marker id="arrow-amber" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M 0 0 L 10 5 L 0 10 z" fill="#f59e0b" />
-        </marker>
-      </defs>
-
-      <!-- Grid Background Lines -->
-      <pattern id="station-grid" width="40" height="40" patternUnits="userSpaceOnUse">
-        <path d="M 40 0 L 0 0 0 40" fill="none" stroke="currentColor" stroke-opacity="0.05" stroke-width="1" />
-      </pattern>
-      <rect width="1180" height="580" fill="url(#station-grid)" />
-
-      <!-- ══════════════════ 1. MAINLINE INLET & PIG RECEIVER (X: 30 - 150) ══════════════════ -->
-      <g class="station-equip-group" data-equip-key="pig_receiver">
-        <!-- Mainline Pipe Incoming -->
-        <line x1="20" y1="210" x2="80" y2="210" stroke="#0ea5e9" stroke-width="8" stroke-linecap="round" />
-        <line x1="20" y1="210" x2="80" y2="210" stroke="#bae6fd" stroke-width="3" class="station-flow-fast" />
-        <text x="25" y="195" fill="#0ea5e9" font-size="10" font-weight="700">${escapeHtml(suctionNps)}" BATI KARADENİZ</text>
-        <text x="25" y="232" fill="var(--color-text-secondary)" font-size="9">${sm.suction_pressure_bar} bar</text>
-
-        <!-- Pig Receiver Vessel (Horizontal Capsule) -->
-        <rect x="75" y="185" width="65" height="50" rx="14" fill="#334155" stroke="#0ea5e9" stroke-width="2" />
-        <line x1="140" y1="185" x2="140" y2="235" stroke="#f59e0b" stroke-width="3" />
-        <path d="M 140 195 L 147 210 L 140 225 Z" fill="#f59e0b" />
-        <text x="107" y="212" fill="#ffffff" font-size="8" font-weight="700" text-anchor="middle">PIG-R</text>
-        <text x="107" y="224" fill="#38bdf8" font-size="7" font-weight="600" text-anchor="middle">${escapeHtml(pigReceiverBarrel)}</text>
-        <text x="107" y="248" fill="var(--color-text-secondary)" font-size="8" text-anchor="middle">Pig Alıcı Kovan</text>
-      </g>
-
-      <!-- Suction ISA 5.1 Field Instruments -->
-      ${renderIsaBubble(45, 155, 45, 210, "PT", "101", sm.suction_pressure_bar.toFixed(1), "bar", "#38bdf8")}
-      ${renderIsaBubble(85, 140, 85, 185, "TT", "101", n1Temp, "°C", "#38bdf8")}
-      ${renderIsaBubble(135, 140, 135, 185, "FT", "101", sm.total_mass_flow_kgs.toFixed(1), "kg/s", "#38bdf8")}
-
-      <!-- Tie-in line from Pig Receiver to Suction Header + SV-IN & Loading Line (§5.4, §5.12) -->
-      <path d="M 107 185 L 107 120 L 180 120" fill="none" stroke="#0ea5e9" stroke-width="6" stroke-linejoin="round" />
-      <path d="M 107 185 L 107 120 L 180 120" fill="none" stroke="#ffffff" stroke-width="2" class="station-flow-line" />
-      <g class="station-equip-group" data-equip-key="station_suction_valve">
-        <circle cx="145" cy="120" r="9" fill="#0f172a" stroke="#38bdf8" stroke-width="2" />
-        <path d="M 139 115 L 151 125 M 151 115 L 139 125" stroke="#38bdf8" stroke-width="2" />
-        <rect x="142" y="106" width="6" height="5" fill="#38bdf8" />
-        <text x="145" y="139" fill="#38bdf8" font-size="7" font-weight="700" text-anchor="middle">SV-IN</text>
-      </g>
-      <g class="station-equip-group" data-equip-key="station_loading_line">
-        <path d="M 127 120 L 127 92 L 163 92 L 163 120" fill="none" stroke="#14b8a6" stroke-width="2.5" stroke-linejoin="round" />
-        <circle cx="137" cy="92" r="4.5" fill="#0f172a" stroke="#14b8a6" stroke-width="1.5" />
-        <circle cx="153" cy="92" r="4.5" fill="#0f172a" stroke="#22d3ee" stroke-width="1.5" />
-        <text x="145" y="83" fill="#2dd4bf" font-size="6.5" font-weight="700" text-anchor="middle">LOADING (§5.12)</text>
-      </g>
-      <!-- Mainline Block Valve MLBV-101 (§5.4) -->
-      <g class="station-equip-group" data-equip-key="mainline_block_valve">
-        <path d="M 55 210 L 55 545 L 1130 545 L 1130 260" fill="none" stroke="#64748b" stroke-width="3" stroke-dasharray="6 4" />
-        <circle cx="590" cy="545" r="9" fill="#0f172a" stroke="#f59e0b" stroke-width="2" />
-        <path d="M 584 540 L 596 550 M 596 540 L 584 550" stroke="#f59e0b" stroke-width="2" />
-        <text x="590" y="564" fill="#fbbf24" font-size="7.5" font-weight="700" text-anchor="middle">MLBV-101 (Ana Hat Blok Vana • Fail-Open §5.4)</text>
-      </g>
-
-      <!-- ══════════════════ 2. 48" SUCTION HEADER & DYNAMIC CYCLONES (X: 180 - 280) ══════════════════ -->
-      <!-- Suction Header Manifold Bar -->
-      <rect x="180" y="112" width="16" height="320" rx="6" fill="#0284c7" stroke="#38bdf8" stroke-width="2" />
-      <text x="176" y="100" fill="#0284c7" font-size="9" font-weight="700" text-anchor="end">${escapeHtml(suctionNps)}" SUCTION HEADER</text>
-
-      <!-- Separation Differential Pressure & Suction Transmitters -->
-      ${renderIsaBubble(240, 65, 240, 112, "PDT", "101", "0.20", "Δbar", "#0ea5e9")}
-      ${renderIsaBubble(322, 65, 322, 130, "PDT", "102", "0.20", "Δbar", "#2563eb")}
-      ${renderIsaBubble(367, 85, 367, 140, "PT", "201", n4Pres, "bar", "#1d4ed8")}
-
-      <!-- Dynamic Cyclone Separators -->
-      ${renderDynamicCyclonesSvg(numCyclones, eq.cyclones)}
-
-      <!-- Intermediate Header linking Cyclones to Filters -->
-      <rect x="270" y="130" width="12" height="280" rx="4" fill="#2563eb" stroke="#60a5fa" stroke-width="1.5" />
-
-      <!-- Dynamic Cartridge Filters -->
-      ${renderDynamicFiltersSvg(numFilters, eq.cartridge_filters)}
-
-      <!-- Filtered Header into Compressor Suction -->
-      <rect x="360" y="140" width="14" height="260" rx="4" fill="#1d4ed8" stroke="#93c5fd" stroke-width="1.5" />
-      <text x="367" y="128" fill="#1d4ed8" font-size="8" font-weight="700" text-anchor="middle">${escapeHtml(compSuctionNps)}" COMP. SUCTION</text>
-
-      <!-- ══════════════════ CONDENSATE TANK & DRAIN LINES (BOTAŞ PFD Note 14 & 15) ══════════════════ -->
-      <g class="station-equip-group" data-equip-key="condensate_system">
-        <!-- Horizontal Condensate Tank -->
-        <rect x="215" y="465" width="145" height="36" rx="10" fill="#1e293b" stroke="#92400e" stroke-width="2" />
-        <text x="287" y="485" fill="#fef3c7" font-size="9" font-weight="700" text-anchor="middle">KONDENSAT TANKI (Note 14)</text>
-        <text x="287" y="496" fill="#fbbf24" font-size="7" text-anchor="middle">LCV Seviye Kontrol Drenajı • ${eq.condensate_system?.collection_tank_volume_m3 || 15} m³</text>
-        
-        <!-- Flame Arrester Vent Stack -->
-        <line x1="345" y1="465" x2="345" y2="435" stroke="#92400e" stroke-width="2" />
-        <polygon points="340,435 350,435 345,425" fill="#92400e" />
-        <text x="345" y="420" fill="#92400e" font-size="7" font-weight="700" text-anchor="middle">VENT [F]</text>
-      </g>
-
-      <!-- ══════════════════ 3. COMPRESSOR SHELTER & TURBO-COMPRESSOR TRAINS (X: 400 - 740) ══════════════════ -->
-      <g class="station-equip-group" data-equip-key="compressor_building">
-        <!-- Shelter Outline -->
-        <rect x="400" y="110" width="340" height="340" rx="10" fill="url(#grad-shelter)" stroke="#eab308" stroke-width="2" stroke-dasharray="6 3" />
-        <!-- Crane beam -->
-        <line x1="410" y1="130" x2="730" y2="130" stroke="#ca8a04" stroke-width="3" />
-        <text x="570" y="126" fill="#ca8a04" font-size="10" font-weight="700" text-anchor="middle">
-          ÜNİTE BİNASI (Compressor Shelter) • 15 Ton Vinç • ${eq.compressor_building.area_m2} m²
-        </text>
-      </g>
-
-      <!-- Dynamic Turbo-Compressor Packages Inside Shelter -->
-      ${renderDynamicCompressorTrainsSvg(numComps, eq.turbo_compressors)}
-
-      <!-- ══════════════════ 4. 48" DISCHARGE HEADER (X: 750 - 775) ══════════════════ -->
-      <!-- Common Discharge Header Manifold -->
-      <rect x="750" y="130" width="16" height="300" rx="6" fill="#b91c1c" stroke="#f87171" stroke-width="2" />
-      <text x="758" y="108" fill="#ef4444" font-size="9" font-weight="700" text-anchor="middle">${escapeHtml(dischargeNps)}" DISCHARGE HEADER</text>
-      <text x="758" y="445" fill="#ef4444" font-size="9" text-anchor="middle">${sm.discharge_pressure_bar} bar</text>
-
-      <!-- Discharge Header Transmitters -->
-      ${renderIsaBubble(740, 75, 750, 130, "PT", "202", sm.discharge_pressure_bar.toFixed(1), "bar", "#ef4444")}
-      ${renderIsaBubble(790, 75, 790, 260, "TT", "202", n5Temp, "°C", "#ef4444")}
-
-      <!-- ══════════════════ 5. ANTI-SURGE / RECYCLE HEADER (Note 13) ══════════════════ -->
-      <g class="station-equip-group" data-equip-key="station_recycle">
-        <!-- Recycle pipe running top from X=758 around shelter to X=188 -->
-        <path d="M 758 130 L 758 60 L 188 60 L 188 112" fill="none" stroke="#f97316" stroke-width="5" stroke-linejoin="round" />
-        <path d="M 758 130 L 758 60 L 188 60 L 188 112" fill="none" stroke="#ffffff" stroke-width="1.5" class="station-flow-line" />
-        
-        <!-- Station Recycle Control Valve (PCV) -->
-        <circle cx="470" cy="60" r="14" fill="#334155" stroke="#f97316" stroke-width="2" />
-        <path d="M 462 53 L 478 67 M 478 53 L 462 67" stroke="#f97316" stroke-width="2" />
-        <rect x="466" y="40" width="8" height="8" fill="#f97316" />
-        <text x="615" y="53" fill="#f97316" font-size="9" font-weight="700" text-anchor="middle">${escapeHtml(recycleNps)}" ANTI-SURGE / RECYCLE HEADER</text>
-      </g>
-
-      <!-- Main Header pipe to Air Coolers -->
-      <path d="M 766 260 L 810 260" fill="none" stroke="#ef4444" stroke-width="8" />
-      <path d="M 766 260 L 810 260" fill="none" stroke="#fecaca" stroke-width="3" class="station-flow-fast" />
-
-      <!-- ══════════════════ 6. FIN-FAN AIR COOLERS & GAS COOLER BY-PASS (Note 17) ══════════════════ -->
-      ${renderDynamicCoolersSvg(numCoolers, eq.air_coolers)}
-
-      <!-- GAS COOLER BY-PASS LINE WITH TCV (BOTAŞ PFD Note 17) -->
-      <g class="station-equip-group" data-equip-key="cooler_bypass">
-        <path d="M 790 260 L 790 350 L 965 350 L 965 260" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linejoin="round" />
-        <path d="M 790 260 L 790 350 L 965 350 L 965 260" fill="none" stroke="#ffffff" stroke-width="1" class="station-flow-line" />
-        
-        <!-- TCV Valve Symbol -->
-        <circle cx="875" cy="350" r="10" fill="#334155" stroke="#f59e0b" stroke-width="1.5" />
-        <path d="M 870 345 L 880 355 M 880 345 L 870 355" stroke="#f59e0b" stroke-width="1.5" />
-        <rect x="872" y="337" width="6" height="6" fill="#f59e0b" />
-        <text x="875" y="372" fill="#f59e0b" font-size="8" font-weight="700" text-anchor="middle">GAS COOLER BY-PASS (TCV - Note 17)</text>
-      </g>
-      ${renderIsaBubble(875, 412, 875, 360, "TCV", "101", "By-Pass", "%0", "#f59e0b")}
-
-      <!-- Cooled Gas Pipe leaving coolers -->
-      <path d="M 940 260 L 980 260" fill="none" stroke="#10b981" stroke-width="8" />
-      <path d="M 940 260 L 980 260" fill="none" stroke="#a7f3d0" stroke-width="3" class="station-flow-fast" />
-
-      <!-- Air Cooler Transmitters -->
-      ${renderIsaBubble(936, 172, 952, 260, "TT", "301", eq.air_coolers.outlet_temp_c.toFixed(1), "°C", "#10b981")}
-      ${renderIsaBubble(1038, 204, 980, 260, "PT", "301", n7Pres, "bar", "#10b981")}
-
-      <!-- ══════════════════ 7. SAFETY RELIEF (PSV & BLOWDOWN BDV) (X: 980 - 1030) ══════════════════ -->
-      <g class="station-equip-group" data-equip-key="safety_relief">
-        <!-- Relief stub vertical up -->
-        <path d="M 990 260 L 990 170" fill="none" stroke="#ef4444" stroke-width="4" />
-        
-        <!-- PSV Symbol -->
-        <polygon points="980,185 1000,185 990,170" fill="#dc2626" stroke="#ffffff" stroke-width="1.5" />
-        <circle cx="990" cy="162" r="7" fill="#f87171" />
-        <line x1="990" y1="155" x2="990" y2="120" stroke="#dc2626" stroke-width="3" />
-        <line x1="980" y1="120" x2="1000" y2="120" stroke="#dc2626" stroke-width="3" />
-        <text x="982" y="108" fill="#ef4444" font-size="8" font-weight="700" text-anchor="middle">STATION RELIEF (PSV)</text>
-        <text x="990" y="145" fill="var(--color-text-secondary)" font-size="8" text-anchor="middle">${eq.safety_relief_and_blowdown.psv_set_pressure_bar} bar</text>
-
-        <!-- Blowdown BDV stub vertical down -->
-        <path d="M 990 260 L 990 350" fill="none" stroke="#e11d48" stroke-width="4" />
-        <circle cx="990" cy="350" r="10" fill="#334155" stroke="#e11d48" stroke-width="2" />
-        <path d="M 984 345 L 996 355 M 996 345 L 984 355" stroke="#e11d48" stroke-width="2" />
-        <rect x="987" y="360" width="6" height="8" fill="#e11d48" />
-        <text x="990" y="380" fill="#e11d48" font-size="8" font-weight="700" text-anchor="middle">BLOWDOWN (BDV)</text>
-        <text x="990" y="392" fill="var(--color-text-secondary)" font-size="7" text-anchor="middle">1 barg ≤ 60 s ESD / ${eq.esd_sizing?.depressurization_time_min ?? 15} dk</text>
-      </g>
-      ${renderIsaBubble(1072, 128, 990, 162, "PSV", "101", eq.safety_relief_and_blowdown.psv_set_pressure_bar.toFixed(1), "bar", "#dc2626")}
-      ${renderIsaBubble(1040, 350, 990, 350, "BDV", "101", "ESD", "Vent", "#e11d48")}
-
-      <!-- Gas Cooler Inlet Utility Gas + Compressed Air & Power Gas Skid -->
-      <g class="station-equip-group" data-equip-key="station_utilities">
-        <path d="M 795 260 L 795 452 L 820 452" fill="none" stroke="#14b8a6" stroke-width="2" stroke-dasharray="3 2" />
-        <rect x="820" y="432" width="160" height="36" rx="5" fill="#0f172a" stroke="#14b8a6" stroke-width="1.4" />
-        <text x="900" y="446" fill="#2dd4bf" font-size="7.5" font-weight="700" text-anchor="middle">YARDIMCI TESİSLER (UTIL-101..401)</text>
-        <text x="900" y="458" fill="#94a3b8" font-size="6.5" text-anchor="middle">Kullanım Gazı ≥1485 Sm³/h · Hava ≥25 m³ (-40°C)</text>
-      </g>
-
-      <!-- Station By-Pass Non-Slam Check (§5.13: Cooler sonrası, USM öncesi Discharge ↔ Suction) -->
-      <g class="station-equip-group" data-equip-key="station_bypass_valve">
-        <path d="M 970 260 L 970 24 L 188 24 L 188 112" fill="none" stroke="#a855f7" stroke-width="3" stroke-dasharray="5 3" stroke-linejoin="round" />
-        <polygon points="586,17 586,31 572,24" fill="#a855f7" stroke="#ffffff" stroke-width="1" />
-        <text x="580" y="13" fill="#c084fc" font-size="7.5" font-weight="700" text-anchor="middle">İSTASYON BY-PASS &amp; NON-SLAM ÇEKVALF (NRV-BP-101 • 4500 §5.13)</text>
-      </g>
-
-      <!-- Ultrasonic Flow Meter Skid (USM-101 • 4500 §5.9) & Station Discharge Side Valve (SV-OUT • 4500 §5.4) -->
-      <g class="station-equip-group" data-equip-key="ultrasonic_meter">
-        <rect x="1004" y="246" width="24" height="28" rx="4" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8" />
-        <text x="1016" y="263" fill="#38bdf8" font-size="7" font-weight="700" text-anchor="middle">USM</text>
-      </g>
-      <g class="station-equip-group" data-equip-key="station_discharge_valve">
-        <circle cx="1038" cy="260" r="8.5" fill="#0f172a" stroke="#ef4444" stroke-width="2" />
-        <path d="M 1033 255 L 1043 265 M 1043 255 L 1033 265" stroke="#ef4444" stroke-width="2" />
-        <text x="1038" y="282" fill="#f87171" font-size="7" font-weight="700" text-anchor="middle">SV-OUT</text>
-      </g>
-
-      <!-- ══════════════════ 8. PIG LAUNCHER & MAINLINE DISCHARGE (X: 1040 - 1160) ══════════════════ -->
-      <g class="station-equip-group" data-equip-key="pig_launcher">
-        <line x1="990" y1="260" x2="1050" y2="260" stroke="#10b981" stroke-width="8" />
-        
-        <!-- Pig Launcher Barrel -->
-        <rect x="1050" y="235" width="60" height="50" rx="14" fill="#334155" stroke="#10b981" stroke-width="2" />
-        <line x1="1050" y1="235" x2="1050" y2="285" stroke="#10b981" stroke-width="3" />
-        <path d="M 1050 245 L 1043 260 L 1050 275 Z" fill="#10b981" />
-        <text x="1080" y="260" fill="#ffffff" font-size="8" font-weight="700" text-anchor="middle">PIG-L</text>
-        <text x="1080" y="272" fill="#6ee7b7" font-size="7" font-weight="600" text-anchor="middle">${escapeHtml(pigLauncherBarrel)}</text>
-        <text x="1080" y="298" fill="var(--color-text-secondary)" font-size="8" text-anchor="middle">Pig Atıcı Kovan</text>
-
-        <!-- Mainline Out -->
-        <line x1="1110" y1="260" x2="1170" y2="260" stroke="#10b981" stroke-width="8" stroke-linecap="round" />
-        <line x1="1110" y1="260" x2="1170" y2="260" stroke="#ecfdf5" stroke-width="3" class="station-flow-fast" />
-        <text x="1165" y="232" fill="#10b981" font-size="10" font-weight="700" text-anchor="end">${escapeHtml(dischargeNps)}" ANA HAT BASMA</text>
-        <text x="1165" y="280" fill="var(--color-text-secondary)" font-size="9" text-anchor="end">${eq.air_coolers.outlet_temp_c}°C • ${n8Pres} bar</text>
-      </g>
-
-      <!-- Mainline Discharge Transmitters -->
-      ${renderIsaBubble(1090, 180, 1090, 260, "PT", "401", n8Pres, "bar", "#10b981")}
-      ${renderIsaBubble(1140, 180, 1140, 260, "FT", "401", sm.total_mass_flow_kgs.toFixed(1), "kg/s", "#10b981")}
-
-    </svg>
-  `;
-}
-
-/**
- * Renders dynamic Cyclone Separators with LCV drain lines to condensate tank.
- */
-function renderDynamicCyclonesSvg(count, info) {
-  const startY = 140;
-  const spacing = count > 1 ? 260 / (count - 1) : 0;
-
-  let svg = `<g class="station-equip-group" data-equip-key="cyclones">`;
-  for (let i = 0; i < count; i++) {
-    const y = count === 1 ? 270 : startY + i * spacing;
-    const isSpare = i === count - 1;
-
-    svg += `
-      <!-- Header to Cyclone Line -->
-      <path d="M 196 ${y} L 225 ${y}" fill="none" stroke="#0ea5e9" stroke-width="4" />
-      <path d="M 196 ${y} L 225 ${y}" fill="none" stroke="#bae6fd" stroke-width="1.5" class="station-flow-line" />
-
-      <!-- Cyclone Vertical Vessel Body with cone bottom + below-barrel Horizontal Blow-Flask -->
-      <rect x="225" y="${y - 22}" width="24" height="28" rx="4" fill="#1e293b" stroke="${isSpare ? '#94a3b8' : '#0ea5e9'}" stroke-width="1.5" />
-      <polygon points="225,${y + 6} 249,${y + 6} 237,${y + 18}" fill="#1e293b" stroke="${isSpare ? '#94a3b8' : '#0ea5e9'}" stroke-width="1.5" />
-      <!-- Dual separate instrument level bottles (LG/LT/LSH/LSL) -->
-      <line x1="221" y1="${y + 2}" x2="221" y2="${y + 22}" stroke="#38bdf8" stroke-width="1.2" />
-      <line x1="253" y1="${y + 2}" x2="253" y2="${y + 22}" stroke="#38bdf8" stroke-width="1.2" />
-      <!-- Horizontal Blow-Flask + >=2°C heat tracing band -->
-      <rect x="224" y="${y + 22}" width="26" height="10" rx="4" fill="#0f172a" stroke="#f97316" stroke-width="1.2" />
-
-      <!-- Auto LCV & Manual dump drain lines to Condensate Tank -->
-      <line x1="237" y1="${y + 32}" x2="237" y2="${y + 42}" stroke="#f97316" stroke-width="1.5" />
-      <circle cx="237" cy="${y + 42}" r="3" fill="#b45309" />
-      <path d="M 237 ${y + 45} L 237 465" fill="none" stroke="#92400e" stroke-width="1" stroke-dasharray="2 2" />
-
-      <!-- Swirl icon inside -->
-      <path d="M 233 ${y - 10} Q 237 ${y - 14} 241 ${y - 10} Q 237 ${y - 6} 233 ${y - 2}" fill="none" stroke="#38bdf8" stroke-width="1" />
-      
-      <text x="237" y="${y}" fill="#ffffff" font-size="7" font-weight="700" text-anchor="middle">S-${i + 1}</text>
-      <text x="237" y="${y + 54}" fill="var(--color-text-secondary)" font-size="7" text-anchor="middle">
-        ${isSpare ? 'Yedek' : `${info.flow_per_unit_kgs} k/s`}
-      </text>
-
-      <!-- Cyclone to Intermediate Header Line -->
-      <path d="M 249 ${y} L 270 ${y}" fill="none" stroke="#2563eb" stroke-width="4" />
-    `;
-  }
-  svg += `
-    <text x="237" y="100" fill="#0ea5e9" font-size="8" font-weight="700" text-anchor="middle">MFS SİKLON (${count})</text>
-    <text x="237" y="110" fill="#f97316" font-size="6.5" font-weight="700" text-anchor="middle">≥8µm %100 · Blow-Flask</text>
-  </g>`;
-  return svg;
-}
-
-/**
- * Renders dynamic Cartridge Filters with LCV drain lines to condensate tank.
- */
-function renderDynamicFiltersSvg(count, info) {
-  const startY = 150;
-  const spacing = count > 1 ? 240 / (count - 1) : 0;
-
-  let svg = `<g class="station-equip-group" data-equip-key="cartridge_filters">`;
-  for (let i = 0; i < count; i++) {
-    const y = count === 1 ? 270 : startY + i * spacing;
-    const isSpare = i === count - 1;
-
-    svg += `
-      <!-- Inter-header to Filter Line -->
-      <path d="M 282 ${y} L 305 ${y}" fill="none" stroke="#2563eb" stroke-width="4" />
-
-      <!-- Filter Vessel (Horizontal Capsule with internal hatched cartridge + QOC + Blow-Flask >= 2 °C) -->
-      <rect x="305" y="${y - 16}" width="34" height="24" rx="7" fill="#1e293b" stroke="${isSpare ? '#94a3b8' : '#2563eb'}" stroke-width="1.5" />
-      <line x1="308" y1="${y - 14}" x2="308" y2="${y + 6}" stroke="#fbbf24" stroke-width="2" />
-      <line x1="316" y1="${y - 12}" x2="316" y2="${y + 4}" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="2 2" />
-      <line x1="324" y1="${y - 12}" x2="324" y2="${y + 4}" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="2 2" />
-      <rect x="311" y="${y + 10}" width="22" height="8" rx="3" fill="#0f172a" stroke="#f97316" stroke-width="1.1" />
-
-      <!-- Bottom drain line to condensate tank -->
-      <path d="M 322 ${y + 18} L 322 465" fill="none" stroke="#92400e" stroke-width="1" stroke-dasharray="2 2" />
-
-      <text x="322" y="${y - 2}" fill="#ffffff" font-size="7" font-weight="700" text-anchor="middle">F-${i + 1}</text>
-      <text x="322" y="${y + 27}" fill="var(--color-text-secondary)" font-size="6.5" text-anchor="middle">
-        ${isSpare ? 'Yedek · QOC' : `${info.flow_per_unit_kgs} k/s`}
-      </text>
-
-      <!-- Filter to Comp Suction Header Line -->
-      <path d="M 339 ${y} L 360 ${y}" fill="none" stroke="#1d4ed8" stroke-width="4" />
-      <path d="M 339 ${y} L 360 ${y}" fill="none" stroke="#93c5fd" stroke-width="1.5" class="station-flow-line" />
-    `;
-  }
-  svg += `
-    <text x="322" y="100" fill="#2563eb" font-size="8" font-weight="700" text-anchor="middle">CFS KARTUŞ (${count})</text>
-    <text x="322" y="110" fill="#38bdf8" font-size="6.5" font-weight="700" text-anchor="middle">≥3µm %99.8 · QOC</text>
-  </g>`;
-  return svg;
-}
-
-/**
- * Renders dynamic Turbo-Compressor Train Units with Individual Anti-Surge Loops.
- */
-function renderDynamicCompressorTrainsSvg(count, info) {
-  const startY = 160;
-  const spacing = count > 1 ? 230 / (count - 1) : 0;
-
-  let svg = `<g class="station-equip-group" data-equip-key="turbo_compressors">`;
-  for (let i = 0; i < count; i++) {
-    const y = count === 1 ? 270 : startY + i * spacing;
-    const isSpare = i === count - 1;
-
-    svg += `
-      <!-- Train Suction Line from Header + Dual Series Ball Valves (MOV <=30s + Manual) + Temp Startup Strainer -->
-      <path d="M 374 ${y} L 430 ${y}" fill="none" stroke="#1d4ed8" stroke-width="5" />
-      <path d="M 374 ${y} L 430 ${y}" fill="none" stroke="#93c5fd" stroke-width="1.5" class="${isSpare ? '' : 'station-flow-line'}" />
-      <rect x="383" y="${y - 4}" width="7" height="8" rx="1" fill="#0f172a" stroke="#38bdf8" stroke-width="1" />
-      <rect x="395" y="${y - 4}" width="7" height="8" rx="1" fill="#0f172a" stroke="#94a3b8" stroke-width="1" />
-      <polygon points="416,${y - 4} 424,${y} 416,${y + 4}" fill="#f97316" />
-
-      <!-- Centrifugal Compressor Casing + DGS -->
-      <rect x="430" y="${y - 18}" width="38" height="36" rx="6" fill="#1e3a8a" stroke="${isSpare ? '#94a3b8' : '#3b82f6'}" stroke-width="2" />
-      <path d="M 438 ${y - 10} L 460 ${y - 14} L 460 ${y + 14} L 438 ${y + 10} Z" fill="#2563eb" opacity="0.8" />
-      <rect x="434" y="${y + 10}" width="12" height="6" rx="1" fill="#06b6d4" />
-      <text x="449" y="${y + 3}" fill="#ffffff" font-size="8" font-weight="700" text-anchor="middle">CMP-${i + 1}</text>
-
-      <!-- Shaft Coupling -->
-      <rect x="468" y="${y - 4}" width="12" height="8" fill="#64748b" />
-
-      <!-- Gas Turbine Driver (GT) + Self-Cleaning Air Intake & Lube Oil Cooler -->
-      <rect x="480" y="${y - 20}" width="54" height="40" rx="4" fill="#78350f" stroke="${isSpare ? '#94a3b8' : '#f59e0b'}" stroke-width="2" />
-      <rect x="520" y="${y - 30}" width="10" height="10" fill="#475569" stroke="#94a3b8" />
-      <rect x="486" y="${y + 14}" width="16" height="6" rx="1" fill="#475569" stroke="#38bdf8" stroke-width="0.8" />
-      <text x="507" y="${y + 3}" fill="#fef3c7" font-size="8" font-weight="700" text-anchor="middle">GT-${i + 1}</text>
-      <text x="507" y="${y + 13}" fill="#fef3c7" font-size="6" text-anchor="middle">${info.power_per_unit_kw} kW</text>
-
-      <!-- Discharge Line from Compressor + Non-Slam Check + Dual Series Isolation Valves -->
-      <path d="M 449 ${y - 18} L 449 ${y - 28} L 710 ${y - 28} L 710 ${y} L 750 ${y}" fill="none" stroke="#dc2626" stroke-width="5" />
-      <path d="M 449 ${y - 18} L 449 ${y - 28} L 710 ${y - 28} L 710 ${y} L 750 ${y}" fill="none" stroke="#fca5a5" stroke-width="1.5" class="${isSpare ? '' : 'station-flow-fast'}" />
-      <polygon points="675,${y - 32} 685,${y - 28} 675,${y - 24}" fill="#dc2626" />
-      <rect x="690" y="${y - 32}" width="6" height="8" rx="1" fill="#0f172a" stroke="#ef4444" stroke-width="1" />
-      <rect x="699" y="${y - 32}" width="6" height="8" rx="1" fill="#0f172a" stroke="#94a3b8" stroke-width="1" />
-
-      <!-- ═════ DEDICATED ANTI-SURGE RECYCLE LOOP (HOT GAS) ═════ -->
-      <!-- Taps off before check valve (X=660), ASV + downstream check & shutoff (Özel §4.8) -->
-      <path d="M 660 ${y - 28} L 660 ${y + 24} L 405 ${y + 24} L 405 ${y}" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linejoin="round" />
-      
-      <!-- Anti-Surge Valve (ASV) + Downstream Check/Block -->
-      <circle cx="560" cy="${y + 24}" r="8" fill="#334155" stroke="#f59e0b" stroke-width="1.5" />
-      <path d="M 555 ${y + 20} L 565 ${y + 28} M 565 ${y + 20} L 555 ${y + 28}" stroke="#f59e0b" stroke-width="1.5" />
-      <rect x="557" y="${y + 11}" width="6" height="5" fill="#f59e0b" />
-      <polygon points="518,${y + 21} 525,${y + 24} 518,${y + 27}" fill="#f59e0b" />
-      <rect x="502" y="${y + 20}" width="7" height="8" rx="1" fill="#0f172a" stroke="#f59e0b" stroke-width="0.9" />
-      <text x="560" y="${y + 38}" fill="#f59e0b" font-size="7" font-weight="600" text-anchor="middle">ASV-${i + 1} (${escapeHtml(info.anti_surge_valve_size_in)}")</text>
-
-      <!-- Train Status Label -->
-      <text x="449" y="${y + 34}" fill="${isSpare ? '#94a3b8' : '#38bdf8'}" font-size="8" font-weight="600" text-anchor="middle">
-        ${isSpare ? 'Yedek Tren (Standby)' : `Tren ${i + 1} (Aktif)`}
-      </text>
-    `;
-  }
-  svg += `</g>
-    <g class="station-equip-group" data-equip-key="fuel_gas">
-      <path d="M 367 130 L 367 86 L 450 86" fill="none" stroke="#14b8a6" stroke-width="2" stroke-dasharray="3 2" />
-      <rect x="450" y="72" width="128" height="28" rx="5" fill="#0f172a" stroke="#14b8a6" stroke-width="1.5" />
-      <text x="514" y="84" fill="#2dd4bf" font-size="7.5" font-weight="700" text-anchor="middle">FG-101 YAKIT GAZI SKİDİ</text>
-      <text x="514" y="94" fill="#94a3b8" font-size="6.5" text-anchor="middle">1 µm + 20 °C · CFS Sonrası / Soğutucu Öncesi</text>
-    </g>`;
-  return svg;
-}
-
-/**
- * Renders dynamic Fin-Fan Air Coolers with rotating fan blade graphics.
- */
-function renderDynamicCoolersSvg(count, info) {
-  let svg = `<g class="station-equip-group" data-equip-key="air_coolers">`;
-  const startX = 815;
-  const bayWidth = 36;
-  const bayGap = 8;
-
-  for (let i = 0; i < count; i++) {
-    const x = startX + i * (bayWidth + bayGap);
-    svg += `
-      <!-- Cooler Bay Structure -->
-      <rect x="${x}" y="220" width="${bayWidth}" height="80" rx="4" fill="#0f172a" stroke="#10b981" stroke-width="1.5" />
-      
-      <!-- Fin Tubes Graphic -->
-      <line x1="${x + 4}" y1="230" x2="${x + bayWidth - 4}" y2="230" stroke="#6ee7b7" stroke-width="2" />
-      <line x1="${x + 4}" y1="238" x2="${x + bayWidth - 4}" y2="238" stroke="#6ee7b7" stroke-width="2" />
-      
-      <!-- Fan Shroud & Spinning Fan Blade -->
-      <circle cx="${x + bayWidth / 2}" cy="265" r="14" fill="#1e293b" stroke="#10b981" stroke-width="1" />
-      <g class="station-fan-blade" style="transform-origin: ${x + bayWidth / 2}px 265px;">
-        <ellipse cx="${x + bayWidth / 2}" cy="265" rx="12" ry="3" fill="#34d399" opacity="0.8" />
-        <ellipse cx="${x + bayWidth / 2}" cy="265" rx="3" ry="12" fill="#34d399" opacity="0.8" />
-      </g>
-      <circle cx="${x + bayWidth / 2}" cy="265" r="3" fill="#ffffff" />
-
-      <text x="${x + bayWidth / 2}" y="315" fill="var(--color-text-secondary)" font-size="7" text-anchor="middle">Bay ${i + 1}</text>
-    `;
-  }
-
-  svg += `
-    <text x="${startX + (count * 44) / 2}" y="208" fill="#10b981" font-size="9" font-weight="700" text-anchor="middle">
-      HAVA SOĞUTUCULARI (${count} Bay • ${info.total_heat_duty_mw} MWth)
-    </text>
-  </g>`;
-  return svg;
 }
 
 /**
@@ -2622,6 +2089,12 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
     `;
   }
 
+  const teardownBtn = TEARDOWN_EQUIP_KEYS.has(key)
+    ? `<div style="margin-top: 10px; display: flex; justify-content: flex-end;">
+         <button type="button" id="btn-inspector-open-teardown" class="btn btn-sm btn-primary" style="font-size: 10.5px;">${escapeHtml(t("btn_open_teardown", lang))}</button>
+       </div>`
+    : "";
+
   return `
     <div class="station-inspector-card${viewMode !== "2d" ? " station-inspector-docked" : ""}">
       <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--color-border); padding-bottom: 8px; margin-bottom: 10px;">
@@ -2629,6 +2102,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <button id="btn-close-inspector" class="btn btn-sm btn-icon" style="padding: 2px;" aria-label="${escapeHtml(t("station_inspector_close", lang))}" title="${escapeHtml(t("station_inspector_close", lang))}">${icon("x", 12)}</button>
       </div>
       ${content}
+      ${teardownBtn}
     </div>
   `;
 }

@@ -165,8 +165,9 @@ Sonuç anlamları:
 ## 6. Kaynak sahipliği
 
 - Bu skill ürün kodunu değiştirmez. Bulgu `fail` ise sorumlu ajana yönlendir:
-  `kasp-ui-agent` (web UI), `kasp-core-agent` (hesap), `kasp-data-agent`
-  (DB/rapor), `kasp-qa-agent` (test).
+  `kasp-web-agent` (web UI / 3D / 2D P&ID), `kasp-backend-agent` (servis / API / entegrasyon),
+  `kasp-ui-agent` (PyQt5 masaüstü), `kasp-core-agent` (termodinamik çekirdek),
+  `kasp-data-agent` (DB/rapor), `kasp-qa-agent` (test).
 - Düzeltme sonrası aynı komut yeniden çalıştırılır; yeni kanıt eklenir,
   eski kanıt silinmez.
 - Kullanıcı istemeden ürün düzeltmesi yapılmaz.

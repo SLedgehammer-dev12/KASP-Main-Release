@@ -653,9 +653,13 @@ class ThermodynamicSolver:
             health_reasons.append(f"Beklenmedik yüksek sıkıştırılabilirlik faktörü Z={state.Z:.4f}")
             logger.warning(f"⚠️ Olağandışı yüksek Z faktörü: {state.Z:.4f} (P={P_pa/1e5:.1f} bar, T={T_k-273.15:.1f}°C)")
         
-        if state.phase in ('liquid', 'two-phase', 'supercritical'):
+        if state.phase in ('liquid', 'two-phase'):
             thermo_health = "CRITICAL"
-            health_reasons.append("Akışkan sıvı, iki faz veya yoğun süperkritik bölgeye girdi (faz ayrışması riski)")
+            health_reasons.append("Akışkan sıvı veya iki faz bölgesine girdi (yoğuşma/faz ayrışması riski)")
+        elif state.phase == 'supercritical':
+            if thermo_health == "HEALTHY":
+                thermo_health = "WARNING"
+            health_reasons.append("Akışkan yoğun süperkritik tek faz bölgesinde (gerçek gaz etkileri yüksek)")
 
         # Fallback/ideal yaklasimla uretilen durumlar saglikta isaretlenir (P0-5)
         if state.raw_props.get('fallback', False):
@@ -1451,7 +1455,10 @@ class ThermodynamicSolver:
         if Z < 0.3:
             phase_str = 'liquid'
             
-        speed_of_sound = self._speed_of_sound(k, P_pa, density)
+        try:
+            speed_of_sound = float(state_ccp.speed_of_sound().to('m/s').magnitude)
+        except Exception:
+            speed_of_sound = self._speed_of_sound(k, P_pa, density)
         
         mu_est = self._estimate_real_gas_viscosity(T_k, density, MW_g_mol, ids=ids, zs=zs)
         return self._build_state(
@@ -1974,7 +1981,14 @@ class ThermodynamicSolver:
         except Exception as e:
             logger.warning("NeqSim setMixingRule(2) başarısız; varsayılan mixing rule ile devam: %s", e)
         system.init(0)
-        system.init(1)
+        try:
+            import jpype as _jp
+            ThermodynamicOperations = _jp.JClass("neqsim.thermodynamicoperations.ThermodynamicOperations")
+            ThermodynamicOperations(system).TPflash()
+            system.initPhysicalProperties()
+        except Exception as e:
+            logger.debug("NeqSim TPflash/initPhysicalProperties fallback to init(1): %s", e)
+            system.init(1)
 
         # Yakınsama kontrolü — yakınsamadıysa sonuç güvenilmez, açıkça uyar
         neqsim_solved = True
@@ -2001,16 +2015,23 @@ class ThermodynamicSolver:
             phase = system.getPhase(0)
 
         molar_mass = float(phase.getMolarMass())  # kg/mol
-        # NeqSim: getEnthalpy/getEntropy/getCp molar (J/mol) -> mass basis
-        H_molar = float(phase.getEnthalpy())
-        S_molar = float(phase.getEntropy())
-        Cp_molar = float(phase.getCp())
-        Cv_molar = float(phase.getCv())
+        try:
+            phase_moles = float(phase.getNumberOfMolesInPhase())
+            if phase_moles <= 0.0:
+                phase_moles = 1.0
+        except Exception:
+            phase_moles = 1.0
+        mass_denom = phase_moles * molar_mass
+        # NeqSim: getEnthalpy/getEntropy/getCp scale with phase mole count -> divide by total phase mass
+        H_total = float(phase.getEnthalpy())
+        S_total = float(phase.getEntropy())
+        Cp_total = float(phase.getCp())
+        Cv_total = float(phase.getCv())
         # mass basis
-        H = H_molar / molar_mass if molar_mass > 0 else H_molar * 1000.0
-        S = S_molar / molar_mass if molar_mass > 0 else S_molar * 1000.0
-        Cp = Cp_molar / molar_mass if molar_mass > 0 else Cp_molar
-        Cv = Cv_molar / molar_mass if molar_mass > 0 else Cv_molar
+        H = H_total / mass_denom if mass_denom > 0 else H_total * 1000.0
+        S = S_total / mass_denom if mass_denom > 0 else S_total * 1000.0
+        Cp = Cp_total / mass_denom if mass_denom > 0 else Cp_total
+        Cv = Cv_total / mass_denom if mass_denom > 0 else Cv_total
 
         density = float(phase.getDensity())
         Z = float(phase.getZ())

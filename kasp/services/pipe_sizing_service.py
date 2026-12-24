@@ -172,8 +172,12 @@ class PipeSizingService:
                     mu_val = float(raw_mu) if raw_mu is not None and math.isfinite(float(raw_mu)) and float(raw_mu) > 0 else None
                     c_raw = getattr(st, "speed_of_sound", None)
                     c_val = float(c_raw) if c_raw is not None and math.isfinite(float(c_raw)) and float(c_raw) > 0 else None
-                    k_raw = getattr(st, "k", None)
-                    k_val = float(k_raw) if k_raw is not None and math.isfinite(float(k_raw)) and float(k_raw) > 0 else None
+                    k_s_raw = getattr(st, "k_s", None)
+                    if k_s_raw is not None and math.isfinite(float(k_s_raw)) and 1.0 < float(k_s_raw) <= 2.5:
+                        k_val = float(k_s_raw)
+                    else:
+                        k_raw = getattr(st, "k", None)
+                        k_val = float(k_raw) if k_raw is not None and math.isfinite(float(k_raw)) and float(k_raw) > 0 else None
                     state_cache[key] = (rho_val, mu_val, z_val, c_val, k_val)
                 except Exception:
                     state_cache[key] = (None, None, None, None, None)

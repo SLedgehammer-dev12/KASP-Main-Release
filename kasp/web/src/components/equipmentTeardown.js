@@ -125,6 +125,34 @@ function infoRows(key, ctx, lang = "tr") {
     }
     return rows;
   }
+  if (key === "turbo_compressors") {
+    const tc = eq.turbo_compressors || {};
+    return [
+      [isEn ? "Equipment" : "Ekipman", `CMP/GT · API 617 / API 616`],
+      [isEn ? "Power per unit" : "Ünite gücü", `${tc.power_per_unit_kw ?? "-"} kW`],
+      [isEn ? "Configuration" : "Konfigürasyon", `${tc.operating_count ?? 2} ${isEn ? "duty" : "aktif"} + 1 ${isEn ? "standby" : "yedek"}`],
+      [isEn ? "Dry gas seal" : "Kuru gaz salmastra", "API 692 Tandem · 1 µm duplex"],
+      [isEn ? "Anti-surge valve" : "Anti-surge vanası", `${tc.anti_surge_valve_size_in ?? '10"'}`],
+    ];
+  }
+  if (key === "anti_surge") {
+    const tc = eq.turbo_compressors || {};
+    return [
+      [isEn ? "Equipment" : "Ekipman", `ASV · ${tc.anti_surge_valve_size_in ?? '10"'} Globe Control`],
+      [isEn ? "Fail-safe action" : "Emniyet konumu", "FO (Fail-Open, <0.8 s)"],
+      [isEn ? "Trim type" : "Trim tipi", isEn ? "Multi-stage low-noise cage" : "Çok kademeli düşük gürültü kafes"],
+      [isEn ? "Control loop" : "Kontrol döngüsü", "UIC-201 (Anti-Surge Controller)"],
+    ];
+  }
+  if (key === "safety_relief") {
+    const sr = eq.safety_relief_and_blowdown || {};
+    return [
+      [isEn ? "Equipment" : "Ekipman", "PSV-101A/B · API 520 / API 526"],
+      [isEn ? "Set pressure" : "Ayar basıncı", `${sr.psv_set_pressure_bar ?? "-"} bar(g)`],
+      [isEn ? "Duty / total count" : "Aktif / toplam adet", `${sr.psv_duty_count ?? 1} / ${sr.psv_count ?? 2}`],
+      [isEn ? "Standard" : "Standart", "ASME VIII / API 520 Part I"],
+    ];
+  }
   return [[isEn ? "Equipment" : "Ekipman", String(key)]];
 }
 
@@ -199,6 +227,8 @@ export function openEquipmentTeardown(key, context = {}) {
             <label id="kt-slider-label" for="kt-explode" style="font-size:10px;font-weight:800;color:#94a3b8;letter-spacing:.08em;">${escapeHtml(t("teardown_slider_label", currentLang))}</label>
             <input id="kt-explode" type="range" min="0" max="1" step="0.01" value="0.35" aria-label="${escapeHtml(t("teardown_slider_label", currentLang))}" style="flex:1;min-width:120px;accent-color:#38bdf8;" />
             <span id="kt-explode-pct" class="tabular-nums" style="font-size:11px;font-weight:700;color:#38bdf8;font-family:var(--font-mono,monospace);min-width:34px;text-align:right;">%35</span>
+            <label for="kt-clip-slider" style="font-size:9.5px;font-weight:700;color:#94a3b8;">${currentLang === "en" ? "CLIP" : "KESİT"}</label>
+            <input id="kt-clip-slider" type="range" min="-6" max="6" step="0.1" value="6" aria-label="Section clip" style="width:76px;accent-color:#fbbf24;" />
             <button id="kt-explode-btn" type="button" class="kt-ctrl" style="background:#0284c7;border-color:#38bdf8;color:#fff;display:inline-flex;align-items:center;gap:5px;">${uiIcon("layers", 13)} <span>${escapeHtml(t("teardown_btn_explode", currentLang))}</span></button>
             <button id="kt-assemble-btn" type="button" class="kt-ctrl" style="display:inline-flex;align-items:center;gap:5px;">${uiIcon("cube", 13)} <span>${escapeHtml(t("teardown_btn_assemble", currentLang))}</span></button>
             <button id="kt-rotate-btn" type="button" class="kt-ctrl" aria-pressed="true" style="background:rgba(56,189,248,.15);border-color:#38bdf8;color:#bae6fd;display:inline-flex;align-items:center;gap:5px;"></button>
@@ -246,6 +276,11 @@ export function openEquipmentTeardown(key, context = {}) {
   }
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.localClippingEnabled = true;
+  const clipPlane = THREE.Plane ? new THREE.Plane(new THREE.Vector3(-1, 0, 0), 6.0) : null;
+  if (clipPlane) {
+    renderer.clippingPlanes = [clipPlane];
+  }
   viewer.appendChild(renderer.domElement);
   renderer.domElement.style.width = "100%";
   renderer.domElement.style.height = "100%";
@@ -787,9 +822,105 @@ export function openEquipmentTeardown(key, context = {}) {
     if (controls) controls.target.set(0, 1.85, 0);
   };
 
+  const buildTurboCompressor = () => {
+    const baseSkid = makeMesh(new THREE.BoxGeometry(8.2, 0.5, 3.8), matBlue, [0, 0.25, 0]);
+    addPart("Çelik Şase (Baseplate)", "API 617 / API 616 yapısal I-profil şase; türbin, kaplin ve kompresörü rijit hizalar.", baseSkid, [0, -0.9, 0], [0, 0.3, 1.9], "#2d6fa8");
+
+    const barrel = new THREE.Group();
+    barrel.add(makeMesh(new THREE.CylinderGeometry(1.35, 1.35, 3.2, 24), matGhostShell, [-2.2, 2.0, 0], [0, 0, Math.PI / 2]));
+    barrel.add(makeMesh(new THREE.CylinderGeometry(1.42, 1.42, 0.26, 24), matShellDark, [-3.85, 2.0, 0], [0, 0, Math.PI / 2]));
+    barrel.add(makeMesh(new THREE.CylinderGeometry(1.42, 1.42, 0.26, 24), matShellDark, [-0.55, 2.0, 0], [0, 0, Math.PI / 2]));
+    addPart("Santrifüj Basınç Namlu Gövdesi", "API 617 radyal bölünmeli (barrel) basınç gövdesi ve shear-ring uç kapakları.", barrel, [0, 1.8, 0], [-2.2, 3.3, 0], "#94a3b8");
+
+    const rotor = new THREE.Group();
+    rotor.add(makeMesh(new THREE.CylinderGeometry(0.18, 0.18, 3.6, 16), matYellow, [-2.2, 2.0, 0], [0, 0, Math.PI / 2]));
+    [-3.1, -2.5, -1.9, -1.3].forEach((ix) => {
+      rotor.add(makeMesh(new THREE.CylinderGeometry(0.88, 0.96, 0.22, 20), matInternal, [ix, 2.0, 0], [0, 0, Math.PI / 2]));
+    });
+    addPart("Çok Kademeli Rotor & Çarklar", "Yüksek hızlı mil ve 4 kademeli kapalı santrifüj çark (impeller) demeti.", rotor, [-1.8, 0, 1.8], [-2.2, 2.0, 0.9], "#38bdf8");
+
+    const dgs = new THREE.Group();
+    [-3.55, -0.85].forEach((dx) => {
+      dgs.add(makeMesh(new THREE.CylinderGeometry(0.48, 0.48, 0.28, 18), matCopper, [dx, 2.0, 0], [0, 0, Math.PI / 2]));
+    });
+    addPart("Kuru Gaz Salmastralar (API 692)", "Tandem SiC/Karbon kuru gaz salmastra kartuşları ve ikincil sızdırmazlık halkaları.", dgs, [-1.2, 0.6, -2.0], [-3.5, 2.4, 0], "#f97316");
+
+    const coupling = makeMesh(new THREE.CylinderGeometry(0.42, 0.42, 0.9, 16), matYellow, [0.05, 2.0, 0], [0, 0, Math.PI / 2]);
+    addPart("Esnek Kaplin & Muhafaza", "Türbin-kompresör tork iletim kaplini ve sarı güvenlik muhafazası.", coupling, [0, 1.1, 0], [0.05, 2.4, 0], "#facc15");
+
+    const gt = new THREE.Group();
+    gt.add(makeMesh(new THREE.CylinderGeometry(1.15, 1.25, 3.8, 22), matShellDark, [2.4, 2.0, 0], [0, 0, Math.PI / 2]));
+    gt.add(makeMesh(new THREE.CylinderGeometry(0.65, 0.65, 1.2, 16), matGreen, [4.5, 2.0, 0], [0, 0, Math.PI / 2]));
+    addPart("Gaz Türbini Tahrik Ünitesi", "Eksenel kompresör, yanma odası ve güç türbininden oluşan ana tahrik modülü.", gt, [1.8, 0, 0], [2.4, 3.1, 0], "#10b981");
+
+    camera.position.set(8.6, 5.8, 9.6);
+    if (controls) controls.target.set(0, 1.8, 0);
+  };
+
+  const buildAntiSurgeValve = () => {
+    const body = new THREE.Group();
+    body.add(makeMesh(new THREE.SphereGeometry(1.25, 20, 16), matGhostShell, [0, 1.8, 0]));
+    [-1.55, 1.55].forEach((fx) => {
+      body.add(makeMesh(new THREE.CylinderGeometry(0.68, 0.68, 1.0, 18), matShellDark, [fx, 1.8, 0], [0, 0, Math.PI / 2]));
+      body.add(makeMesh(new THREE.CylinderGeometry(1.02, 1.02, 0.22, 18), matBlue, [fx + (fx > 0 ? 0.52 : -0.52), 1.8, 0], [0, 0, Math.PI / 2]));
+    });
+    addPart("Globe Vana Gövdesi (Flanşlı)", "Yüksek basınçlı anti-surge kontrol vanası ana döküm gövdesi ve uç flanşları.", body, [0, -0.7, 0], [0, 1.3, 1.1], "#94a3b8");
+
+    const cage = new THREE.Group();
+    cage.add(makeMesh(new THREE.CylinderGeometry(0.62, 0.62, 1.35, 18, 1, true), matCopper, [0, 1.8, 0]));
+    addPart("Çok Kademeli Düşük Gürültü Kafes Trim", "Basınç düşümünü kademelendirip kavitasyon/AIV gürültüsünü önleyen delikli kafes.", cage, [0, 0.4, 1.7], [0.6, 1.8, 0.5], "#f97316");
+
+    const plug = new THREE.Group();
+    plug.add(makeMesh(new THREE.CylinderGeometry(0.45, 0.52, 0.85, 16), matInternal, [0, 1.9, 0]));
+    plug.add(makeMesh(new THREE.CylinderGeometry(0.11, 0.11, 2.3, 12), matYellow, [0, 3.1, 0]));
+    addPart("Vana Plug & Paslanmaz Mil", "Akış kesitini hızlı açma (<0.8 s) ile kontrol eden plug ve tahrik mili.", plug, [0, 1.6, 0], [0, 2.8, 0], "#38bdf8");
+
+    const act = new THREE.Group();
+    act.add(makeMesh(new THREE.CylinderGeometry(1.15, 1.15, 0.45, 22), matBlue, [0, 4.35, 0]));
+    act.add(makeMesh(new THREE.CylinderGeometry(0.55, 0.55, 0.9, 16), matDark, [0, 3.7, 0]));
+    addPart("Pnömatik Diyafram Aktüatör (FO)", "Yay-dönüşlü Fail-Open aktüatör ve acil hızlı boşaltma booster grubu.", act, [0, 2.9, 0], [0, 4.6, 0], "#2d6fa8");
+
+    const pos = makeMesh(new THREE.BoxGeometry(0.62, 0.68, 0.45), matGreen, [0.9, 3.55, 0.5]);
+    addPart("Dijital Pozisyoner & Booster", "UIC-201 anti-surge kontrolöründen gelen 4-20 mA / HART sinyaliyle çalışan pozisyoner.", pos, [1.8, 1.4, 0.8], [1.2, 3.6, 0.5], "#10b981");
+
+    camera.position.set(6.5, 5.2, 7.6);
+    if (controls) controls.target.set(0, 2.3, 0);
+  };
+
+  const buildSafetyReliefValve = () => {
+    const nozzle = new THREE.Group();
+    nozzle.add(makeMesh(new THREE.CylinderGeometry(0.85, 0.95, 1.1, 20), matBlue, [0, 0.75, 0]));
+    nozzle.add(makeMesh(new THREE.CylinderGeometry(1.15, 1.15, 0.24, 20), matShellDark, [0, 0.14, 0]));
+    addPart("Giriş Nozul & Flanş (API 526)", "Basınç kabı/kollektör bağlantısından gazı alan yüksek basınç giriş nozulu.", nozzle, [0, -0.8, 0], [0, 0.5, 1.0], "#2d6fa8");
+
+    const body = new THREE.Group();
+    body.add(makeMesh(new THREE.CylinderGeometry(0.92, 0.92, 1.5, 20), matGhostShell, [0, 2.0, 0]));
+    body.add(makeMesh(new THREE.CylinderGeometry(0.65, 0.65, 1.7, 18), matShellDark, [1.4, 2.0, 0], [0, 0, Math.PI / 2]));
+    body.add(makeMesh(new THREE.CylinderGeometry(1.02, 1.02, 0.22, 18), matCopper, [2.3, 2.0, 0], [0, 0, Math.PI / 2]));
+    addPart("90° Gövde & Çıkış Flanşı", "Tahliye gazını güvenli flare/vent başlığına yönlendiren gövde ve çıkış flanşı.", body, [1.2, 0, 0], [2.2, 2.0, 0], "#f97316");
+
+    const disc = makeMesh(new THREE.CylinderGeometry(0.58, 0.68, 0.35, 18), matInternal, [0, 1.48, 0]);
+    addPart("Sızdırmazlık Diski & Kılavuz", "Ayar basıncında açılarak tam orifis kesiti sağlayan hassas taşlanmış disk.", disc, [0, 0.7, 1.5], [0, 1.5, 0.7], "#38bdf8");
+
+    const spring = new THREE.Group();
+    for (let s = 0; s < 5; s++) {
+      spring.add(makeMesh(new THREE.TorusGeometry(0.42, 0.08, 8, 18), matYellow, [0, 2.85 + s * 0.26, 0], [Math.PI / 2, 0, 0]));
+    }
+    addPart("Kalibre Helisel Yay", "Ayar basıncını (set pressure) belirleyen ve aşırı basınçta açılmayı kontrol eden yay.", spring, [0, 1.9, 0], [0.5, 3.4, 0], "#facc15");
+
+    const bonnet = makeMesh(new THREE.CylinderGeometry(0.62, 0.85, 2.2, 20), matGhostShellDark, [0, 3.75, 0]);
+    addPart("Yay Muhafazası (Bonnet) & Pilot", "Yayı ve ayar vidasını koruyan kapalı bonnet gövdesi ve pilot algılama bağlantısı.", bonnet, [0, 3.0, 0], [0, 4.5, 0], "#64748b");
+
+    camera.position.set(6.8, 5.2, 7.6);
+    if (controls) controls.target.set(0.3, 2.2, 0);
+  };
+
   if (key === "air_coolers") buildCooler();
   else if (key === "cyclones") buildCyclone();
   else if (key === "cartridge_filters") buildFilter();
+  else if (key === "turbo_compressors") buildTurboCompressor();
+  else if (key === "anti_surge") buildAntiSurgeValve();
+  else if (key === "safety_relief") buildSafetyReliefValve();
   else buildCooler();
 
   const initialCamPos = camera.position.clone();
@@ -923,7 +1054,39 @@ export function openEquipmentTeardown(key, context = {}) {
   rotateBtn.addEventListener("click", () => {
     autoRotate = !autoRotate;
     if (controls) controls.autoRotate = autoRotate;
-    syncLocalizedUi(currentLang);
+    const clipSlider = overlay.querySelector("#kt-clip-slider");
+  if (clipSlider && clipPlane) {
+    clipSlider.addEventListener("input", () => {
+      clipPlane.constant = Number(clipSlider.value);
+    });
+  }
+
+  // Direct 3D mesh click raycasting to select parts
+  const partRaycaster = THREE.Raycaster ? new THREE.Raycaster() : null;
+  const partMouse = new THREE.Vector2();
+  let tdDownPos = { x: 0, y: 0 };
+  renderer.domElement.addEventListener("pointerdown", (ev) => {
+    tdDownPos = { x: ev.clientX || 0, y: ev.clientY || 0 };
+  });
+  renderer.domElement.addEventListener("pointerup", (ev) => {
+    if (!partRaycaster || !parts.length) return;
+    if (Math.hypot((ev.clientX || 0) - tdDownPos.x, (ev.clientY || 0) - tdDownPos.y) > 6) return;
+    const rect = renderer.domElement.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    partMouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    partMouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    partRaycaster.setFromCamera(partMouse, camera);
+    const hits = partRaycaster.intersectObjects(root.children, true);
+    if (!hits.length) return;
+    let node = hits[0].object;
+    while (node && node.parent && node.parent !== root) {
+      node = node.parent;
+    }
+    const idx = parts.findIndex((p) => p.obj === node);
+    if (idx >= 0) selectPart(idx);
+  });
+
+  syncLocalizedUi(currentLang);
   });
   overlay.querySelector("#kt-reset-btn").addEventListener("click", () => {
     setExplodeTarget(0.35);
@@ -988,6 +1151,38 @@ export function openEquipmentTeardown(key, context = {}) {
     resizeObserver.observe(viewer);
   }
   window.addEventListener("resize", resize);
+
+  const clipSlider = overlay.querySelector("#kt-clip-slider");
+  if (clipSlider && clipPlane) {
+    clipSlider.addEventListener("input", () => {
+      clipPlane.constant = Number(clipSlider.value);
+    });
+  }
+
+  // Direct 3D mesh click raycasting to select parts
+  const partRaycaster = THREE.Raycaster ? new THREE.Raycaster() : null;
+  const partMouse = new THREE.Vector2();
+  let tdDownPos = { x: 0, y: 0 };
+  renderer.domElement.addEventListener("pointerdown", (ev) => {
+    tdDownPos = { x: ev.clientX || 0, y: ev.clientY || 0 };
+  });
+  renderer.domElement.addEventListener("pointerup", (ev) => {
+    if (!partRaycaster || !parts.length) return;
+    if (Math.hypot((ev.clientX || 0) - tdDownPos.x, (ev.clientY || 0) - tdDownPos.y) > 6) return;
+    const rect = renderer.domElement.getBoundingClientRect?.();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    partMouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    partMouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    partRaycaster.setFromCamera(partMouse, camera);
+    const hits = partRaycaster.intersectObjects(root.children, true);
+    if (!hits.length) return;
+    let node = hits[0].object;
+    while (node && node.parent && node.parent !== root) {
+      node = node.parent;
+    }
+    const idx = parts.findIndex((p) => p.obj === node);
+    if (idx >= 0) selectPart(idx);
+  });
 
   syncLocalizedUi(currentLang);
   if (parts.length) selectPart(0);

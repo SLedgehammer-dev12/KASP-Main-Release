@@ -33,9 +33,13 @@ class CodebaseGraphBuilder:
         parts = path.parts
         skip_dirs = {
             ".git", ".opencode", ".pytest_cache", "__pycache__", "build", "dist",
-            ".jdk", "releases", "scratch", ".graphify"
+            ".jdk", "releases", "scratch", ".graphify", "node_modules"
         }
-        return any(d in parts for d in skip_dirs)
+        if any(d in parts for d in skip_dirs):
+            return True
+        if "vendor" in parts and "web" in parts:
+            return True
+        return False
 
     def scan_files(self):
         for ext in ("*.py",):
@@ -43,8 +47,79 @@ class CodebaseGraphBuilder:
                 if not self.should_skip(file_path):
                     self.parse_python_file(file_path)
 
+        web_src = self.root_dir / "kasp" / "web" / "src"
+        if web_src.is_dir():
+            for file_path in web_src.rglob("*.js"):
+                if not self.should_skip(file_path):
+                    self.parse_js_file(file_path)
+
         self._map_tests_to_sources()
         self._detect_sql_tables()
+
+    def parse_js_file(self, file_path: Path):
+        rel_path = str(file_path.relative_to(self.root_dir))
+        try:
+            content = file_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            return
+
+        file_node_id = f"file:{rel_path}"
+        self.nodes[file_node_id] = {
+            "type": "file",
+            "name": rel_path,
+            "path": rel_path,
+            "lang": "js",
+        }
+        self.file_to_symbols.setdefault(rel_path, [])
+
+        # ES imports: import ... from "./foo.js"
+        for m in re.finditer(r"""(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']""", content):
+            raw_spec = m.group(1)
+            if raw_spec.startswith("."):
+                resolved = (file_path.parent / raw_spec).resolve()
+                try:
+                    target_rel = str(resolved.relative_to(self.root_dir))
+                except ValueError:
+                    target_rel = raw_spec
+            else:
+                target_rel = raw_spec
+            self.edges.append({
+                "source": file_node_id,
+                "target": f"module:{target_rel}",
+                "relation": "imports_from",
+            })
+            self.import_graph[rel_path].add(target_rel)
+
+        # Exported functions/classes/consts
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            fn_m = re.match(r"^\s*export\s+(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)", line)
+            cls_m = re.match(r"^\s*export\s+(?:default\s+)?class\s+([A-Za-z_]\w*)", line)
+            cst_m = re.match(r"^\s*export\s+(?:const|let)\s+([A-Za-z_]\w*)", line)
+            if fn_m:
+                name = fn_m.group(1)
+                sym_id = f"function:{rel_path}:{name}"
+                self.nodes[sym_id] = {"type": "function", "name": name, "path": rel_path, "line": line_no}
+                self.edges.append({"source": file_node_id, "target": sym_id, "relation": "defines_function"})
+                self.file_to_symbols[rel_path].append(name)
+                self.symbol_to_file[name] = rel_path
+            elif cls_m:
+                name = cls_m.group(1)
+                sym_id = f"class:{rel_path}:{name}"
+                self.nodes[sym_id] = {"type": "class", "name": name, "path": rel_path, "line": line_no}
+                self.edges.append({"source": file_node_id, "target": sym_id, "relation": "defines_class"})
+                self.file_to_symbols[rel_path].append(name)
+                self.symbol_to_file[name] = rel_path
+            elif cst_m:
+                name = cst_m.group(1)
+                self.file_to_symbols[rel_path].append(name)
+
+        # API v1 endpoints referenced by JS
+        for ep in sorted(set(re.findall(r"/api/v1/[a-zA-Z0-9_/-]+", content))):
+            self.edges.append({
+                "source": file_node_id,
+                "target": f"api:{ep}",
+                "relation": "calls_api",
+            })
 
     def parse_python_file(self, file_path: Path):
         rel_path = str(file_path.relative_to(self.root_dir))
@@ -168,12 +243,23 @@ class CodebaseGraphBuilder:
             pass
 
     def _map_tests_to_sources(self):
-        # Map test_*.py files to modules in kasp/
+        # Map test_*.py files to modules in kasp/ (Python and Web JS)
         test_files = [f for f in self.file_to_symbols.keys() if Path(f).name.startswith("test_")]
         for tf in test_files:
             content = (self.root_dir / tf).read_text(encoding="utf-8", errors="replace")
             for rel_path in self.file_to_symbols.keys():
-                if rel_path.startswith("kasp/"):
+                if not rel_path.startswith("kasp/"):
+                    continue
+                if rel_path.endswith(".js"):
+                    file_name = Path(rel_path).name
+                    if file_name in content:
+                        self.test_mappings[rel_path].add(tf)
+                        self.edges.append({
+                            "source": f"file:{tf}",
+                            "target": f"file:{rel_path}",
+                            "relation": "tests"
+                        })
+                else:
                     mod_name = Path(rel_path).stem
                     mod_import = rel_path.replace("/", ".").replace(".py", "")
                     if mod_name in content or mod_import in content:
@@ -246,11 +332,18 @@ def cmd_impact(target: str):
 
         # Downstream importers
         importers = []
+        matched_stem = matched_file.replace(".py", "")
+        is_js = matched_file.endswith(".js")
         for edge in graph["edges"]:
             if edge["relation"] in ("imports", "imports_from"):
-                tgt = edge["target"].replace("module:", "").replace(".", "/")
-                if tgt and (tgt in matched_file or matched_file.startswith(tgt)):
-                    importers.append(edge["source"].replace("file:", ""))
+                tgt = edge["target"].replace("module:", "")
+                if is_js:
+                    if tgt == matched_file:
+                        importers.append(edge["source"].replace("file:", ""))
+                else:
+                    tgt_norm = tgt.replace(".", "/")
+                    if len(tgt_norm) > 2 and (tgt_norm == matched_stem or matched_stem.startswith(tgt_norm + "/")):
+                        importers.append(edge["source"].replace("file:", ""))
 
         importers = sorted(list(set(importers)))
         print(f"\n🔗 Downstream Consumers / Importers ({len(importers)} files):")

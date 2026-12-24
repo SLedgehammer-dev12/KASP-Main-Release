@@ -119,6 +119,23 @@ class InstrumentDatabase:
             raise KeyError(f"Instrument type '{instrument_type}' not found in database")
         
         return cls.INSTRUMENTS[instrument_type]['accuracy']
+
+    @classmethod
+    def get_standard_uncertainty(
+        cls,
+        instrument_type: str,
+        distribution: str = "rectangular",
+    ) -> float:
+        """
+        ISO/IEC Guide 98-3 (GUM) standart belirsizliğe (1σ) dönüştürür.
+        - 'rectangular': a / sqrt(3)
+        - 'normal_95' / 'normal': U_95 / 2.0
+        """
+        acc = cls.get_instrument_accuracy(instrument_type)
+        dist = str(distribution or "rectangular").strip().lower()
+        if dist in ("normal_95", "normal", "gaussian"):
+            return acc / 2.0
+        return acc / float(np.sqrt(3.0))
     
     @classmethod
     def get_instrument_info(cls, instrument_type: str) -> Dict[str, Any]:
@@ -465,3 +482,179 @@ class UncertaintyAnalyzer:
         )
         
         return analysis
+
+    def propagate_performance_uncertainty(
+        self,
+        measurements: Dict[str, Any],
+        calc_fn: Callable[[Dict[str, float]], Any],
+        *,
+        method: str = "rss",
+        n_samples: int = 200,
+        seed: int = 42,
+        result_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        GUM 1σ RSS veya tohumlanmış Monte Carlo ile (p1, t1, p2, t2, flow ...) ölçüm
+        belirsizliklerini performans hesaplama fonksiyonuna yayar.
+
+        Args:
+            measurements: {param: {'value': v, 'std_unc': u}} veya
+                          {param: {'value': v, 'instrument': name, 'full_scale': fs, 'distribution': d}}
+            calc_fn: Tek dict argüman alıp skaler veya dict döndüren fonksiyon
+            method: 'rss' veya 'monte_carlo'
+            n_samples: Monte Carlo örneklem sayısı
+            seed: Deterministik PRNG tohumu
+            result_key: calc_fn dict döndürürse çıkarılacak anahtar
+        """
+        if not measurements:
+            return {
+                "method": method,
+                "nominal_value": 0.0,
+                "sigma_1": 0.0,
+                "expanded_uncertainty_95": 0.0,
+                "contributions_pct": {},
+                "std_uncertainties": {},
+            }
+
+        def _extract_scalar(res: Any) -> float:
+            if isinstance(res, dict):
+                if result_key and result_key in res:
+                    return float(res[result_key])
+                for candidate in ("polytropic_efficiency", "head_kj_kg", "power_kw", "value"):
+                    if candidate in res:
+                        return float(res[candidate])
+                for v in res.values():
+                    if isinstance(v, (int, float)):
+                        return float(v)
+                return 0.0
+            return float(res)
+
+        base_values: Dict[str, float] = {}
+        std_uncertainties: Dict[str, float] = {}
+
+        for param, spec in measurements.items():
+            if isinstance(spec, dict):
+                val = float(spec.get("value", 0.0))
+                if spec.get("std_unc") is not None:
+                    u1 = max(0.0, float(spec["std_unc"]))
+                elif spec.get("uncertainty") is not None:
+                    dist = str(spec.get("distribution", "rectangular")).strip().lower()
+                    raw_u = max(0.0, float(spec["uncertainty"]))
+                    u1 = raw_u / 2.0 if dist in ("normal_95", "normal", "gaussian") else raw_u / float(np.sqrt(3.0))
+                elif spec.get("instrument"):
+                    inst_name = str(spec["instrument"])
+                    dist = str(spec.get("distribution", "rectangular"))
+                    info = self.db.get_instrument_info(inst_name)
+                    u_rel = self.db.get_standard_uncertainty(inst_name, dist)
+                    if info["unit"] == "%FS":
+                        fs = float(spec.get("full_scale") or abs(val) or 1.0)
+                        u1 = fs * u_rel
+                    elif info["unit"] == "%":
+                        u1 = abs(val) * u_rel
+                    else:
+                        u1 = u_rel
+                else:
+                    u1 = 0.0
+            else:
+                val = float(spec)
+                u1 = 0.0
+            base_values[param] = val
+            std_uncertainties[param] = u1
+
+        nominal = _extract_scalar(calc_fn(dict(base_values)))
+        mode = str(method or "rss").strip().lower()
+
+        if mode == "monte_carlo":
+            rng = np.random.default_rng(int(seed))
+            samples_n = max(20, int(n_samples or 200))
+            param_names = list(base_values.keys())
+            draws: Dict[str, np.ndarray] = {
+                p: rng.normal(loc=base_values[p], scale=std_uncertainties[p], size=samples_n)
+                if std_uncertainties[p] > 0.0
+                else np.full(samples_n, base_values[p], dtype=float)
+                for p in param_names
+            }
+            y_vals = []
+            valid_draws: Dict[str, list] = {p: [] for p in param_names}
+            for idx in range(samples_n):
+                inp = {p: float(draws[p][idx]) for p in param_names}
+                try:
+                    yv = _extract_scalar(calc_fn(inp))
+                    if np.isfinite(yv):
+                        y_vals.append(yv)
+                        for p in param_names:
+                            valid_draws[p].append(inp[p])
+                except Exception:
+                    continue
+
+            if len(y_vals) >= 2:
+                y_arr = np.asarray(y_vals, dtype=float)
+                mean_y = float(np.mean(y_arr))
+                sigma_1 = float(np.std(y_arr, ddof=1))
+                p025 = float(np.percentile(y_arr, 2.5))
+                p975 = float(np.percentile(y_arr, 97.5))
+                # Doğrusal korelasyon tabanlı varyans payı (r_i^2)
+                raw_weights: Dict[str, float] = {}
+                for p in param_names:
+                    if std_uncertainties[p] <= 0.0 or sigma_1 <= 0.0:
+                        raw_weights[p] = 0.0
+                    else:
+                        x_arr = np.asarray(valid_draws[p], dtype=float)
+                        if float(np.std(x_arr)) <= 0.0:
+                            raw_weights[p] = 0.0
+                        else:
+                            corr = float(np.corrcoef(x_arr, y_arr)[0, 1])
+                            raw_weights[p] = (corr ** 2) if np.isfinite(corr) else 0.0
+                w_sum = sum(raw_weights.values())
+                contributions_pct = {
+                    p: round((raw_weights[p] / w_sum) * 100.0, 2) if w_sum > 0 else 0.0
+                    for p in param_names
+                }
+            else:
+                mean_y = nominal
+                sigma_1 = 0.0
+                p025 = nominal
+                p975 = nominal
+                contributions_pct = {p: 0.0 for p in param_names}
+
+            return {
+                "method": "monte_carlo",
+                "n_samples": len(y_vals),
+                "seed": int(seed),
+                "nominal_value": nominal,
+                "mean_value": mean_y,
+                "sigma_1": sigma_1,
+                "expanded_uncertainty_95": 1.96 * sigma_1,
+                "ci_95_low": p025,
+                "ci_95_high": p975,
+                "contributions_pct": contributions_pct,
+                "std_uncertainties": std_uncertainties,
+            }
+
+        # RSS (GUM 1σ)
+        sensitivities: Dict[str, float] = {}
+        def _wrapped(inp: Dict[str, float]) -> float:
+            return _extract_scalar(calc_fn(inp))
+
+        for p in base_values:
+            if std_uncertainties[p] <= 0.0:
+                sensitivities[p] = 0.0
+                continue
+            sensitivities[p] = self.calculate_sensitivity_coefficient(_wrapped, p, base_values)
+
+        sigma_1, contribs = self.calculate_combined_uncertainty(std_uncertainties, sensitivities)
+        sum_sq = sigma_1 ** 2
+        contributions_pct = {
+            p: round(((contribs.get(p, 0.0) ** 2) / sum_sq) * 100.0, 2) if sum_sq > 0 else 0.0
+            for p in base_values
+        }
+        return {
+            "method": "rss",
+            "nominal_value": nominal,
+            "sigma_1": float(sigma_1),
+            "expanded_uncertainty_95": float(self.calculate_expanded_uncertainty(sigma_1, 2.0)),
+            "sensitivities": sensitivities,
+            "contributions": contribs,
+            "contributions_pct": contributions_pct,
+            "std_uncertainties": std_uncertainties,
+        }

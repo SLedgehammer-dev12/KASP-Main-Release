@@ -1162,7 +1162,15 @@ class ThermoEngine:
         if mech_eff <= 0:
             raise ValueError("Mekanik verim sifir veya negatif olamaz.")
 
-        motor_kw = total_shaft_kw / mech_eff
+        trans_eff_raw = inputs.get("transmission_eff", inputs.get("gearbox_eff"))
+        if trans_eff_raw is not None:
+            trans_eff = float(trans_eff_raw)
+            trans_eff = trans_eff / 100.0 if trans_eff > 1.0 else trans_eff
+            trans_eff = max(0.50, min(1.0, trans_eff))
+            motor_kw = total_shaft_kw / trans_eff
+        else:
+            # Avoid double-counting mechanical bearing/seal losses already included in total_shaft_kw.
+            motor_kw = max(total_shaft_kw, total_stage_gas_power_kw / mech_eff)
         unit_kw = motor_kw * (1.0 + API_617_DRIVER_MARGIN_PCT / 100.0)
 
         fuel_composition = inputs.get("fuel_gas_comp") or inputs.get("gas_comp") or inputs.get("gas_composition") or {}

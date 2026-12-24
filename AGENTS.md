@@ -56,6 +56,8 @@ python3 .agents/skills/kasp-verify/scripts/kasp_verify.py stop
 |---|---|
 | `kasp-mudur-agent` | Tüm proje, ajan/skill orkestrasyonu, kalite kapıları |
 | `kasp-core-agent` | `kasp/core/` |
+| `kasp-backend-agent` | `kasp/services/`, `kasp/api/`, `kasp/integrations/` |
+| `kasp-web-agent` | `kasp/web/` |
 | `kasp-ui-agent` | `kasp/ui/`, `kasp/i18n.py` |
 | `kasp-data-agent` | `kasp/data/`, `kasp/utils/` |
 | `kasp-qa-agent` | `test_*.py`, `conftest.py` |
@@ -103,6 +105,10 @@ sorumlu ajana devreder; kullanıcı istemeden başka alana müdahale etmez.
 | `kasp-frontend` | Web UI, ES modülleri, Three.js sahnesi |
 | `kasp-local-stack` | Sunucu, port, test, masaüstü çalıştırma |
 | `kasp-harness-interop` | Harness uyumluluğu ve yeni skill ekleme |
+| `thermo-benchmark` | Altın termodinamik referans seti ve P0 doğruluk kapısı |
+| `station-3d-cad` | 3D dijital ikiz CAD gerçekçilik ve başsız çakışma denetimi |
+| `pid-isa51` | ANSI/ISA-5.1 + ISO 10628 2D P&ID standartları ve SVG denetimi |
+| `stageshow` | Ürün arayüzü illüstrasyonu, hero/bento kartı ve imleçli UI demo üretimi (OpenCode: `/stageshow`; bkz. `.agents/skills/stageshow/references/project-adaptation.md`) |
 
 ## 6. Harness uyumluluğu
 
@@ -129,3 +135,8 @@ Ayrıntı: `.agents/skills/kasp-harness-interop/SKILL.md`.
 - [ ] Etkilenen `Fxx` adımı gerçek uygulamada doğrulandı, kanıt yazıldı
 - [ ] İzole sunucu `stop` ile kapatıldı
 - [ ] Kullanıcıya dosya yolu + test sonucu + kalan risk özeti verildi
+
+## Shared ECC Standards
+Follow the workspace shared rules and skills from `../.agents/` ([README](../.agents/README.md)):
+- Rules: `../.agents/rules/python-fastapi.md`, `../.agents/rules/python-testing.md`, `../.agents/rules/typescript-frontend.md`, `../.agents/rules/security-baseline.md`
+- Skills (invoke on demand): `../.agents/skills/ecc-silent-failure-hunter/SKILL.md`, `../.agents/skills/ecc-fastapi-reviewer/SKILL.md`, `../.agents/skills/ecc-pr-test-analyzer/SKILL.md`, `../.agents/skills/ecc-vite-docker-patterns/SKILL.md`

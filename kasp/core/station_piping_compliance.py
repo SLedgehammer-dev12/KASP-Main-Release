@@ -520,6 +520,84 @@ def evaluate_acoustic_pulsation(
     }
 
 
+def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Carucci-Mueller (1982) Akustik Kaynaklı Titreşim (AIV) taraması:
+        PWL [dB] = 10 * log10(m_dot^2 * ((P1 - P2) / P1)^3.6 * (T1_K / MW)^1.2) + 126.1
+
+    Expected keys per item in valve_cases:
+        tag, mass_flow_kgs, p_in_bar, p_out_bar, t_in_c, mw_g_mol
+    """
+    results: List[Dict[str, Any]] = []
+    max_pwl_db = 0.0
+    governing_tag = "-"
+    flags: List[str] = []
+
+    for case in valve_cases or []:
+        tag = str(case.get("tag") or "-")
+        m_dot = max(0.0, float(case.get("mass_flow_kgs") or 0.0))
+        p1 = max(1e-3, float(case.get("p_in_bar") or 1.0))
+        p2 = max(0.0, float(case.get("p_out_bar") or p1))
+        t1_k = max(100.0, float(case.get("t_in_c") if case.get("t_in_c") is not None else 20.0) + 273.15)
+        mw = max(2.0, float(case.get("mw_g_mol") or 18.0))
+
+        dp_ratio = max(0.0, min(0.9999, (p1 - p2) / p1))
+        if m_dot <= 1e-6 or dp_ratio <= 1e-6:
+            pwl_db = 0.0
+            risk = "Düşük (Low)"
+        else:
+            term = (m_dot ** 2) * (dp_ratio ** 3.6) * ((t1_k / mw) ** 1.2)
+            pwl_db = 10.0 * math.log10(max(1e-30, term)) + 126.1
+            if pwl_db >= 170.0:
+                risk = "Kritik (Severe)"
+            elif pwl_db >= 165.0:
+                risk = "Yüksek (High)"
+            elif pwl_db >= 155.0:
+                risk = "Orta (Moderate)"
+            else:
+                risk = "Düşük (Low)"
+
+        pwl_db = round(pwl_db, 1)
+        if pwl_db >= max_pwl_db:
+            max_pwl_db = pwl_db
+            governing_tag = tag
+
+        if pwl_db >= 165.0:
+            flags.append(
+                f"AIV riski yüksek ({tag}: PWL = {pwl_db:.1f} dB >= 165 dB): "
+                "Energy Institute / Carucci-Mueller uyarınca kalın et, kademeli kısma veya akustik susturucu değerlendirilmelidir."
+            )
+
+        results.append({
+            "tag": tag,
+            "mass_flow_kgs": round(m_dot, 2),
+            "p_in_bar": round(p1, 2),
+            "p_out_bar": round(p2, 2),
+            "dp_ratio": round(dp_ratio, 4),
+            "pwl_db": pwl_db,
+            "risk_level": risk,
+        })
+
+    if max_pwl_db >= 170.0:
+        overall_risk = "Kritik (Severe)"
+    elif max_pwl_db >= 165.0:
+        overall_risk = "Yüksek (High)"
+    elif max_pwl_db >= 155.0:
+        overall_risk = "Orta (Moderate)"
+    else:
+        overall_risk = "Düşük (Low)"
+
+    return {
+        "method": "Carucci-Mueller (1982)",
+        "governing_tag": governing_tag,
+        "max_pwl_db": round(max_pwl_db, 1),
+        "risk_level": overall_risk,
+        "compliant": max_pwl_db < 170.0,
+        "mitigation_notes": flags,
+        "cases": results,
+    }
+
+
 def evaluate_station_piping_compliance(
     lines: Dict[str, Dict[str, Any]],
     mass_flow_kgs: float,
@@ -702,6 +780,26 @@ def evaluate_station_piping_compliance(
         support_span_m=stress_report["recommended_support_span_m"],
     )
 
+    aiv_cases = []
+    if p_out_bar > p_in_bar and mass_flow_kgs > 0.0:
+        aiv_cases.append({
+            "tag": "ASV-RECYCLE",
+            "mass_flow_kgs": mass_flow_kgs * 0.35,
+            "p_in_bar": p_out_bar,
+            "p_out_bar": p_in_bar,
+            "t_in_c": t_discharge_c,
+            "mw_g_mol": gas_mw,
+        })
+        aiv_cases.append({
+            "tag": "BDV-HP",
+            "mass_flow_kgs": min(mass_flow_kgs, max(5.0, mass_flow_kgs * 0.20)),
+            "p_in_bar": p_out_bar,
+            "p_out_bar": max(1.013, 2.0),
+            "t_in_c": t_cooled_c,
+            "mw_g_mol": gas_mw,
+        })
+    aiv_screening = evaluate_aiv_screening(aiv_cases)
+
     warnings: List[str] = []
     if not suction_dp_ok:
         warnings.append(
@@ -777,6 +875,7 @@ def evaluate_station_piping_compliance(
         },
         "stress_b313_b318": stress_report,
         "acoustic_pulsation": acoustic_report,
+        "aiv_screening": aiv_screening,
     }
 
     return report, warnings
