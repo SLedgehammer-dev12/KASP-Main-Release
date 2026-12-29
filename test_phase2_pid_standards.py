@@ -53,7 +53,7 @@ def test_pid_isa51_strict_gate_passes():
     if not node:
         pytest.skip("node not installed")
     script = ROOT / ".agents" / "skills" / "pid-isa51" / "scripts" / "audit_pid_svg.mjs"
-    proc = subprocess.run([node, str(script)], cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
+    proc = subprocess.run([node, str(script)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["ok"] is True
@@ -83,7 +83,7 @@ const dxf = buildPidDxfString({{
 }});
 console.log(dxf);
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", js], cwd=ROOT, capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "--input-type=module", "-e", js], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
     dxf = proc.stdout
     for token in ("SECTION", "AC1009", "ENTITIES", "PIPING", "EQUIP", "VALVES", "INSTR", "TITLEBLOCK", "EOF"):
         assert token in dxf, f"DXF missing {token}"
