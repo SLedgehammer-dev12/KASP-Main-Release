@@ -403,6 +403,8 @@ def cmd_test_map(mod_name: str):
             print(f"  • {t}")
 
 def main():
+    # Windows consoles default to cp1252, which cannot encode the emoji below
+    sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) < 2:
         print("Usage:")
         print("  python3 graphify.py build")
