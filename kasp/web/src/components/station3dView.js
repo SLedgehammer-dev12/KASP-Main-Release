@@ -4535,7 +4535,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Toplam / Vana Başına Alan:", `${Number(psvSizing.required_area_total_sqin || psvSizing.required_area_sqin || 0).toFixed(3)} in² / ${Number(psvSizing.required_area_sqin || 0).toFixed(3)} in²`],
         ["Hesaplanan Eşdeğer Çap:", `Ø${Number(psvSizing.required_diameter_in || 0).toFixed(2)}" (Orifis Ø${Number(psvSizing.selected_orifice_diameter_in || 0).toFixed(2)}")`],
         ["Seçilen API 526 Orifis / Flanş:", `${psvSizing.selected_orifice || "-"} (${psvSizing.inlet_flange_in || '8"'} × ${psvSizing.outlet_flange_in || '10"'})`],
-        ["Atmosferik Vent Çıkış Hızı:", `${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s (ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³)`],
+        ["Atmosferik Vent Çıkış Hızı:", `${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s${psvSizing.vent_exit_choked ? ` (${escapeHtml(t("station_vent_choked", uiLang))} ${Number(psvSizing.vent_outlet_pressure_bar).toFixed(1)} bar(a))` : ""} (ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³)`],
         ["Önerilen Min. PSV Sayısı:", `${psvSizing.recommended_duty_count || 1} Duty + 1 Standby (Toplam ${psvSizing.recommended_total_count || 2})`],
         ["Yerleşim & Özel Şartname:", `Binalara ≥35 m · Choke Flow · Dual-Outlet Flanş · 2" Pilot + Snubber + Field Test (4500 §5.10 / Özel p.32)`],
       ];

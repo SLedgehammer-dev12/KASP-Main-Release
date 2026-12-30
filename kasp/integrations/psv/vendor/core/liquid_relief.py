@@ -239,6 +239,7 @@ def calculate_liquid_relief_area(
         'Kw': kw,
         'Overpressure_Pct': overpressure_pct,
         'Required_Area_Final_sqin': a_req_final_per_valve,
+        'Required_Area_sqin': a_req_final_per_valve,
         'Selected_Orifice_Letter': final_letter,
         'Selected_Orifice_Area_sqin': final_selected_area,
         'Orifice_Loading_Pct': loading_pct,

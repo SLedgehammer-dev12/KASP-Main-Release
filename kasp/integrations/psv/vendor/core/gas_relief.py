@@ -71,10 +71,10 @@ def calculate_gas_relief_area(w_lb_h, p1_psia, p2_psia, t_rankine, z, mw, k, kd=
         if f2 <= 0:
             raise ValueError("Subcritical flow calculation failed: F2 coefficient is zero or negative.")
         c = None
-        # API 520 subcritical equation: Kb does NOT appear (back pressure is
-        # already accounted for by F2). Including Kb here would be non-standard.
+        # Kb is 1.0 except for balanced bellows. There the lift loss it stands for
+        # remains in subcritical flow; without it the area drops as back pressure rises.
         term_sqrt = math.sqrt((z * t_rankine) / (mw * p1_psia * (p1_psia - p2_psia)))
-        a_req = (w_lb_h / (GAS_SUBCRITICAL_CONSTANT * f2 * kd * kc)) * term_sqrt
+        a_req = (w_lb_h / (GAS_SUBCRITICAL_CONSTANT * f2 * kd * kb * kc)) * term_sqrt
 
     a_req_per_valve = a_req / num_valves
     letter, selected_area = select_orifice(a_req_per_valve)

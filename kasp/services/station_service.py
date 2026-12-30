@@ -293,6 +293,7 @@ def _size_esd_blowdown_section(
     """
     try:
         from kasp.integrations.control_valve.adapter import ControlValveAdapter
+        from kasp.integrations.psv.adapter import ideal_gas_k, vent_choked_warnings, vent_exit_state
 
         duty = max(1, int(duty_count or 1))
         vol_m3 = max(0.5, float(piping_volume_m3))
@@ -326,6 +327,8 @@ def _size_esd_blowdown_section(
                 "p_out_bar": p_atm_val,
                 "t_c": max(-50.0, t_bdv_eff_c),
                 "path": path,
+                # Quarter-turn ESD valves: the linear actuator catalogue does not apply.
+                "actuator_check": False,
             }
         )
         results = dict(res.get("results") or {})
@@ -339,10 +342,13 @@ def _size_esd_blowdown_section(
 
         # Atmospheric vent tailpipe velocity at Design Tab (P_atm, T_amb)
         t_amb_k = max(180.0, min(500.0, float(ambient_temp_c) + 273.15))
-        rho_atm = (p_atm_val * 1e5 * (max(2.0, float(mw_g_mol)) * 1e-3)) / (R_UNIVERSAL_J_MOL_K * t_amb_k)
         bdv_bore_m = max(0.025, (calculated_dn if calculated_dn > 0 else 100.0) / 1000.0)
         bdv_area_m2 = math.pi * (bdv_bore_m / 2.0) ** 2
-        vent_exit_vel_ms = flow_per_valve / max(1e-6, rho_atm * bdv_area_m2)
+        vent = vent_exit_state(
+            flow_per_valve, bdv_area_m2, p_atm_val, t_amb_k,
+            max(2.0, float(mw_g_mol)), ideal_gas_k(composition, t_amb_k - 273.15),
+        )
+        warnings.extend(f"{path}: {text}" for text in vent_choked_warnings(vent, p_atm_val))
 
         return (
             {
@@ -368,7 +374,7 @@ def _size_esd_blowdown_section(
                 "calculated_size_in": calculated_size_in,
                 "selected_dn_mm": round(selected_dn, 1),
                 "selected_size_in": round(selected_dn / 25.4, 2),
-                "vent_exit_velocity_ms": round(vent_exit_vel_ms, 2),
+                **vent,
                 "recommended_duty_count": recommended_duty_count,
                 "opening_percent": results.get("opening_percent"),
                 "is_choked": results.get("is_choked"),
@@ -1966,22 +1972,15 @@ def calculate_station_process_model(
             "valve_type": psv_valve_type,
             "num_valves": psv_duty_count,
         }
-        has_full_eos_props = False
         if relieve_state is not None:
             z_ok = bool(relieve_state.Z and math.isfinite(relieve_state.Z) and 0.05 < relieve_state.Z <= 2.0)
             mw_ok = bool(relieve_state.MW and math.isfinite(relieve_state.MW) and relieve_state.MW > 0)
-            k_s_raw = getattr(relieve_state, "k_s", None)
-            k_eff_val = k_s_raw if (k_s_raw is not None and math.isfinite(float(k_s_raw)) and 1.0 < float(k_s_raw) <= 2.5) else relieve_state.k
-            k_ok = bool(k_eff_val and math.isfinite(float(k_eff_val)) and 1.0 < float(k_eff_val) <= 2.5)
             if z_ok:
                 psv_payload["z"] = round(float(relieve_state.Z), 4)
             if mw_ok:
                 psv_payload["mw"] = round(float(relieve_state.MW), 3)
-            if k_ok:
-                psv_payload["k"] = round(float(k_eff_val), 4)
-            has_full_eos_props = z_ok and mw_ok and k_ok
-        if not has_full_eos_props:
-            psv_payload["composition"] = gas_comp
+        # The gas equation takes the ideal-gas k, which the adapter gets from the composition.
+        psv_payload["composition"] = gas_comp
 
         psv_result = PSVAdapter().calculate(psv_payload)
         raw_psv_res = psv_result.get("results", {})
@@ -2015,9 +2014,11 @@ def calculate_station_process_model(
                 "ambient_temp_c": raw_psv_res.get("ambient_temp_c", round(ambient_temp_c, 2)),
                 "atm_gas_density_kgm3": raw_psv_res.get("atm_gas_density_kgm3"),
                 "vent_exit_velocity_ms": raw_psv_res.get("vent_exit_velocity_ms"),
-                "z_used": psv_payload.get("z"),
-                "mw_used": psv_payload.get("mw"),
-                "k_used": psv_payload.get("k"),
+                "vent_exit_choked": raw_psv_res.get("vent_exit_choked"),
+                "vent_outlet_pressure_bar": raw_psv_res.get("vent_outlet_pressure_bar"),
+                "z_used": round(raw_psv_res["z_used"], 4),
+                "mw_used": round(raw_psv_res["mw_used"], 3),
+                "k_used": round(raw_psv_res["k_used"], 4),
                 "standard": (psv_result.get("provenance") or {}).get("standard"),
                 "warnings": psv_sizing_warnings,
             }

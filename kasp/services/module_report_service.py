@@ -234,6 +234,9 @@ def build_module_workbook(
             ("Seçilen Orifis Alanı (in²)", psv.get("Selected_Orifice_Area_sqin") or psv.get("selected_orifice_area_sqin")),
             ("Orifis Yükü (%)", psv.get("Orifice_Loading_Pct") or psv.get("orifice_loading_pct")),
             ("Akış Tipi", psv.get("Flow_Type") or psv.get("flow_type")),
+            ("Tahliye Çıkış Hızı (m/s)", psv.get("vent_exit_velocity_ms")),
+            ("Tahliye Çıkışı Boğuluyor", psv.get("vent_exit_choked")),
+            ("Tahliye Çıkış Ağzı Basıncı (bar a)", psv.get("vent_outlet_pressure_bar")),
             ("Standart", ((modules.get("psv") or {}).get("provenance") or {}).get("standard")),
         ])
 
@@ -304,6 +307,8 @@ def build_module_workbook(
             ("Açıklık (%)", valve.get("opening_percent")),
             ("Choked", valve.get("is_choked")),
             ("Gürültü (dB)", valve.get("noise_db")),
+            ("Aktüatör", (valve.get("actuator") or {}).get("model")),
+            ("Varsayılan Katsayılar", ", ".join(f"{k} = {v}" for k, v in (valve.get("assumed_coefficients") or {}).items())),
             ("Uyarı", valve.get("warning")),
         ])
 
@@ -368,6 +373,8 @@ def build_module_workbook(
         if isinstance(module, dict):
             for w in (module.get("warnings") or []):
                 _add_warn(w)
+    for w in (station_data.get("warnings") or []):
+        _add_warn(w)
     if collected_warnings:
         ws = wb.create_sheet("Uyarılar")
         _write_table(

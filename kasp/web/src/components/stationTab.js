@@ -1907,7 +1907,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           ${psvSizing ? `
           <tr><td>Gerekli Alan (Toplam / Vana Başına)</td><td>${Number(psvSizing.required_area_total_sqin || psvSizing.required_area_sqin).toFixed(3)} in² / ${Number(psvSizing.required_area_sqin).toFixed(3)} in² (Ø${Number(psvSizing.required_diameter_in || 0).toFixed(2)}")</td></tr>
           <tr><td>Seçilen API 526 Orifis &amp; Flanş</td><td>${escapeHtml(psvSizing.selected_orifice || '-')} (${Number(psvSizing.selected_orifice_area_sqin || 0).toFixed(3)} in² • ${escapeHtml(psvSizing.inlet_flange_in || '8"')} × ${escapeHtml(psvSizing.outlet_flange_in || '10"')})</td></tr>
-          <tr><td>Atmosferik Vent Çıkış Hızı</td><td>${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s @ ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³</td></tr>
+          <tr><td>Atmosferik Vent Çıkış Hızı</td><td>${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s${psvSizing.vent_exit_choked ? ` (${escapeHtml(t("station_vent_choked", lang))} ${Number(psvSizing.vent_outlet_pressure_bar).toFixed(1)} bar(a))` : ""} @ ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³</td></tr>
           <tr><td>Önerilen Min. PSV Sayısı</td><td>${psvSizing.recommended_duty_count || 1} Duty (Toplam ${psvSizing.recommended_total_count || 2})</td></tr>
           ` : ''}
         </table>

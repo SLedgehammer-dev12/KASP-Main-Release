@@ -17,6 +17,8 @@ GAS_FORMULA_CONSTANT = 520.0
 GAS_SUBCRITICAL_CONSTANT = 735.0
 GAS_DEFAULT_C_COEFF = 315
 K_NEAR_ONE_THRESHOLD = 0.001
+# Smallest accepted k: C = 315, the largest area. Used when k is unknown.
+K_CONSERVATIVE = 1.001
 
 # --- API 520 Preliminary (effective) Discharge Coefficients ---
 # Used for preliminary sizing of spring-loaded (conventional/balanced) PRVs.
@@ -43,6 +45,8 @@ FIRE_WETTED_AREA_EXPONENT = 0.82
 FIRE_UNWETTED_COEFF = 0.1406
 FIRE_UNWETTED_WALL_EXPONENT = 1.25
 FIRE_UNWETTED_GAS_EXPONENT = 0.6506
+# Lower limit of F' (from memory of API 521, screening only).
+FIRE_UNWETTED_F_PRIME_MIN = 0.01
 
 # --- API 521 Thermal Expansion ---
 THERMAL_EXPANSION_CONSTANT = 500.0
@@ -78,9 +82,6 @@ FAHRENHEIT_RATIO = 1.8
 FAHRENHEIT_OFFSET = 32.0
 
 # --- CoolProp ---
-COOLPROP_FALLBACK_Z = 0.95
-COOLPROP_FALLBACK_MW = 28.97
-COOLPROP_FALLBACK_K = 1.3
 COOLPROP_REF_TEMP_K = 300
 COOLPROP_REF_PRESSURE_PA = 101325
 

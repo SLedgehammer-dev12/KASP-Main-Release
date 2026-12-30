@@ -7,6 +7,7 @@ Z/MW/k/viscosity and standard density.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from dataclasses import fields
@@ -34,12 +35,16 @@ BAR_TO_PSI = 14.5037738
 
 
 def _f(value, default=None):
+    """Read an optional number; a value that is present but unusable is an error, not the default."""
     if value is None or value == "":
         return default
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
-        return default
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValueError(f"Kontrol vanası girdisi geçersiz: {value!r}. Sonlu bir sayı girin.")
+    return number
 
 
 def _result_dict(result) -> Dict[str, Any]:
@@ -86,7 +91,9 @@ def _normalize_eos(raw_eos: Any) -> str:
     cleaned = str(raw_eos).strip().lower()
     if not cleaned:
         return "gerg2008"
-    return _EOS_ALIASES.get(cleaned, "pr")
+    if cleaned not in _EOS_ALIASES:
+        raise ValueError(f"Bilinmeyen durum denklemi: {raw_eos}")
+    return _EOS_ALIASES[cleaned]
 
 
 def _build_gas_obj_for_eos(composition: Dict[str, Any], eos_method: str):
@@ -128,6 +135,7 @@ class ControlValveAdapter:
             "pipe_inlet_diameter_mm": "Optional pipe ID",
             "pipe_outlet_diameter_mm": "Optional pipe ID",
             "path": "Optional station path label (ASV/TCV/PCV)",
+            "actuator_check": "false skips the linear actuator warning (quarter-turn valves). Default true",
         }
 
     def _gas_properties(self, composition, p_in_bar, t_c, eos_model: str = "gerg2008"):
@@ -156,7 +164,14 @@ class ControlValveAdapter:
             composition = payload.get("composition") or {}
             if not composition:
                 raise ValueError("Gaz vana boyutlandırması için composition gerekli.")
+            if str(raw_eos).strip().lower() == "bwrs":
+                warnings.append("BWRS vana hesabında yok; GERG-2008 kullanıldı.")
             state, norm_state, eos_used = self._gas_properties(composition, p_in, t_c, eos_used)
+            if state.phase in ("two-phase", "liquid"):
+                warnings.append(
+                    f"Vana girişinde akışkan tek fazlı gaz değil (hesaplanan faz: {state.phase}, Z = {state.Z:.3f}); "
+                    "gaz denklemi geçerli değil, sonucu kullanmayın."
+                )
             mass_flow = _f(payload.get("mass_flow_kgs"), _f(payload.get("mass_flow_kg_s"), 0.0)) or 0.0
             flow_nm3h = mass_flow / max(1e-9, norm_state.density) * 3600.0
             k_s_raw = getattr(state, "k_s", None)
@@ -184,7 +199,18 @@ class ControlValveAdapter:
                 target_dn_mm=target_dn,
             )
         elif service == "liquid":
+            assumed = [
+                label for key, label in (
+                    ("density_kg_m3", "yoğunluk 1000 kg/m³"),
+                    ("vapor_pressure_bar_a", "buhar basıncı 0 (kavitasyon ve flashing görülmez)"),
+                    ("critical_pressure_bar_a", "kritik basınç 220 bar(a)"),
+                    ("viscosity_pa_s", "viskozite 1 mPa·s"),
+                ) if payload.get(key) in (None, "")
+            ]
+            if assumed:
+                warnings.append(f"Girilmeyen sıvı özellikleri için varsayılan kullanıldı: {'; '.join(assumed)}.")
             data = LiquidSizingInput(
+                fl=0.9,  # same globe valve value as the gas sizing default
                 flow_m3h=_f(payload.get("flow_m3h"), 0.0) or 0.0,
                 density_kg_m3=_f(payload.get("density_kg_m3"), 1000.0),
                 vapor_pressure_bar_a=_f(payload.get("vapor_pressure_bar_a"), 0.0),
@@ -221,7 +247,8 @@ class ControlValveAdapter:
             "design_margin_pct": raw.get("design_margin_pct"),
             "valve_meta": raw.get("valve_meta"),
             "noise_db": raw.get("noise_db"),
-            "actuator": raw.get("actuator"),
+            "actuator": raw.get("actuator_selection"),
+            "assumed_coefficients": {name: getattr(data, name) for name in ("xt", "fl", "fd") if hasattr(data, name)},
             "warning": raw.get("warning"),
             "path": payload.get("path"),
             "eos_model": eos_used if service == "gas" else None,
@@ -234,6 +261,36 @@ class ControlValveAdapter:
             warnings.append("Vana choked (boğulmuş) akış bölgesinde; daha büyük vana veya farklı trim değerlendirilmeli.")
         if raw.get("rangeability_ok") is False:
             warnings.append("Vana rangeability dışında; daha küçük trim veya vana seçilmeli.")
+
+        required_with_margin = raw["required_cv_with_margin"]
+        if raw["required_cv"] <= raw["rated_cv"] < required_with_margin:
+            warnings.append(
+                f"Seçilen vana tasarım payını karşılamıyor: paylı gerekli Cv {required_with_margin:.1f}, "
+                f"anma Cv {raw['rated_cv']:.0f}."
+            )
+        if target_dn and abs(raw["valve_dn_mm"] - target_dn) >= 1.0:
+            warnings.append(f"İstenen DN{target_dn:g} vana serisinde yok; DN{raw['valve_dn_mm']} seçildi.")
+        spec = raw["valve_spec"]
+        if spec["derated_mawp_bar"] < p_in:
+            warnings.append(
+                f"Tablodaki hiçbir basınç sınıfı {p_in:.1f} bar(a), {t_c:.0f} °C için yeterli değil "
+                f"({spec['material_group']}, {spec['pressure_class_recommended']}: {spec['derated_mawp_bar']:.1f} bar)."
+            )
+        noise = raw.get("noise_db")
+        if noise is None:
+            warnings.append("Gürültü seviyesi hesaplanamadı.")
+        elif noise > 85.0:
+            warnings.append(
+                f"Tahmini gürültü {noise:.0f} dB(A), 85 dB(A) sınırının üzerinde; düşük gürültülü trim veya "
+                "susturucu gerekir."
+            )
+        actuator = raw.get("actuator_selection")
+        if payload.get("actuator_check", True) and not (actuator and actuator["selected"]):
+            thrust = f" ({actuator['required_n'] / 1000.0:.1f} kN gerekli)" if actuator else ""
+            warnings.append(
+                f"Katalogdaki hiçbir lineer aktüatör yeterli değil{thrust}; hesap balanssız (unbalanced) trim "
+                "kabulüyledir. Balanslı trim veya daha güçlü aktüatör seçin."
+            )
 
         return module_response(
             self,

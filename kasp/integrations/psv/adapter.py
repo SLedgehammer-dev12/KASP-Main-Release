@@ -15,6 +15,8 @@ from kasp.core.mixture import GasMixtureBuilder
 from kasp.integrations.base import ModuleManifest, module_response
 from kasp.integrations.psv.vendor.core.engine import ReliefCase, size_relief_case
 from kasp.integrations.psv.vendor.core.engine import STANDARD_EDITION
+from kasp.integrations.psv.vendor.core.thermo_props import ideal_gas_mw_k, mole_fractions
+from kasp.integrations.psv.vendor.core.valve_selection import API_ORIFICE_AREAS
 
 BAR_TO_PSIA = 14.5037738
 KGS_TO_LB_H = 7936.64144
@@ -67,6 +69,57 @@ def _coolprop_composition(composition: Dict[str, Any]) -> Dict[str, float]:
     return result
 
 
+def _number(payload: Dict[str, Any], key: str, default=None):
+    """Read an optional number; a value that is present but unusable is an error, not the default."""
+    value = payload.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValueError(f"PSV girdisi geçersiz: {key} = {value!r}. Sonlu bir sayı girin.")
+    return number
+
+
+def ideal_gas_k(composition: Dict[str, Any], t_c: float) -> float:
+    """Ideal-gas Cp/Cv of a KASP mol% composition."""
+    return ideal_gas_mw_k(mole_fractions(_coolprop_composition(composition)), t_c + 273.15)[1]
+
+
+def vent_exit_state(
+    mass_flow_kgs: float, area_m2: float, p_atm_bar: float, t_k: float, mw_g_mol: float, k: float
+) -> Dict[str, Any]:
+    """Ideal-gas state at an atmospheric vent outlet.
+
+    Continuity at atmospheric pressure gives the velocity until it reaches the speed of
+    sound. Above that the outlet is choked: the velocity stays sonic and the outlet
+    pressure rises until rho * c * A carries the flow.
+    """
+    r = R_UNIVERSAL_J_MOL_K / (mw_g_mol * 1e-3)
+    rho_atm = p_atm_bar * 1e5 / (r * t_k)
+    velocity = mass_flow_kgs / (rho_atm * area_m2)
+    sonic = math.sqrt(k * r * t_k)
+    return {
+        "atm_gas_density_kgm3": round(rho_atm, 4),
+        "vent_exit_velocity_ms": round(min(velocity, sonic), 2),
+        "vent_exit_choked": velocity > sonic,
+        "vent_outlet_pressure_bar": round(p_atm_bar * max(1.0, velocity / sonic), 3),
+    }
+
+
+def vent_choked_warnings(state: Dict[str, Any], back_pressure_bar: float) -> List[str]:
+    """Warn when the choked outlet pressure is above the back pressure used for sizing."""
+    if not state["vent_exit_choked"] or state["vent_outlet_pressure_bar"] <= back_pressure_bar:
+        return []
+    return [
+        f"Tahliye çıkışı boğuluyor (ön kontrol): çıkış hızı ses hızında ({state['vent_exit_velocity_ms']:.0f} m/s), "
+        f"çıkış ağzı basıncı yaklaşık {state['vent_outlet_pressure_bar']:.1f} bar(a), hesapta kullanılan karşı "
+        f"basınçtan ({back_pressure_bar:.2f} bar(a)) yüksek. Çıkış hattı çapını ve karşı basıncı kontrol edin."
+    ]
+
+
 class PSVAdapter:
     manifest = ModuleManifest(
         id="psv",
@@ -88,11 +141,16 @@ class PSVAdapter:
             "set_pressure_bar": "Set pressure, bar(g). Optional.",
             "overpressure_pct": "Default 10.0",
             "mass_flow_kgs": "Gas/steam mass flow, kg/s",
-            "t_c": "Relieving temperature, °C",
+            "t_c": "Relieving temperature, °C (required for fire_wetted)",
             "composition": "KASP gas composition, mol%",
             "z": "Optional Z override",
             "mw": "Optional MW override, g/mol",
-            "k": "Optional Cp/Cv override",
+            "k": "Optional ideal-gas Cp/Cv override",
+            "a_wetted_sqft, heat_of_vap_btu_lb, f_factor, adequate_drainage": "fire_wetted: wetted area ft², latent heat Btu/lb, environment factor (default 1.0), true only with adequate drainage and firefighting",
+            "a_exposed_sqft, t_gas_c, t_wall_c": "fire_unwetted: exposed area ft², gas temperature at relieving pressure °C, wall temperature °C (default 593)",
+            "q_gpm": "Liquid flow, US gpm (liquid, thermal_expansion)",
+            "g": "Liquid specific gravity (liquid, thermal_expansion)",
+            "expansion_coeff_per_f, heat_input_btu_h, cp_btu_lb_f": "thermal_expansion when q_gpm is not given: cubic expansion 1/°F, heat input Btu/h, specific heat Btu/lb°F",
             "valve_type": "conventional | balanced_bellows | pilot",
             "num_valves": "Default 1",
             "pipe_id_in": "Optional inlet pipe ID, inch (API 520 Part II check)",
@@ -101,27 +159,26 @@ class PSVAdapter:
 
     def calculate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         service = str(payload.get("service", "gas")).strip().lower()
-        raw_p_atm = _as_float(payload.get("p_atm_bar"))
-        p_atm_bar = raw_p_atm if (raw_p_atm is not None and math.isfinite(raw_p_atm) and raw_p_atm > 0.05) else (ATM_PSIA / BAR_TO_PSIA)
+        warnings: List[str] = []
+        p_atm_bar = _number(payload, "p_atm_bar", ATM_PSIA / BAR_TO_PSIA)
+        if p_atm_bar <= 0.05:
+            raise ValueError(f"Atmosfer basıncı geçersiz: {p_atm_bar} bar(a).")
         atm_psia = p_atm_bar * BAR_TO_PSIA
-        ambient_temp_c = _as_float(payload.get("ambient_temp_c"), 15.0)
-        if ambient_temp_c is None or not math.isfinite(ambient_temp_c):
-            ambient_temp_c = 15.0
-
-        p2_bar = _as_float(payload.get("p2_bar"), p_atm_bar)
-        if p2_bar is None or not math.isfinite(p2_bar) or p2_bar < 0:
-            p2_bar = p_atm_bar
-        overpressure = _as_float(payload.get("overpressure_pct"), 10.0)
-        set_bar_g = _as_float(payload.get("set_pressure_bar_g"))
+        ambient_temp_c = _number(payload, "ambient_temp_c", 15.0)
+        p2_bar = _number(payload, "p2_bar", p_atm_bar)
+        if p2_bar < 0:
+            raise ValueError(f"PSV karşı basıncı negatif olamaz: {p2_bar} bar(a).")
+        overpressure = _number(payload, "overpressure_pct", 10.0)
+        set_bar_g = _number(payload, "set_pressure_bar_g")
         if set_bar_g is None:
-            set_bar_g = _as_float(payload.get("set_pressure_bar"))
-        p1_bar = _as_float(payload.get("p1_bar"))
+            set_bar_g = _number(payload, "set_pressure_bar")
+        p1_bar = _number(payload, "p1_bar")
         if p1_bar is None and set_bar_g is not None:
             p1_bar = set_bar_g * (1.0 + overpressure / 100.0) + p_atm_bar
         if p1_bar is None:
             p1_bar = p_atm_bar
 
-        num_valves = max(1, int(_as_float(payload.get("num_valves"), 1)))
+        num_valves = max(1, int(_number(payload, "num_valves", 1)))
         common = {
             "p1_psia": p1_bar * BAR_TO_PSIA,
             "p2_psia": p2_bar * BAR_TO_PSIA,
@@ -141,51 +198,61 @@ class PSVAdapter:
             case_fields["fraction_type"] = "mole"
 
         if service in ("gas", "steam"):
-            mass_flow = _as_float(payload.get("mass_flow_kgs"))
+            mass_flow = _number(payload, "mass_flow_kgs")
             if mass_flow is not None:
                 case_fields["w_lb_h"] = mass_flow * KGS_TO_LB_H
-            t_c = _as_float(payload.get("t_c"), 15.0)
+            t_c = _number(payload, "t_c", 15.0)
             case_fields["t_rankine"] = (t_c + 273.15) * 1.8
             if service == "steam":
                 case_fields["use_napier"] = bool(payload.get("use_napier", True))
             else:
                 case_fields["use_napier"] = False
                 # Let the core auto-compute z/mw/k from composition when possible.
-                if payload.get("z") is not None:
-                    case_fields["z"] = _as_float(payload.get("z"))
-                if payload.get("mw") is not None:
-                    case_fields["mw"] = _as_float(payload.get("mw"))
-                if payload.get("k") is not None:
-                    case_fields["k"] = _as_float(payload.get("k"))
+                if payload.get("z") not in (None, ""):
+                    case_fields["z"] = _number(payload, "z")
+                if payload.get("mw") not in (None, ""):
+                    case_fields["mw"] = _number(payload, "mw")
+                if payload.get("k") not in (None, ""):
+                    case_fields["k"] = _number(payload, "k")
         elif service == "liquid":
-            case_fields["q_gpm"] = _as_float(payload.get("q_gpm"))
-            case_fields["g"] = _as_float(payload.get("g"))
-            case_fields["mu_cp"] = _as_float(payload.get("mu_cp"), 1.0)
-            if payload.get("kw") is not None:
-                case_fields["kw"] = _as_float(payload.get("kw"))
-        elif service == "fire_wetted":
-            case_fields["a_wetted_sqft"] = _as_float(payload.get("a_wetted_sqft"))
-            case_fields["heat_of_vap_btu_lb"] = _as_float(payload.get("heat_of_vap_btu_lb"))
-            case_fields["t_rankine"] = (_as_float(payload.get("t_c"), 15.0) + 273.15) * 1.8
-            case_fields["f_factor"] = _as_float(payload.get("f_factor"), 1.0)
-            case_fields["adequate_drainage"] = bool(payload.get("adequate_drainage", False))
-        elif service == "fire_unwetted":
-            case_fields["a_exposed_sqft"] = _as_float(payload.get("a_exposed_sqft"))
-            case_fields["t_gas_rankine"] = (_as_float(payload.get("t_gas_c"), 15.0) + 273.15) * 1.8
-            case_fields["t_wall_rankine"] = (_as_float(payload.get("t_wall_c"), 200.0) + 273.15) * 1.8
-            case_fields["k"] = _as_float(payload.get("k"), 1.3)
+            case_fields["q_gpm"] = _number(payload, "q_gpm")
+            case_fields["g"] = _number(payload, "g")
+            case_fields["mu_cp"] = _number(payload, "mu_cp", 1.0)
+            if payload.get("kw") not in (None, ""):
+                case_fields["kw"] = _number(payload, "kw")
+        elif service in ("fire_wetted", "fire_unwetted"):
+            for key in ("z", "mw", "k"):
+                if payload.get(key) not in (None, ""):
+                    case_fields[key] = _number(payload, key)
+            t_key = "t_c" if service == "fire_wetted" else "t_gas_c"
+            t_c = _number(payload, t_key)
+            if t_c is None:
+                raise ValueError(f"Yangın durumu için {t_key} gerekli.")
+            case_fields["t_rankine"] = (t_c + 273.15) * 1.8
+            if service == "fire_wetted":
+                case_fields["a_wetted_sqft"] = _number(payload, "a_wetted_sqft")
+                case_fields["heat_of_vap_btu_lb"] = _number(payload, "heat_of_vap_btu_lb")
+                case_fields["f_factor"] = _number(payload, "f_factor", 1.0)
+                # Only an explicit true selects the lower heat input.
+                case_fields["adequate_drainage"] = payload.get("adequate_drainage") is True
+            else:
+                case_fields["a_exposed_sqft"] = _number(payload, "a_exposed_sqft")
+                t_wall_c = _number(payload, "t_wall_c")
+                if t_wall_c is None:
+                    t_wall_c = 593.0
+                    warnings.append("Cidar sıcaklığı girilmedi; karbon çeliği için 593 °C kullanıldı (ön kontrol).")
+                case_fields["t_wall_rankine"] = (t_wall_c + 273.15) * 1.8
         elif service == "thermal_expansion":
-            # The upstream model uses a simple hydraulic expansion load.
-            case_fields["q_gpm"] = _as_float(payload.get("q_gpm"))
-            case_fields["g"] = _as_float(payload.get("g"))
+            for key in ("q_gpm", "g", "expansion_coeff_per_f", "heat_input_btu_h", "cp_btu_lb_f"):
+                case_fields[key] = _number(payload, key)
         elif service == "two_phase":
-            case_fields["w_lb_h"] = (_as_float(payload.get("mass_flow_kgs"), 0.0) or 0.0) * KGS_TO_LB_H
+            case_fields["w_lb_h"] = (_number(payload, "mass_flow_kgs", 0.0) or 0.0) * KGS_TO_LB_H
             case_fields["p0_psia"] = common["p1_psia"]
             case_fields["p_back_psia"] = common["p2_psia"]
-            case_fields["v0_ft3_lb"] = _as_float(payload.get("v0_ft3_lb"))
-            case_fields["omega"] = _as_float(payload.get("omega"))
-            if payload.get("v9_ft3_lb") is not None:
-                case_fields["v9_ft3_lb"] = _as_float(payload.get("v9_ft3_lb"))
+            case_fields["v0_ft3_lb"] = _number(payload, "v0_ft3_lb")
+            case_fields["omega"] = _number(payload, "omega")
+            if payload.get("v9_ft3_lb") not in (None, ""):
+                case_fields["v9_ft3_lb"] = _number(payload, "v9_ft3_lb")
         else:
             raise ValueError(f"Desteklenmeyen PSV servisi: {service}")
 
@@ -201,20 +268,22 @@ class PSVAdapter:
         raw["ambient_temp_c"] = round(ambient_temp_c, 2)
 
         if service == "gas":
-            mw_eff = _as_float(payload.get("mw"), 18.2) or 18.2
-            t_amb_k = max(180.0, min(500.0, ambient_temp_c + 273.15))
-            rho_atm = (p_atm_bar * 1e5 * (mw_eff * 1e-3)) / (R_UNIVERSAL_J_MOL_K * t_amb_k)
-            letter = str(raw.get("Selected_Orifice_Letter") or "")
-            outlet_id_in = _API526_OUTLET_ID_IN.get(letter, 10.020)
-            outlet_area_m2 = math.pi * ((outlet_id_in * 0.0254) / 2.0) ** 2
-            mass_flow_val = max(0.0, _as_float(payload.get("mass_flow_kgs"), 0.0) or 0.0) / max(1, num_valves)
-            vent_vel = (mass_flow_val / max(1e-6, rho_atm * outlet_area_m2)) if mass_flow_val > 0 else 0.0
-            raw["atm_gas_density_kgm3"] = round(rho_atm, 4)
-            raw["vent_exit_velocity_ms"] = round(vent_vel, 2)
+            # Above the T orifice the flow is split over as many T valves as the area needs.
+            letter = raw["Selected_Orifice_Letter"]
+            outlets = 1 if letter in _API526_OUTLET_ID_IN else math.ceil(raw["Required_Area_sqin"] / API_ORIFICE_AREAS["T"])
+            outlet_id_m = _API526_OUTLET_ID_IN.get(letter, _API526_OUTLET_ID_IN["T"]) * 0.0254
+            vent = vent_exit_state(
+                case_fields["w_lb_h"] / KGS_TO_LB_H / num_valves / outlets,
+                math.pi * (outlet_id_m / 2.0) ** 2,
+                p_atm_bar,
+                max(180.0, min(500.0, ambient_temp_c + 273.15)),
+                raw["mw_used"],
+                raw["k_used"],
+            )
+            raw.update(vent)
+            warnings.extend(vent_choked_warnings(vent, p2_bar))
 
-        warnings = list(raw.get("warnings", []) or [])
-        if raw.get("Result_Meta", {}).get("Warnings"):
-            warnings.extend(raw["Result_Meta"]["Warnings"])
+        warnings.extend(raw["Result_Meta"]["Warnings"])
         return module_response(
             self,
             raw,

@@ -885,6 +885,7 @@ class ReportGenerator:
                 [_L("Seçilen Orifis", "Selected Orifice"), f"{psv.get('Selected_Orifice_Letter') or psv.get('selected_orifice') or '-'} / {_fmt(psv.get('Selected_Orifice_Area_sqin') or psv.get('selected_orifice_area_sqin'))} in²"],
                 [_L("Orifis Yükü", "Orifice Loading"), f"%{_fmt(psv.get('Orifice_Loading_Pct') or psv.get('orifice_loading_pct'), 1)}"],
                 [_L("Akış Tipi", "Flow Type"), str(psv.get('Flow_Type') or psv.get('flow_type') or '-')],
+                [_L("Tahliye Çıkışı", "Vent Outlet"), f"{_fmt(psv.get('vent_exit_velocity_ms'), 0)} m/s, {_fmt(psv.get('vent_outlet_pressure_bar'), 1)} bar(a)" + (_L(", boğulmuş", ", choked") if psv.get('vent_exit_choked') else "")],
                 [_L("Standart", "Standard"), str((module.get('provenance') or {}).get('standard') if isinstance(module, dict) else '-')],
             ])
 
@@ -945,6 +946,8 @@ class ReportGenerator:
                 [_L("Açıklık", "Opening"), f"%{_fmt(valve.get('opening_percent'), 1)}"],
                 [_L("Choked", "Choked"), _fmt(valve.get('is_choked'))],
                 [_L("Gürültü", "Noise"), f"{_fmt(valve.get('noise_db'), 1)} dB"],
+                [_L("Aktüatör", "Actuator"), str((valve.get('actuator') or {}).get('model') or '-')],
+                [_L("Varsayılan Katsayılar", "Assumed Coefficients"), ", ".join(f"{k} = {v}" for k, v in (valve.get('assumed_coefficients') or {}).items()) or '-'],
                 [_L("Uyarı", "Warning"), str(valve.get('warning') or '-')],
             ])
 
@@ -967,11 +970,15 @@ class ReportGenerator:
                 warnings.extend(module.get("warnings") or [])
         if station:
             warnings.extend(((station.get("equipment_sizing") or {}).get("air_coolers") or {}).get("design_warnings") or [])
-            # First in the list: defaults used, design results not reused, approximate compressor calculation.
-            warnings = [w for w in station.get("warnings") or [] if str(w).startswith(("Girdi:", "Termodinamik:"))] + warnings
+            # First in the list: defaults used, design results not reused, approximate compressor calculation,
+            # then relief, blowdown and control valves.
+            warnings = [
+                w for w in station.get("warnings") or []
+                if str(w).startswith(("Girdi:", "Termodinamik:", "PSV:", "ESD:", "ASV:", "PCV:", "TCV:"))
+            ] + warnings
         if warnings:
             story.append(Paragraph("9.7 Modül Uyarıları", styles['Heading3']))
-            for warning in warnings[:20]:
+            for warning in warnings:
                 story.append(Paragraph(f"• {escape(str(warning))}", styles['Normal']))
 
     def generate_performance_report(self, inputs, results):
