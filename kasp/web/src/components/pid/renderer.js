@@ -357,6 +357,8 @@ export function renderStationSvg(data, lang = "tr") {
   const gtX = compX + 60;
   const dischTapX = layout.shelterX + 236;
   const asvX = layout.shelterX + 186;
+  const branchClass = pLines.comp_discharge_branch?.flange_class || "N/A";
+  const headerClass = pLines.unit_discharge_header?.flange_class || "N/A";
 
   for (let i = 0; i < layout.numComps; i++) {
     const y = rowCenterY(layout, layout.numComps, i);
@@ -381,12 +383,12 @@ export function renderStationSvg(data, lang = "tr") {
       <rect x="${compX + 51}" y="${y - 4.5}" width="4.5" height="9" fill="#64748b" stroke="#cbd5e1" stroke-width="0.6" />
       ${renderIsoGasTurbine({ x: gtX, y, width: 64, height: 34, tag: `GT-${i + 1}`, powerText: `${powerPerUnit} kW`, statusText: isSpare ? (isEn ? "STANDBY" : "YEDEK") : (isEn ? "DUTY" : "AKTİF"), isSpare })}
 
-      <!-- Discharge branch: UP -> Anti-Surge Tee -> Check -> CL600|CL900 Spec-Break -> MOV -> Header -->
+      <!-- Discharge branch: UP -> Anti-Surge Tee -> Check -> Spec-Break (only where the class changes) -> MOV -> Header -->
       <path d="M ${compX + 38} ${y - 10} L ${compX + 38} ${dischY} L ${layout.dischHdrX} ${dischY}" fill="none" stroke="${dischCol}" stroke-width="3.2" stroke-linejoin="round" />
       ${isSpare ? "" : `<path d="M ${compX + 38} ${y - 10} L ${compX + 38} ${dischY} L ${layout.dischHdrX} ${dischY}" fill="none" stroke="#fecaca" stroke-width="1" class="station-flow-fast" />`}
       ${renderTeeDot(dischTapX, dischY, "#f59e0b", 2.8)}
       ${renderIsoCheckValve({ cx: dischTapX + 40, cy: dischY, dir: "right", color: dischCol, size: 5.8 })}
-      ${renderSpecBreak({ x: dischTapX + 86, y: dischY, leftClass: "CL600", rightClass: "CL900" })}
+      ${branchClass === headerClass ? "" : renderSpecBreak({ x: dischTapX + 86, y: dischY, leftClass: branchClass, rightClass: headerClass })}
       ${renderIsoValve({ cx: dischTapX + 132, cy: dischY, type: "ball", actuator: "mov", color: dischCol, r: 5.8, showFlanges: true })}
       ${renderTeeDot(layout.dischHdrX, dischY, "#f87171", 3.2)}
     `;
@@ -438,7 +440,7 @@ export function renderStationSvg(data, lang = "tr") {
         line_key: k,
         tag: l?.tag || k.toUpperCase(),
         nominal_size_in: l?.nominal_size_in || "-",
-        pressure_class: "CL600",
+        pressure_class: l?.flange_class || "N/A",
         status: "active",
       }));
 
@@ -458,7 +460,7 @@ export function renderStationSvg(data, lang = "tr") {
     if (col >= cols) return;
     const lx = schedX + 12 + col * colW;
     const ly = layout.lineStripY + 39 + row * 22;
-    const desig = ln.designation || `${String(ln.nominal_size_in).replace(/"/g, "")}"-${ln.tag}-${ln.pressure_class || "CL600"}`;
+    const desig = ln.designation || `${String(ln.nominal_size_in).replace(/"/g, "")}"-${ln.tag}-${ln.pressure_class || "N/A"}`;
     lineStripSvg += `<text x="${lx}" y="${ly}" fill="#cbd5e1" font-size="6.1" font-family="${PID_FONT}">${escapeXml(desig)}</text>`;
   });
 

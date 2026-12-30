@@ -908,7 +908,6 @@ def _estimate_cooler_bundle_and_specs(
         "tube_passes": tube_passes,
         "tube_length_m": tube_length_m,
         "tube_wall_bwg": "12 BWG",
-        "nozzle_rating": "ANSI Class 600 RF",
         "draft_type": "Forced-Draft (API 661 / Spec 5234 §1.1.1)",
         "fan_blades_min": 4,
         "max_fan_tip_speed_ms": 50.0,
@@ -1060,6 +1059,40 @@ def _size_station_utilities_and_relief(
     }
 
 
+def _assign_flange_classes(
+    p_lines: Dict[str, Dict[str, Any]],
+    p_in_bar: float,
+    psv_set_bar_a: float,
+) -> List[str]:
+    """Set `flange_class` on every line from its design pressure and temperature (screening).
+
+    Lines above suction pressure are protected by the discharge PSV, so its set pressure must be covered too.
+    """
+    from kasp.integrations.api5l.vendor.database import is_stainless_grade
+    from kasp.integrations.control_valve.vendor.valve_selection import derated_mawp_bar, recommend_pressure_class
+
+    warnings: List[str] = []
+    for line in p_lines.values():
+        p_bar, t_c = float(line["design_pressure_bar"]), float(line["temp_c"])
+        if float(line["pressure_bar"]) > p_in_bar:
+            p_bar = max(p_bar, psv_set_bar_a)
+        # Group 2.2 is rated lower than carbon steel, so it is the safe side for every stainless grade.
+        material_group = "CF8M" if is_stainless_grade(line["pipe_material"]) else "WCB"
+        flange_class = recommend_pressure_class(p_bar, t_c, material_group)
+        if derated_mawp_bar(flange_class, t_c, material_group) < p_bar:
+            warnings.append(
+                f"{line['tag']}: {p_bar:.1f} bar / {t_c:.0f} °C tasarım koşulu en yüksek flanş sınıfı "
+                f"{flange_class} sınırının üzerinde; standart flanş sınıfı atanmadı, özel tasarım gerekir."
+            )
+            flange_class = None
+        line["flange_class"] = flange_class
+    return warnings
+
+
+def _flange_label(flange_class: Optional[str]) -> str:
+    return f"Class {flange_class[2:]}" if flange_class else "standart sınıf dışı"
+
+
 def _build_pid_topology(
     *,
     p_lines: Dict[str, Dict[str, Any]],
@@ -1084,27 +1117,13 @@ def _build_pid_topology(
     total_mass_flow_kgs: float,
 ) -> Dict[str, Any]:
     """Build structured ANSI/ISA-5.1 + ISO 10628-2 P&ID topology contract."""
-    discharge_keys = {
-        "comp_discharge_branch",
-        "unit_discharge_header",
-        "discharge_header",
-        "cooler_inlet",
-        "cooler_outlet",
-        "cooler_bypass",
-        "cooler_bay_risers",
-        "cooler_bay_outlet_risers",
-        "mainline_outlet",
-        "pig_kicker_launcher",
-        "psv_relief_riser",
-        "esd_blowdown_hp",
-    }
     pid_lines: List[Dict[str, Any]] = []
     for line_key, line in (p_lines or {}).items():
         if not isinstance(line, dict):
             continue
         tag = str(line.get("tag") or line_key.upper())
         nps = str(line.get("nominal_size_in") or "-")
-        p_class = "CL900" if line_key in discharge_keys else "CL600"
+        p_class = line["flange_class"] or "N/A"
         flow_meta = pipe_flows.get(line_key) if isinstance(pipe_flows, dict) else None
         status = str((flow_meta or {}).get("status") or ("closed" if "bypass" in line_key or "recycle" in line_key else "active"))
         speed_factor = float((flow_meta or {}).get("speed_factor") or (0.0 if status == "closed" else 1.0))
@@ -1185,7 +1204,10 @@ def _build_pid_topology(
     return {
         "schema": "kasp-pid-topology/1",
         "standards": ["ANSI/ISA-5.1", "ISO 10628-2", "ASME Y32.11"],
-        "pressure_classes": {"suction": "CL600", "discharge": "CL900"},
+        "pressure_classes": {
+            "suction": p_lines["suction_header"]["flange_class"],
+            "discharge": p_lines["unit_discharge_header"]["flange_class"],
+        },
         "counts": {
             "cyclones_op": cyclone_op_count,
             "cyclones_total": cyclone_op_count + 1,
@@ -1992,8 +2014,6 @@ def calculate_station_process_model(
 
     # 8. Mainline Pigging Units
     mainline_nps = 24 if mass_flow_kgs < 50 else (36 if mass_flow_kgs < 120 else 48)
-    pig_receiver_size = f"{mainline_nps}\" x {mainline_nps + 4}\" Class 600"
-    pig_launcher_size = f"{mainline_nps}\" x {mainline_nps + 4}\" Class 900"
 
     # 9. Process Nodes Matrix (Compressor Outlet == Unit Discharge Header == Gas Cooler Inlet)
     nodes = [
@@ -2135,6 +2155,12 @@ def calculate_station_process_model(
         discharge_equiv_length_m=discharge_equiv_length_m,
     )
     p_lines = station_piping["lines"]
+    flange_warnings = _assign_flange_classes(p_lines, p_in, psv_set_pressure_bar + p_atm_bar)
+    receiver_class = _flange_label(p_lines["mainline_inlet"]["flange_class"])
+    launcher_class = _flange_label(p_lines["mainline_outlet"]["flange_class"])
+    cooler_nozzle_class = _flange_label(p_lines["cooler_bay_inlet_header"]["flange_class"])
+    pig_receiver_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {receiver_class}"
+    pig_launcher_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {launcher_class}"
 
     # 10b. Emergency Shutdown & Depressurization (ESD / BDV) Sizing:
     # HP blowdown uses user `esd_hp_volume_m3` at Compressor Outlet Pressure (`p_out`)
@@ -2335,6 +2361,7 @@ def calculate_station_process_model(
     _add_warnings("ESD", esd_warnings)
     _add_warnings("Yardımcı Tesisler", station_utilities.get("warnings", []))
     _add_warnings("Boru Ağı", station_piping.get("warnings", []))
+    _add_warnings("Flanş Sınıfı", flange_warnings)
 
     # 11. Pipe Flow Vectors (Dynamic speed factors scaled by actual flow velocities)
     pipe_flows = {
@@ -2714,7 +2741,7 @@ def calculate_station_process_model(
                     {"param": "suction_pressure_bar", "label": "PIG-R İşletme Basıncı", "value": round(p_in, 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Kompresör Giriş Basıncı (p_in)"},
                     {"param": "discharge_pressure_bar", "label": "PIG-L İşletme Basıncı", "value": p_post_cooler, "unit": "bar(a)", "source": "station_3d_calc", "origin_detail": "p_out − Gaz Soğutucu ΔP (3D İstasyon Hesabı)"},
                     {"param": "mainline_nps", "label": "Ana Hat Bağlantı Çapı", "value": p_lines["mainline_inlet"]["nominal_size_in"], "unit": "NPS", "source": "station_3d_calc", "origin_detail": "L-101 / L-115 Hız Sınırı & Barlow Boru Çapı Hesabı"},
-                    {"param": "barrel_oversize_in", "label": "Kovan Gövde Büyütme Payı", "value": "+4\"", "unit": "inç", "source": "fixed_default", "origin_detail": "Sabit BOTAŞ Pig Trap standardı (Hat Çapı + 4\", Class 600/900)"},
+                    {"param": "barrel_oversize_in", "label": "Kovan Gövde Büyütme Payı", "value": "+4\"", "unit": "inç", "source": "fixed_default", "origin_detail": f"Sabit BOTAŞ Pig Trap standardı (Hat Çapı + 4\", {receiver_class} / {launcher_class})"},
                 ],
             },
             {
@@ -3043,7 +3070,7 @@ def calculate_station_process_model(
                     "tube_passes": cooler_bundle_spec["tube_passes"],
                     "tube_length_m": cooler_bundle_spec["tube_length_m"],
                     "tube_wall_bwg": cooler_bundle_spec["tube_wall_bwg"],
-                    "nozzle_rating": cooler_bundle_spec["nozzle_rating"],
+                    "nozzle_rating": f"{cooler_nozzle_class} RF",
                 },
                 "draft_type": cooler_bundle_spec["draft_type"],
                 "fan_blades_min": cooler_bundle_spec["fan_blades_min"],

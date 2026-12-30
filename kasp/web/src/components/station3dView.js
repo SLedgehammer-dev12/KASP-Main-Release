@@ -4594,7 +4594,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       tag = `PIG-R-56"x48"`;
       sub = `Suction Pig Alıcı Kovanı & İstasyon Yan Vanaları (4500 §5.4, §5.12–13)`;
       rows = [
-        ["Kovan Ölçüsü:", `${pig.receiver || 'PIG-R 56"x48" (ANSI Class 600)'}`],
+        ["Kovan Ölçüsü:", `${pig.receiver || "-"}`],
         ["İşletme Basıncı:", `${sm.suction_pressure_bar || 45.0} bar(a)`],
         ["İstasyon Yan & Ana Vana:", `${pig.side_valves || "Gas-over-Oil Fail-Closed"} · ΔP Kilidi: ${pig.dp_interlock_barg || "0.5–4.0 barg"}`],
         ["Loading & Station Bypass:", `${pig.loading_line || "4500 §5.12 Loading"} · ${pig.station_bypass_check || "4500 §5.13 Non-Slam Check Bypass"}`],

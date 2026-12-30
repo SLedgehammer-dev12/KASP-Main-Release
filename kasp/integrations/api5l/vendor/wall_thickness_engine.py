@@ -10,10 +10,13 @@ Standard schedule selection from ASME B36.10M (Carbon Steel) and ASME B36.19M (S
 import math
 from typing import Any, Dict, List, Optional
 
+from kasp.core.pipe_sizing import ASME_B36_10M_DATA
+
 from .database import (
     ASME_B36_10_TABLE,
     ASME_B36_19_TABLE,
     PIPE_SIZES_TABLE,
+    b313_allowable_stress_mpa,
     get_pipe_size_by_inch,
     get_smys_info,
     is_stainless_grade,
@@ -141,11 +144,13 @@ class WallThicknessEngine:
         manufacturing_process: str = "SAWH",  # "SMLS", "ERW HFW", "SAWH", "SAWL"
         apply_negative_tolerance: bool = True,
         manual_negative_tolerance_percent: Optional[float] = None,
-        psl_level: str = "PSL2"           # "PSL1", "PSL2"
+        psl_level: str = "PSL2",          # "PSL1", "PSL2"
+        selected_wall_mm: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Calculates required wall thickness across BOTAŞ, ASME B31.8/B31.4, or ASME B31.3,
         and selects the appropriate nominal schedule from ASME B36.10M or ASME B36.19M.
+        With `selected_wall_mm` that wall is checked instead of selecting a schedule.
         """
         try:
             _p = float(design_pressure_bar)
@@ -159,7 +164,7 @@ class WallThicknessEngine:
         if not _p > 0.0:
             raise ValueError("design_pressure_bar must be > 0.")
         if not 0.0 < _f <= 1.0:
-            raise ValueError("design_factor_f must be in (0, 1].")
+            raise ValueError(f"Tasarım faktörü F, 0 ile 1 arasında olmalıdır (girilen: {_f}).")
         if not 0.0 < _e <= 1.0:
             raise ValueError("longitudinal_joint_factor_e must be in (0, 1].")
         if not 0.0 < _t <= 1.0:
@@ -183,8 +188,10 @@ class WallThicknessEngine:
                 d_mm = round(inch_val * 25.4, 2)
                 d_inch = f"{inch_val}\""
             except (ValueError, TypeError):
-                d_mm = 114.3
-                d_inch = diameter_inch
+                if inch_clean not in ASME_B36_10M_DATA:
+                    raise ValueError(f"Bilinmeyen boru anma çapı: '{diameter_inch}'.")
+                d_mm = ASME_B36_10M_DATA[inch_clean]["OD_mm"]
+                d_inch = f'{inch_clean}"'
 
         smys_info = get_smys_info(material_grade)
         smys_mpa = smys_info['yield_min_mpa']  # MPa
@@ -218,7 +225,7 @@ class WallThicknessEngine:
         elif "B31.3" in std_upper:
             # ASME B31.3 Process Piping (Paragraph 304.1.2)
             # t = (P * D) / [2 * (S * E * W + P * Y)] + c
-            allowable_s_mpa = smys_info.get('allowable_stress_mpa', smys_mpa / 1.5)
+            allowable_s_mpa = b313_allowable_stress_mpa(smys_info)
             e_quality = longitudinal_joint_factor_e
             w_factor = 1.0  # Weld joint strength reduction factor
             y_coeff = 0.40  # Coefficient for ferritic/austenitic steel at T < 482 C
@@ -283,7 +290,9 @@ class WallThicknessEngine:
                     tolerance_rule_description = f"Kullanıcı Tanımlı Negatif İmalat Toleransı: -%{tolerance_percent_used:.1f}"
                 else:
                     # Automatic API 5L Table 11
-                    tol_info = WallThicknessEngine.get_api_5l_wall_negative_tolerance(d_mm, t_req, manufacturing_process)
+                    tol_info = WallThicknessEngine.get_api_5l_wall_negative_tolerance(
+                        d_mm, selected_wall_mm or t_req, manufacturing_process
+                    )
                     tolerance_percent_used = tol_info['tolerance_percent']
                     tolerance_rule_description = tol_info['rule_description']
                     effective_apply_tolerance = True
@@ -326,13 +335,13 @@ class WallThicknessEngine:
             ]
 
         # If required thickness exceeds highest standard schedule in table, dynamically append safe nominal thickness
-        if t_req > max(avail_thks):
+        if selected_wall_mm is None and t_req > max(avail_thks):
             step_thk = math.ceil(t_req / 0.5) * 0.5
             avail_thks.append(step_thk)
 
         # Select standard nominal thickness based on effective tolerance check
-        selected_thk = avail_thks[-1]
-        for thk in sorted(avail_thks):
+        selected_thk = avail_thks[-1] if selected_wall_mm is None else float(selected_wall_mm)
+        for thk in sorted(avail_thks) if selected_wall_mm is None else ():
             if effective_apply_tolerance and tolerance_percent_used > 0:
                 eff_thk = thk * (1.0 - (tolerance_percent_used / 100.0))
                 if eff_thk >= t_req:
@@ -344,8 +353,9 @@ class WallThicknessEngine:
                     break
 
         if effective_apply_tolerance and tolerance_percent_used > 0:
-            neg_tolerance_val = round(selected_thk * (1.0 - (tolerance_percent_used / 100.0)), 2)
-            is_safe = neg_tolerance_val >= t_req
+            net_thk = selected_thk * (1.0 - (tolerance_percent_used / 100.0))
+            neg_tolerance_val = round(net_thk, 3)
+            is_safe = net_thk >= t_req
         else:
             neg_tolerance_val = selected_thk
             is_safe = selected_thk >= t_req

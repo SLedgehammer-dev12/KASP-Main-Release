@@ -3,6 +3,9 @@ Database containing standards for API 5L PSL2, BOTAŞ Specifications, ASME B31.8
 Generated automatically from verified Excel data source with accurate column mappings.
 """
 
+import math
+import re
+
 # API 5L PSL2 Steel Grades SMYS & Mechanical Properties
 API_5L_SMYS_TABLE = {
     "GRADE A": {
@@ -307,6 +310,14 @@ API_5L_SMYS_TABLE = {
         "allowable_stress_psi": 30500.0,
         "strain_value": 0.20,
         "is_stainless": True
+    },
+    "ASTM A335 P11": {
+        "grade": "ASTM A335 P11",
+        "iso_grade": "P11",
+        "smys_psi": 30000.0,
+        "yield_min_mpa": 205.0,
+        "tensile_min_psi": 60000.0,
+        "tensile_min_mpa": 415.0
     }
 }
 
@@ -2858,25 +2869,60 @@ ASME_B36_19_TABLE = {
     "36": [6.35, 7.92, 9.53, 12.70]
 }
 
+def _compact_grade(name) -> str:
+    """'API 5L Gr. B', 'ASTM A106 Grade B' and 'GRADE B' all reduce to 'B'."""
+    g = re.sub(r"[^A-Z0-9]", "", str(name).upper())
+    g = re.sub(r"^(API5L|ASTM)", "", g)
+    g = re.sub(r"^(A53|A106)(?=(GRADE|GR)?B$)|^A312(?=TP)", "", g)
+    return re.sub(r"^(GRADE|GR|TP|SS)", "", g)
+
+
+_GRADE_BY_COMPACT_NAME = {
+    _compact_grade(name): key
+    for table in (API_5L_PSL1_SMYS_TABLE, API_5L_SMYS_TABLE)
+    for key, info in table.items()
+    for name in (key, info["iso_grade"])
+}
+_GRADE_BY_COMPACT_NAME.update({
+    "304": "SS 304 / 304L",
+    "316": "SS 316 / 316L",
+})
+
+
+def normalize_steel_grade(name) -> str:
+    """Canonical grade key for any spelling used in KASP; ValueError when unknown."""
+    try:
+        return _GRADE_BY_COMPACT_NAME[_compact_grade(name)]
+    except KeyError:
+        raise ValueError(
+            f"Bilinmeyen boru malzemesi / çelik sınıfı: '{name}'. "
+            "Örnek: API 5L Gr. B, X42, X52, X60, X65, X70, X80, ASTM A106 Grade B."
+        ) from None
+
+
 def is_stainless_grade(grade: str) -> bool:
     """Returns True if the material grade is stainless steel or duplex."""
-    g = grade.upper().strip()
-    return "SS" in g or "304" in g or "316" in g or "321" in g or "DUPLEX" in g
+    return bool(API_5L_SMYS_TABLE.get(normalize_steel_grade(grade), {}).get("is_stainless"))
 
 # Helper functions
 def get_smys_info(grade: str, psl_level: str = "PSL2"):
-    g = grade.upper().strip()
+    g = normalize_steel_grade(grade)
     is_psl1 = psl_level and "PSL1" in str(psl_level).upper()
     table = API_5L_PSL1_SMYS_TABLE if is_psl1 else API_5L_SMYS_TABLE
-    if g in table:
-        info = dict(table[g])
-    else:
-        default_grade = 'GRADE B' if is_psl1 else 'X65'
-        info = dict(table[default_grade])
-        info['is_unrecognized_fallback'] = True
-        info['requested_grade'] = grade
+    if g not in table:
+        raise ValueError(f"'{grade}' çelik sınıfı {'PSL1' if is_psl1 else 'PSL2'} için tanımlı değil.")
+    info = dict(table[g])
     info.setdefault('smys_psi', info.get('yield_min_psi', 0.0))
     return info
+
+
+def b313_allowable_stress_mpa(info: dict) -> float:
+    """B31.3 basic allowable (screening): min(2/3 SMYS, SMTS/3), capped by the tabulated value."""
+    return min(
+        info["yield_min_mpa"] * 2.0 / 3.0,
+        info["tensile_min_mpa"] / 3.0,
+        info.get("allowable_stress_mpa", math.inf),
+    )
 
 
 def get_chemical_rules(

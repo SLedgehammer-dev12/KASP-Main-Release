@@ -1672,7 +1672,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
         <p><b>İşlev:</b> Ana iletim hattından gelen pig araçlarını yakalar; Gas-over-Oil istasyon yan vanaları (0.5–4.0 barg ΔP kilidi), Loading hattı (§5.12) ve Non-Slam Check Bypass (§5.13) ile entegredir.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
-          <tr><td>Kovan Ölçüsü</td><td>${escapeHtml(pig.receiver || 'PIG-R-56"x48" (ANSI Class 600)')}</td></tr>
+          <tr><td>Kovan Ölçüsü</td><td>${escapeHtml(pig.receiver || "-")}</td></tr>
           <tr><td>İşletme Basıncı</td><td>${sm.suction_pressure_bar} bar(a)</td></tr>
           <tr><td>Yan Vana &amp; ΔP Kilidi</td><td>${escapeHtml(pig.side_valves || "Gas-over-Oil Fail-Closed")} • ${escapeHtml(pig.dp_interlock_barg || "0.5–4.0 barg")}</td></tr>
           <tr><td>Loading &amp; Station Bypass</td><td>${escapeHtml(pig.loading_line || "4500 §5.12 Loading")} • ${escapeHtml(pig.station_bypass_check || "4500 §5.13 Check Bypass")}</td></tr>
@@ -1945,7 +1945,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
         <p><b>İşlev:</b> Basınçlandırılmış ve soğutulmuş gaz iletim hattına akıllı pig araçlarını fırlatır.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
-          <tr><td>Kovan Ölçüsü</td><td>PIG-L-56"x48" (ANSI Class 900)</td></tr>
+          <tr><td>Kovan Ölçüsü</td><td>${escapeHtml(eq.pigging?.launcher || "-")}</td></tr>
           <tr><td>İşletme Basıncı</td><td>${sm.discharge_pressure_bar} bar(a)</td></tr>
           <tr><td>Sinyal Verici</td><td>Manyetik Pinger & Geçiş Dedektörü</td></tr>
         </table>
@@ -2378,10 +2378,10 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
             <div class="station-param-field">
               <label for="select-param-material">Boru Çelik Sınıfı</label>
               <select id="select-param-material">
-                <option value="API 5L X70" ${inputs.pipe_material === "API 5L X70" ? "selected" : ""}>API 5L X70 (485 MPa)</option>
-                <option value="API 5L X65" ${inputs.pipe_material === "API 5L X65" ? "selected" : ""}>API 5L X65 (450 MPa)</option>
-                <option value="API 5L X52" ${inputs.pipe_material === "API 5L X52" ? "selected" : ""}>API 5L X52 (360 MPa)</option>
-                <option value="API 5L Gr. B" ${inputs.pipe_material === "API 5L Gr. B" ? "selected" : ""}>API 5L Gr. B (245 MPa)</option>
+                <option value="API 5L X70" ${inputs.pipe_material === "API 5L X70" ? "selected" : ""}>API 5L X70 (483 MPa)</option>
+                <option value="API 5L X65" ${inputs.pipe_material === "API 5L X65" ? "selected" : ""}>API 5L X65 (448 MPa)</option>
+                <option value="API 5L X52" ${inputs.pipe_material === "API 5L X52" ? "selected" : ""}>API 5L X52 (359 MPa)</option>
+                <option value="API 5L Gr. B" ${inputs.pipe_material === "API 5L Gr. B" ? "selected" : ""}>API 5L Gr. B (241 MPa)</option>
               </select>
             </div>
 
@@ -2937,7 +2937,7 @@ function renderPipeSizingTable(piping) {
 
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 10px; color: var(--color-text-secondary); flex-wrap: wrap; gap: 6px;">
         <div>
-          <span>Boru Malzemesi: <b>${escapeHtml(piping.pipe_material || "API 5L X70")} (SMYS = 485 MPa)</b></span>
+          <span>Boru Malzemesi: <b>${escapeHtml(piping.pipe_material || "API 5L X70")} (SMYS = ${escapeHtml(String(piping.smys_mpa ?? "-"))} MPa)</b></span>
           <span style="margin: 0 6px;">•</span>
           <span>İstasyon Emniyet Tasarım Faktörü: <b>F = ${piping.design_factor_F ? piping.design_factor_F.toFixed(2) : "0.50"} (ASME B31.8 Sınıf 1 Bölüm 2 Kompresör Sahası)</b></span>
           <span style="margin: 0 6px;">•</span>

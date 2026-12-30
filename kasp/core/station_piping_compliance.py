@@ -12,9 +12,9 @@ import math
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kasp.core.pipe_sizing import (
-    PIPE_MATERIALS,
     churchill_friction_factor,
     lee_gonzalez_eakin_viscosity,
+    resolve_pipe_material,
 )
 
 GAS_CONSTANT_R = 8.314462
@@ -256,31 +256,14 @@ def calculate_compressible_pipe_dp(
 
 
 def _resolve_material_props(pipe_material: str) -> Dict[str, Any]:
-    raw_name = str(pipe_material or "API 5L X70")
-    smys_val = PIPE_MATERIALS.get(raw_name, PIPE_MATERIALS.get("API 5L X70", 483.0))
-    if isinstance(smys_val, dict):
-        smys_mpa = float(smys_val.get("SMYS_MPa", 483.0))
-        uts_mpa = float(smys_val.get("UTS_MPa", 570.0))
-    else:
-        smys_mpa = float(smys_val or 483.0)
-        uts_mpa = max(smys_mpa + 85.0, smys_mpa * 1.18)
-        try:
-            from kasp.integrations.api5l.vendor.database import get_smys_info
+    from kasp.integrations.api5l.vendor.database import b313_allowable_stress_mpa
 
-            grade = raw_name.replace("API 5L ", "").strip()
-            if grade.lower() in {"gr. b", "gr b", "grade b"}:
-                grade = "GRADE B"
-            info = get_smys_info(grade)
-            if isinstance(info, dict):
-                smys_mpa = float(info.get("yield_min_mpa") or smys_mpa)
-                uts_mpa = float(info.get("tensile_min_mpa") or uts_mpa)
-        except Exception:
-            pass
-    is_ss = any(tok in raw_name.upper() for tok in ("304", "316", "SS", "DUPLEX"))
+    info = resolve_pipe_material(pipe_material)
+    is_ss = bool(info.get("is_stainless"))
     return {
-        "smys_mpa": smys_mpa,
-        "uts_mpa": uts_mpa,
-        "b313_allowable_s_mpa": min(smys_mpa * (2.0 / 3.0), uts_mpa / 3.0),
+        "smys_mpa": info["yield_min_mpa"],
+        "uts_mpa": info["tensile_min_mpa"],
+        "b313_allowable_s_mpa": b313_allowable_stress_mpa(info),
         "youngs_modulus_mpa": 193000.0 if is_ss else 200000.0,
         "thermal_alpha_per_k": 16.5e-6 if is_ss else 11.7e-6,
     }
@@ -295,7 +278,7 @@ def evaluate_b313_b318_stress(
 ) -> Dict[str, Any]:
     """
     ASME B31.8 hoop pressure design + ANSI B31.3 sustained & thermal expansion stress check.
-    Returns governing values across the evaluated header segments.
+    Returns governing values across the evaluated line segments.
     """
     mat = _resolve_material_props(pipe_material)
     smys = mat["smys_mpa"]
@@ -692,40 +675,25 @@ def evaluate_station_piping_compliance(
     velocity_ok = len(lines_exceeding_20) == 0
 
     # 4. ANSI B31.3 + ASME B31.8 stress & support span analysis
+    # The wall is the one selected for each line; its net value follows the selected standard.
     stress_segments = [
         {
-            "key": "suction_header",
-            "tag": suct_hdr.get("tag", "L-102"),
-            "p_design_bar": suct_hdr.get("design_pressure_bar", max(p_in_bar * 1.15, p_out_bar)),
-            "t_design_c": t_in_c,
-            "od_mm": suct_hdr.get("od_mm", 508.0),
-            "wall_thickness_mm": suct_hdr.get("wall_thickness_mm", 14.3),
-            "rho_kgm3": suct_hdr.get("density_kgm3", suction_hyd["rho_inlet_kgm3"]),
-            "minimum_standard_thickness_mm": (suct_hdr.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
-            "mill_tolerance_pct": (suct_hdr.get("standard_recommendation") or {}).get("tolerance_percent"),
-        },
-        {
-            "key": "unit_discharge_header",
-            "tag": unit_disch_hdr.get("tag", "L-109A"),
-            "p_design_bar": unit_disch_hdr.get("design_pressure_bar", p_out_bar * 1.10),
-            "t_design_c": t_discharge_c,
-            "od_mm": unit_disch_hdr.get("od_mm", 508.0),
-            "wall_thickness_mm": unit_disch_hdr.get("wall_thickness_mm", 14.3),
-            "rho_kgm3": unit_disch_hdr.get("density_kgm3", disch_hot_hyd["rho_inlet_kgm3"]),
-            "minimum_standard_thickness_mm": (unit_disch_hdr.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
-            "mill_tolerance_pct": (unit_disch_hdr.get("standard_recommendation") or {}).get("tolerance_percent"),
-        },
-        {
-            "key": "discharge_header",
-            "tag": disch_hdr.get("tag", "L-109"),
-            "p_design_bar": disch_hdr.get("design_pressure_bar", p_out_bar * 1.10),
-            "t_design_c": t_cooled_c,
-            "od_mm": disch_hdr.get("od_mm", 508.0),
-            "wall_thickness_mm": disch_hdr.get("wall_thickness_mm", 14.3),
-            "rho_kgm3": disch_hdr.get("density_kgm3", disch_cold_hyd["rho_inlet_kgm3"]),
-            "minimum_standard_thickness_mm": (disch_hdr.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
-            "mill_tolerance_pct": (disch_hdr.get("standard_recommendation") or {}).get("tolerance_percent"),
-        },
+            "key": key,
+            "tag": line.get("tag", key),
+            "p_design_bar": line.get("design_pressure_bar", p_out_bar * 1.15),
+            "t_design_c": line.get("temp_c", t_discharge_c),
+            "od_mm": line.get("od_mm"),
+            "wall_thickness_mm": line.get("wall_thickness_mm"),
+            "rho_kgm3": line.get("gas_density_kgm3") or line.get("density_kgm3"),
+            "minimum_standard_thickness_mm": (line.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
+            "mill_tolerance_pct": (line.get("standard_recommendation") or {}).get("tolerance_percent"),
+        }
+        for key, line in lines.items()
+    ]
+    walls_below_standard = [
+        str(line.get("tag", key))
+        for key, line in lines.items()
+        if (line.get("standard_recommendation") or {}).get("is_sufficient") is False
     ]
     stress_report = evaluate_b313_b318_stress(
         segments=stress_segments,
@@ -828,6 +796,7 @@ def evaluate_station_piping_compliance(
         and disch_dp_ok
         and velocity_ok
         and stress_report["compliant"]
+        and not walls_below_standard
         and acoustic_report["compliant"]
     )
 
@@ -874,6 +843,10 @@ def evaluate_station_piping_compliance(
             "compliant": velocity_ok,
         },
         "stress_b313_b318": stress_report,
+        "wall_thickness_check": {
+            "failing_lines": walls_below_standard,
+            "compliant": not walls_below_standard,
+        },
         "acoustic_pulsation": acoustic_report,
         "aiv_screening": aiv_screening,
     }

@@ -11,7 +11,7 @@ Embedded from Natural Gas Flow Calc project with ASME B36.10M & API 5L Standards
 """
 
 import math
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Callable, List, Optional, Tuple
 
 # Boru Malzemeleri ve SMYS (Specified Minimum Yield Strength - MPa)
 PIPE_MATERIALS: Dict[str, float] = {
@@ -100,6 +100,18 @@ ASME_B36_10M_DATA: Dict[str, Dict[str, Any]] = {
     "72": {"OD_mm": 1829.00, "schedules": {"STD": 12.70, "20": 20.62, "30": 28.58, "40": 34.92}},
     "80": {"OD_mm": 2032.00, "schedules": {"STD": 14.27, "20": 22.22, "30": 30.18, "40": 38.10}},
 }
+
+
+def resolve_pipe_material(material: str) -> Dict[str, Any]:
+    """Grade data shared by line sizing and the stress check; the lower SMYS of the two KASP tables governs."""
+    from kasp.integrations.api5l.vendor.database import get_smys_info, normalize_steel_grade
+
+    info = get_smys_info(material)
+    info["yield_min_mpa"] = min(
+        [info["yield_min_mpa"]]
+        + [smys for name, smys in PIPE_MATERIALS.items() if normalize_steel_grade(name) == info["grade"]]
+    )
+    return info
 
 
 def nd_sort_key(nd_str: str) -> float:
@@ -215,10 +227,12 @@ def get_sorted_pipes(
     F: float = 0.50,
     E: float = 1.0,
     T: float = 1.0,
+    wall_ok: Optional[Callable[[str, float, float], bool]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Evaluates ASME B36.10M pipes and filters schedules that satisfy Barlow's minimum wall thickness:
     t_required = (P_design * OD) / (2 * SMYS * F * E * T)
+    `wall_ok(nominal, t_mm, t_required_mm)` can add a further acceptance rule.
     """
     smys_safe = max(50.0, float(SMYS_mpa)) if (SMYS_mpa is not None and float(SMYS_mpa) > 0) else 483.0
     F_safe = max(0.10, min(1.0, float(F))) if (F is not None and float(F) > 0) else 0.50
@@ -236,7 +250,7 @@ def get_sorted_pipes(
         t_req_mm = (p_des * OD_m / denom) * 1000.0
 
         for schedule, t_mm in data["schedules"].items():
-            if t_mm >= t_req_mm:
+            if t_mm >= t_req_mm and (wall_ok is None or wall_ok(nominal, t_mm, t_req_mm)):
                 D_inner_mm = OD_mm - 2.0 * t_mm
                 if D_inner_mm > 0:
                     valid_pipes.append({
@@ -272,11 +286,13 @@ def size_single_pipe(
     fitting_k_total: float = 0.0,
     elevation_m: float = 0.0,
     enforce_preferred_nominal: bool = False,
+    wall_ok: Optional[Callable[[float, str, float, float], bool]] = None,
 ) -> Dict[str, Any]:
     """
     Finds the optimum commercial pipe (ASME B36.10M / API 5L) for a given natural gas flow condition.
     Checks:
     1. Barlow's formula: t >= t_req at design pressure
+       (plus `wall_ok(p_design_bar, nominal, t_mm, t_required_mm)` when given)
     2. Gas velocity: v <= max_velocity_ms (default 20.0 m/s)
     3. API RP 14E erosion velocity: v <= v_erosion
     4. Pressure gradient & weight minimization
@@ -318,7 +334,7 @@ def size_single_pipe(
     v_erosion = calculate_erosion_velocity(rho, c_erosion)
 
     # SMYS
-    SMYS_mpa = PIPE_MATERIALS.get(material, 483.0)
+    SMYS_mpa = resolve_pipe_material(material)["yield_min_mpa"]
     roughness = PIPE_ROUGHNESS.get(material, 0.0457e-3)
 
     # ASME B31.8 Table 841.1.8-1 temperature derating factor
@@ -331,6 +347,7 @@ def size_single_pipe(
         F=design_factor_F,
         E=1.0,
         T=temp_factor_T,
+        wall_ok=None if wall_ok is None else (lambda *wall: wall_ok(p_design_bar, *wall)),
     )
 
     if not candidates:

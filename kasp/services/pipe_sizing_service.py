@@ -7,6 +7,7 @@ Embedded from Natural Gas Flow Calc project with ASME B36.10M / API 5L engineeri
 """
 
 import math
+from functools import lru_cache
 from typing import Dict, Any, List, Optional, Tuple
 from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.pipe_sizing import (
@@ -18,6 +19,7 @@ from kasp.core.pipe_sizing import (
     nd_sort_key,
 )
 from kasp.core.properties import ThermodynamicSolver
+from kasp.integrations.api5l.vendor.wall_thickness_engine import WallThicknessEngine
 
 
 _PIPE_EOS_ALIASES = {
@@ -204,6 +206,34 @@ class PipeSizingService:
         flt_in_nom = _norm_nominal(filter_inlet_nominal)
         flt_out_nom = _norm_nominal(filter_outlet_nominal)
 
+        standard_map = {
+            "botas": "BOTAŞ",
+            "botaş": "BOTAŞ",
+            "api5l": "ASME B31.8 / ASME B31.4",
+            "api 5l": "ASME B31.8 / ASME B31.4",
+            "b31.8": "ASME B31.8 / ASME B31.4",
+            "b31.3": "ASME B31.3",
+        }
+        standard_code = standard_map.get(str(pipe_standard).strip().lower(), str(pipe_standard or "BOTAŞ"))
+
+        @lru_cache(maxsize=None)
+        def _check_wall(p_design_bar: float, nominal: str, wall_mm: float) -> Dict[str, Any]:
+            return WallThicknessEngine.calculate_wall_thickness(
+                diameter_inch=nominal,
+                material_grade=pipe_material,
+                design_pressure_bar=p_design_bar,
+                design_factor_f=float(design_factor_F),
+                location_type="Station",
+                standard_code=standard_code,
+                psl_level=str(psl_level or "PSL2"),
+                selected_wall_mm=wall_mm,
+            )["calculation_results"]
+
+        def _wall_ok(p_design_bar: float, nominal: str, wall_mm: float, t_required_mm: float) -> bool:
+            # The net wall must also carry the B31.8 hoop limit, which the compliance check tests.
+            cr = _check_wall(p_design_bar, nominal, wall_mm)
+            return cr["is_nominal_sufficient"] and cr["t_min_standard_mm"] >= t_required_mm
+
         def _size_line(
             flow_kgs: float,
             p_bar: float,
@@ -226,6 +256,7 @@ class PipeSizingService:
                 density_kgm3=props["density_kgm3"],
                 viscosity_pa_s=props["viscosity_pa_s"],
                 z_factor=props["z_factor"],
+                wall_ok=_wall_ok,
             )
 
         # Flow divisions
@@ -805,50 +836,21 @@ class PipeSizingService:
             if larger_key in lines:
                 lines[larger_key]["diameter_equalized_to"] = f'{larger_nominal}"'
 
-        # Standard-specific wall thickness recommendation (BOTAŞ / API 5L PSL2)
-        standard_map = {
-            "botas": "BOTAŞ",
-            "botaş": "BOTAŞ",
-            "api5l": "ASME B31.8 / ASME B31.4",
-            "api 5l": "ASME B31.8 / ASME B31.4",
-            "b31.8": "ASME B31.8 / ASME B31.4",
-            "b31.3": "ASME B31.3",
-        }
-        standard_code = standard_map.get(str(pipe_standard).strip().lower(), str(pipe_standard or "BOTAŞ"))
+        # Check of the selected wall against the selected standard (BOTAŞ / API 5L / B31.3)
         for line in lines.values():
-            nominal_key = line.get("nominal_key")
-            if not nominal_key:
-                continue
-            try:
-                from kasp.integrations.api5l.vendor.wall_thickness_engine import WallThicknessEngine
-
-                grade = str(pipe_material).replace("API 5L ", "").strip()
-                if grade.lower() in {"gr. b", "gr b", "grade b"}:
-                    grade = "GRADE B"
-                rec = WallThicknessEngine.calculate_wall_thickness(
-                    diameter_inch=str(nominal_key),
-                    material_grade=grade,
-                    design_pressure_bar=float(line.get("design_pressure_bar") or p_out_bar),
-                    design_factor_f=float(design_factor_F),
-                    location_type="Station",
-                    standard_code=standard_code,
-                    psl_level=str(psl_level or "PSL2"),
-                )
-                cr = rec.get("calculation_results", {})
-                line["standard_recommendation"] = {
-                    "standard": standard_code,
-                    "psl_level": str(psl_level or "PSL2"),
-                    "required_thickness_mm": cr.get("t_required_asme_b31_8_mm"),
-                    "selected_nominal_thickness_mm": cr.get("selected_nominal_thickness_asme_b36_10_mm"),
-                    "botas_standard_thickness_mm": cr.get("botas_standard_thickness_mm"),
-                    "botas_standard_label": cr.get("botas_standard_label"),
-                    "minimum_standard_thickness_mm": cr.get("t_min_standard_mm"),
-                    "tolerance_rule": cr.get("standard_tolerance_rule"),
-                    "tolerance_percent": cr.get("tolerance_percent_used"),
-                    "is_sufficient": cr.get("is_nominal_sufficient"),
-                }
-            except Exception as exc:
-                line["standard_recommendation"] = {"error": str(exc)}
+            cr = _check_wall(line["design_pressure_bar"], line["nominal_key"], line["wall_thickness_mm"])
+            line["standard_recommendation"] = {
+                "standard": standard_code,
+                "psl_level": str(psl_level or "PSL2"),
+                "required_thickness_mm": cr.get("t_required_asme_b31_8_mm"),
+                "selected_nominal_thickness_mm": cr.get("selected_nominal_thickness_asme_b36_10_mm"),
+                "botas_standard_thickness_mm": cr.get("botas_standard_thickness_mm"),
+                "botas_standard_label": cr.get("botas_standard_label"),
+                "minimum_standard_thickness_mm": cr.get("t_min_standard_mm"),
+                "tolerance_rule": cr.get("standard_tolerance_rule"),
+                "tolerance_percent": cr.get("tolerance_percent_used"),
+                "is_sufficient": cr.get("is_nominal_sufficient"),
+            }
 
         piping_warnings: List[str] = []
         for line in lines.values():
@@ -876,6 +878,12 @@ class PipeSizingService:
                 piping_warnings.append(
                     f"{tag} ({name}): Kullanıcı seçimi {line.get('nominal_size_in')}, maks. izin verilen hız "
                     f"({v_max} m/s) için gereken minimum çapın ({min_req_nps}) altındadır (v = {v_act} m/s)."
+                )
+            requested = line.get("preferred_nominal_requested")
+            if requested and requested != line.get("nominal_key"):
+                piping_warnings.append(
+                    f"{tag} ({name}): İstenen {requested}\" çap için {standard_code} standardını sağlayan et kalınlığı "
+                    f"boru kataloğunda yok; {line.get('nominal_size_in')} seçildi."
                 )
             std_rec = line.get("standard_recommendation") or {}
             if std_rec.get("is_sufficient") is False:
@@ -1024,6 +1032,7 @@ class PipeSizingService:
             "success": True,
             "design_standard": "ASME B31.8 / API 5L / API RP 14E",
             "pipe_material": pipe_material,
+            "smys_mpa": lines["suction_header"]["smys_mpa"],
             "design_factor_F": design_factor_F,
             "pipe_standard": standard_code,
             "psl_level": str(psl_level or "PSL2"),
