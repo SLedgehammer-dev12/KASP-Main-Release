@@ -76,8 +76,8 @@ def resolve_supported_method(raw_method: Any) -> str:
 # (key, label, relative tolerance, absolute tolerance). The web station tab converts the design inputs to
 # kg/s with ideal gas density and rounds pressure and temperature, hence the non-zero tolerances.
 _SIGNATURE_NUMBERS = (
-    ("p_in_bar", "emiş basıncı", 1e-3, 0.0),
-    ("p_out_bar", "basma basıncı", 1e-3, 0.0),
+    ("p_in_bar", "emiş basıncı", 0.0, 1e-3),
+    ("p_out_bar", "basma basıncı", 0.0, 1e-3),
     ("t_in_c", "emiş sıcaklığı", 0.0, 0.06),
     ("mass_flow_kgs", "debi", 0.01, 0.0),
     ("poly_eff", "politropik verim", 0.0, 1e-6),
@@ -105,11 +105,13 @@ def build_input_signature(inputs: Dict[str, Any], *, eos: str, **resolved: Any) 
         intercooler_t = UnitSystem.convert_temperature(
             intercooler_t, inputs.get("intercooler_t_unit") or "°C", "°C"
         )
+    consistency = inputs.get("use_consistency_iteration", inputs.get("consistency_check"))
     return {
         "gas_comp": GasMixtureBuilder.validate_and_normalize(inputs["gas_comp"]),
         "eos": eos,
         "method": resolve_supported_method(method) if method else None,
         "custom_kij": dict(inputs.get("custom_kij") or {}),
+        "consistency": None if consistency is None else bool(consistency),
         "poly_eff": _number("poly_eff"),
         "mech_eff": _number("mech_eff"),
         "therm_eff": _number("therm_eff"),
@@ -126,7 +128,12 @@ def input_signature_differences(stored: Dict[str, Any], current: Dict[str, Any])
     old_gas, new_gas = stored.get("gas_comp") or {}, current["gas_comp"]
     if any(abs(old_gas.get(g, 0.0) - new_gas.get(g, 0.0)) > 1e-5 for g in {*old_gas, *new_gas}):
         differences.append("gaz bileşimi")
-    for key, label in (("eos", "EOS modeli"), ("method", "hesap yöntemi"), ("custom_kij", "k_ij değerleri")):
+    for key, label in (
+        ("eos", "EOS modeli"),
+        ("method", "hesap yöntemi"),
+        ("custom_kij", "k_ij değerleri"),
+        ("consistency", "tutarlılık iterasyonu"),
+    ):
         if current.get(key) is not None and (current[key] or None) != (stored.get(key) or None):
             differences.append(label)
     for key, label, rel, abs_tol in _SIGNATURE_NUMBERS:

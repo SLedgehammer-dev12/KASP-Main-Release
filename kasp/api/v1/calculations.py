@@ -61,6 +61,9 @@ class DesignCalculationRequest(BaseModel):
     theme: str = "light"
     custom_kij: Optional[Dict[str, float]] = None
     enable_uncertainty: bool = False
+    use_consistency_iteration: bool = False
+    max_consistency_iter: int = Field(default=20, ge=1, le=50)
+    consistency_tolerance: float = Field(default=0.1, gt=0)
 
 
 class PerformanceCalculationRequest(BaseModel):

@@ -13,6 +13,9 @@ import datetime
 import math
 from typing import Any, Mapping
 
+from kasp.core.exceptions import UnitConversionError
+from kasp.core.units import UnitSystem
+
 
 DESIGN_INPUT_DEFAULTS = {
     "project_name": "Yeni Kompresör Projesi",
@@ -164,13 +167,17 @@ def design_range_errors(inputs: Mapping[str, Any]) -> list[dict[str, str]]:
             "field": "intercooler_dp_pct",
             "message": "Ara soğutucu basınç kaybı %0 ile %50 arasında olmalıdır.",
         })
-    if _entered("intercooler_t"):
-        in_celsius = str(inputs.get("intercooler_t_unit") or "°C") == "°C"
-        value = _number("intercooler_t")
-        if not math.isfinite(value) or (in_celsius and value > 200.0):
+    if _entered("intercooler_t") or _entered("intercooler_t_unit"):
+        value = inputs["intercooler_t"] if _entered("intercooler_t") else 40.0
+        try:
+            celsius = UnitSystem.convert_temperature(value, inputs.get("intercooler_t_unit") or "°C", "°C")
+        except UnitConversionError:
+            celsius = math.nan
+        if not -273.15 < celsius <= 200.0:
             errors.append({
                 "field": "intercooler_t",
-                "message": "Ara soğutucu sıcaklığı °C olarak girilmelidir (en fazla 200 °C).",
+                "message": "Ara soğutucu sıcaklığı -273.15 °C'den büyük, en fazla 200 °C olmalıdır "
+                           "(birim: °C, K, °F veya °R; boşsa °C).",
             })
     return errors
 

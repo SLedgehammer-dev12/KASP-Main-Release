@@ -45,7 +45,12 @@ from kasp.core.thermo_support import (
 )
 
 # Eski yardımcılar ve Sabitler
-from kasp.core.exceptions import AdvancedThermodynamicError, CalculationCancelled
+from kasp.core.exceptions import (
+    AdvancedThermodynamicError,
+    CalculationCancelled,
+    InputValidationError,
+    UnitConversionError,
+)
 from kasp.utils.monitoring import PerformanceMonitor
 from kasp.core.settings import EngineSettings
 
@@ -928,14 +933,14 @@ class ThermoEngine:
     def _prepare_design_context(self, inputs):
         range_errors = design_range_errors(inputs)
         if range_errors:
-            raise ValueError("; ".join(error["message"] for error in range_errors))
+            raise InputValidationError("; ".join(error["message"] for error in range_errors))
         ambient_pressure_pa = site_ambient_pressure_pa(inputs)
         p_in_pa = self.convert_pressure_to_pa(float(inputs["p_in"]), inputs["p_in_unit"], ambient_pressure_pa=ambient_pressure_pa)
         t_in_k = self.convert_temperature_to_k(float(inputs["t_in"]), inputs["t_in_unit"])
         p_out_pa = self.convert_pressure_to_pa(float(inputs["p_out"]), inputs["p_out_unit"], ambient_pressure_pa=ambient_pressure_pa)
 
         if p_out_pa <= p_in_pa:
-            raise ValueError(f"Cikis basinci ({p_out_pa/1e5:.2f} bar) giristen kucuk/esit olamaz.")
+            raise InputValidationError(f"Cikis basinci ({p_out_pa/1e5:.2f} bar) giristen kucuk/esit olamaz.")
 
         eos = inputs.get("eos_method") or inputs.get("eos") or "coolprop"
         raw_gas_comp = inputs.get("gas_comp") or inputs.get("gas_composition") or {}
@@ -1396,7 +1401,8 @@ class ThermoEngine:
                 )
             return results
 
-        except CalculationCancelled:
+        except (CalculationCancelled, InputValidationError, UnitConversionError):
+            # Input errors keep their type, so the APIs can answer 422 with the reason.
             raise
         except Exception as error:
             self.logger.error(f"Design performance error: {error}", exc_info=True)

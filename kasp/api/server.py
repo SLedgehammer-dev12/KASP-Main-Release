@@ -11,7 +11,7 @@ import sys
 import time
 import logging
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 # Add project root to path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
+from kasp.core.contracts import design_range_errors
+from kasp.core.exceptions import InputValidationError, UnitConversionError
 from kasp.core.thermo import ThermoEngine
 from kasp.core.properties import COOLPROP_LOADED
 from kasp.core.constants import SUPPORTED_GASES, UNIT_OPTIONS, DEFAULT_COMPOSITION
@@ -154,24 +156,36 @@ class DesignInputs(BaseModel):
     gas_comp: Dict[str, float]
     eos_method: str = "coolprop"
     method: str = "Metot 1: Ortalama Özellikler"
-    poly_eff: float = Field(..., gt=1, le=100, allow_inf_nan=False)
-    mech_eff: float = Field(default=98.0, gt=1, le=100, allow_inf_nan=False)
-    therm_eff: float = Field(default=35.0, gt=1, le=100, allow_inf_nan=False)
+    # Ranges of the efficiencies and intercooler data: design_range_errors, which explains the limit.
+    poly_eff: float = Field(..., allow_inf_nan=False)
+    mech_eff: float = Field(default=98.0, allow_inf_nan=False)
+    therm_eff: float = Field(default=35.0, allow_inf_nan=False)
     num_units: int = Field(default=1, ge=1, le=100)
     num_stages: int = Field(default=1, ge=1, le=20)
     intercooler_t: float = Field(default=40.0, allow_inf_nan=False)
-    intercooler_dp_pct: float = Field(default=2.0, ge=0, le=50, allow_inf_nan=False)
+    intercooler_t_unit: str = "°C"
+    intercooler_dp_pct: float = Field(default=2.0, allow_inf_nan=False)
     consistency_check: bool = True
+
+
+def _checked_design_inputs(inputs: DesignInputs) -> Dict[str, Any]:
+    data = inputs.model_dump() if hasattr(inputs, "model_dump") else inputs.dict()
+    errors = design_range_errors(data)
+    if errors:
+        raise HTTPException(status_code=422, detail="; ".join(error["message"] for error in errors))
+    return data
+
 
 @app.post("/api/calculate/design", dependencies=_PROTECTED)
 async def calculate_design(inputs: DesignInputs):
+    input_data = _checked_design_inputs(inputs)
     try:
-        # Convert Pydantic model to dict
-        input_data = inputs.model_dump() if hasattr(inputs, "model_dump") else inputs.dict()
         # Tutarlilik modu secimi calculate_design_performance_with_mode ile uygulanir (P1)
         input_data["use_consistency_iteration"] = bool(inputs.consistency_check)
         results = engine.calculate_design_performance_with_mode(input_data)
         return results
+    except (InputValidationError, UnitConversionError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.error("API calculation error: %s", e, exc_info=True)
         raise HTTPException(status_code=400, detail="Hesaplama sırasında bir hata oluştu. Lütfen girdi parametrelerini kontrol edin.")
@@ -179,7 +193,7 @@ async def calculate_design(inputs: DesignInputs):
 @app.post("/api/calculate/benchmark", dependencies=_PROTECTED)
 async def calculate_benchmark(inputs: DesignInputs):
     results = []
-    base_data = inputs.model_dump() if hasattr(inputs, "model_dump") else inputs.dict()
+    base_data = _checked_design_inputs(inputs)
     
     eos_options = ['coolprop', 'pr', 'srk']
     method_options = ['Metot 1: Ortalama Özellikler', 'Metot 2: Endpoint Yaklaşımı', 'Metot 3: Artımlı Basınç']

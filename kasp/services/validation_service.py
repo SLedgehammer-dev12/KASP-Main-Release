@@ -229,8 +229,11 @@ def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
     elif sev_f == "warning":
         warnings.append({"field": "flow", "message": msg_f})
 
-    num_stages = int(inputs.get("num_stages", 1))
-    if num_stages < 1 or num_stages > 20:
+    raw_stages = float(inputs.get("num_stages", 1))
+    num_stages = int(raw_stages)
+    if num_stages != raw_stages:
+        errors.append({"field": "num_stages", "message": tr("Kademe sayısı tam sayı olmalıdır.")})
+    elif num_stages < 1 or num_stages > 20:
         errors.append({"field": "num_stages", "message": "Kademe sayısı 1 ile 20 arasında olmalıdır."})
 
     # PR check if p1 and p2 are valid

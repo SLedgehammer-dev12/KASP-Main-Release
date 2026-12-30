@@ -1,5 +1,6 @@
 """Regression tests for engine review findings 25, 26, 27, 32, 51 and 54 (silent substitutions)."""
 import io
+import json
 import subprocess
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from kasp.api.server import app
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
 from kasp.services.calculation_service import execute_design_calculation
 from kasp.services.station_service import calculate_station_process_model
@@ -72,7 +74,9 @@ def test_stale_design_result_is_not_reused(base_design, changes, fresh_kw, named
 @pytest.mark.parametrize("changes", [
     {"eos_model": "srk"}, {"calc_method": "Metot 1: Ortalama Özellikler"}, {"mech_eff": 90.0},
     {"therm_eff": 30.0}, {"p_in": 90.0, "p_out": 150.0}, {"t_in": 25.3}, {"flow": 130.0},
-    {"num_stages": 2}, {"num_units": 3}, {"ambient_temp": 30.0},
+    {"num_stages": 2}, {"num_units": 3}, {"ambient_temp": 30.0}, {"ambient_pressure": 95.0},
+    {"intercooler_t": 45.0}, {"intercooler_dp_pct": 3.0}, {"custom_kij": {"METHANE-ETHANE": 0.01}},
+    {"use_consistency_iteration": True},
 ])
 def test_every_signature_input_is_compared(base_design, changes):
     assert len(reuse_warnings(station(base_design, **changes))) == 1
@@ -128,7 +132,59 @@ def test_gauge_pressures_at_altitude_still_match_the_design():
     assert not [w for w in result["warnings"] if "Tasarım sonuçları kullanılmadı" in w]
     tab = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
     calls = [line for line in tab.splitlines() if "convertPressureToBarA(" in line or "convertPressureUnit(" in line]
-    assert calls and all("ambient_pressure" in line for line in calls)
+    assert calls and all("siteAmbientPressureKpa(" in line for line in calls)
+
+
+def test_small_pressure_changes_at_low_ratio_are_not_reused():
+    design = execute_design_calculation({**BASE, "p_in": 60.0, "p_out": 61.1})
+    assert reuse_warnings(station(design, p_in=60.0, p_out=61.1)) == []
+    for p_in, p_out in ((60.0, 61.16), (60.05, 61.05)):
+        assert len(reuse_warnings(station(design, p_in=p_in, p_out=p_out))) == 1
+
+
+def test_default_ambient_pressure_yields_to_altitude_in_the_web():
+    """At 1500 m with the 101.325 kPa default the server uses the altitude pressure; the web must too."""
+    script = """
+      const s = await import('./kasp/web/src/store/projectStore.js');
+      const bar = i => s.convertPressureToBarA(50, 'bar(g)', s.siteAmbientPressureKpa(i));
+      console.log(JSON.stringify([bar({altitude: 1500, ambient_pressure: 101.325}), bar({altitude: 1500, ambient_pressure: 90}),
+        bar({altitude: 0, ambient_pressure: 101.325}), bar({altitude: 1500})]));
+      process.exit(0);
+    """
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e", "globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };" + script],
+        cwd=ROOT, capture_output=True, text=True, timeout=30,
+    )
+    assert out.returncode == 0, out.stderr
+    web = json.loads(out.stdout.strip().splitlines()[-1])
+    site = {"altitude": 1500.0, "ambient_pressure": 101.325}
+    server = [50 + site_ambient_pressure_pa(i) / 1e5 for i in (
+        site, {**site, "ambient_pressure": 90}, {**site, "altitude": 0}, {"altitude": 1500.0})]
+    assert web == pytest.approx(server, abs=1e-6)
+    design = execute_design_calculation({**BASE, **site, "p_in": 50.0, "p_in_unit": "bar(g)"})
+    assert reuse_warnings(station(design, **site, p_in=round(web[0], 4))) == []
+
+
+def test_design_eos_is_used_when_the_client_omits_it(base_design):
+    inputs = {k: v for k, v in BASE.items() if k != "eos_model"}
+    design = {"input_signature": base_design["input_signature"], **{k: v for k, v in base_design.items() if k != "eos_method"}}
+    result = calculate_station_process_model(inputs, design)
+    assert reuse_warnings(result) == []
+    assert result["station_summary"]["eos_model"] == "gerg2008"
+
+
+def test_reused_design_warnings_are_carried_over(base_design):
+    result = station({**base_design, "warnings": ["TASARIM UYARISI"]})
+    assert any("TASARIM UYARISI" in w for w in result["warnings"])
+    stale = station({**base_design, "warnings": ["TASARIM UYARISI"]}, poly_eff=70.0)
+    assert not any("TASARIM UYARISI" in w for w in stale["warnings"])
+
+
+def test_v1_design_honours_the_consistency_setting_of_a_project():
+    inputs = {**BASE, "eos_model": "pr", "use_consistency_iteration": True}
+    design = client.post("/api/v1/calculations/design", json=inputs).json()["results"]
+    assert design["input_signature"]["consistency"] is True
+    assert reuse_warnings(calculate_station_process_model(inputs, design)) == []
 
 
 def test_pdf_prints_the_station_warning(base_design):
@@ -208,6 +264,52 @@ def test_kelvin_looking_intercooler_temperature_is_rejected():
     assert validate_design_inputs({**TWO_STAGE, "intercooler_t": 313.15, "intercooler_t_unit": "K"})["is_valid"]
 
 
+@pytest.mark.parametrize("changes, text", [
+    ({"intercooler_t": 313.15, "intercooler_t_unit": "C"}, "Ara soğutucu"),
+    ({"intercooler_t": 40.0, "intercooler_t_unit": "foo"}, "Ara soğutucu"),
+    ({"intercooler_t": -300.0}, "Ara soğutucu"),
+    ({"intercooler_t": 600.0, "intercooler_t_unit": "K"}, "Ara soğutucu"),
+    ({"flow_unit": "foo"}, "foo"),
+])
+def test_bad_intercooler_and_flow_units_are_422(changes, text):
+    inputs = {**TWO_STAGE, **changes}
+    for path, body in (("design", inputs), ("station", {"inputs": inputs})):
+        response = client.post(f"/api/v1/calculations/{path}", json=body)
+        assert response.status_code == 422, path
+        assert text in response.text or "ntercooler" in response.text
+
+
+@pytest.fixture
+def legacy_design():
+    from kasp.api import server
+
+    app.dependency_overrides[server.require_auth] = lambda: {"username": "test"}
+    base = {k: v for k, v in TWO_STAGE.items() if k not in ("eos_model", "calc_method")}
+    yield lambda path="design", **changes: client.post(
+        f"/api/calculate/{path}", json={**base, "eos_method": "pr", "consistency_check": False, **changes})
+    app.dependency_overrides.pop(server.require_auth)
+
+
+def test_legacy_api_carries_the_intercooler_unit(legacy_design):
+    celsius, fahrenheit = legacy_design(), legacy_design(intercooler_t=104.0, intercooler_t_unit="°F")
+    assert celsius.status_code == fahrenheit.status_code == 200
+    assert fahrenheit.json()["power_shaft_total_kw"] == pytest.approx(celsius.json()["power_shaft_total_kw"], rel=1e-6)
+
+
+@pytest.mark.parametrize("changes, text", [
+    ({"poly_eff": 0.8}, "yüzde olarak"), ({"mech_eff": 101.0}, "yüzde olarak"), ({"intercooler_dp_pct": 60.0}, "%50"),
+    ({"intercooler_t_unit": "foo"}, "Ara soğutucu"), ({"flow_unit": "foo"}, "foo"), ({"p_out": 40.0}, "basinci"),
+])
+def test_legacy_api_returns_the_reason_as_422(legacy_design, changes, text):
+    response = legacy_design(**changes)
+    assert response.status_code == 422
+    assert text in response.json()["detail"]
+
+
+def test_legacy_benchmark_rejects_bad_ranges(legacy_design):
+    assert "yüzde olarak" in legacy_design("benchmark", poly_eff=0.8).json()["detail"]
+
+
 # --- Finding 51: efficiency and intercooler loss ranges --------------------------------
 
 @pytest.mark.parametrize("field, value", [
@@ -260,6 +362,7 @@ def test_presets_and_defaults_pass_the_range_check():
     ({"psv_count": 6}, "PSV"), ({"psv_count": 0}, "PSV"), ({"psv_count": 1, "psv_duty_count": 2}, "PSV"),
     ({"p_in": "x"}, "Emiş basıncı"), ({"t_in": -300}, "Emiş sıcaklığı"),
     ({"ambient_temp": "x"}, "Ortam sıcaklığı"), ({"p_in_unit": "foo"}, "foo"),
+    ({"num_stages": 2.5}, "Kademe"), ({"num_stages": 0}, "Kademe"),
 ])
 def test_invalid_station_input_is_422(changes, text):
     response = client.post("/api/v1/calculations/station", json={"inputs": {**BASE, **changes}})
@@ -277,9 +380,26 @@ def test_invalid_design_gas_and_eos_are_422(changes):
 def test_absent_inputs_keep_their_default_and_are_named():
     result = calculate_station_process_model({"flow": None})
     text = " ".join(result["warnings"])
-    for name in ("gaz bileşimi", "debi", "emiş basıncı", "basma basıncı", "emiş sıcaklığı"):
+    for name in ("gaz bileşimi", "debi", "emiş basıncı", "basma basıncı", "emiş sıcaklığı",
+                 "politropik verim", "mekanik verim", "ısıl verim", "kademe sayısı"):
         assert name in text
     assert not any("varsayılan" in w for w in station()["warnings"])
+
+
+def test_reused_design_supplies_omitted_efficiencies(base_design):
+    inputs = {k: v for k, v in BASE.items() if k not in ("poly_eff", "mech_eff", "therm_eff", "num_stages")}
+    result = calculate_station_process_model(inputs, base_design)
+    assert not any("varsayılan" in w or "Tasarım sonuçları kullanılmadı" in w for w in result["warnings"])
+
+
+def test_empty_ambient_alias_does_not_hide_the_entered_value():
+    result = station(ambient_temp=30.0, ambient_temp_c=None, altitude=1500.0, altitude_m=None,
+                     ambient_pressure=90.0, ambient_pressure_kpa=None)["station_summary"]
+    assert (result["ambient_temp_c"], result["altitude_m"], result["ambient_pressure_kpa"]) == (30.0, 1500.0, 90.0)
+
+
+def test_validation_service_rejects_fractional_stages():
+    assert [e["field"] for e in validate_design_inputs({**BASE, "num_stages": 2.5})["errors"]] == ["num_stages"]
 
 
 def test_user_psv_set_pressure_keeps_user_label():

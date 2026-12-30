@@ -24,6 +24,7 @@ import {
   convertPressureUnit,
   convertTempToC,
   resolveAmbientBarA,
+  siteAmbientPressureKpa,
   escapeHtml,
 } from "../store/projectStore.js";
 import { showToast, uiStore } from "../store/uiStore.js";
@@ -60,13 +61,13 @@ function stationFlowToKgs(displayValue, unit, gasComp) {
 function stationPressureDisplay(barA, unit) {
   const value = Number(barA);
   if (!Number.isFinite(value)) return 0;
-  return convertPressureUnit(value, "bar(a)", unit || "bar(a)", projectStore.getState().inputs?.ambient_pressure);
+  return convertPressureUnit(value, "bar(a)", unit || "bar(a)", siteAmbientPressureKpa(projectStore.getState().inputs));
 }
 
 function stationPressureToBarA(displayValue, unit) {
   const value = Number(displayValue);
   if (!Number.isFinite(value) || value <= 0) return NaN;
-  return convertPressureToBarA(value, unit || "bar(a)", projectStore.getState().inputs?.ambient_pressure);
+  return convertPressureToBarA(value, unit || "bar(a)", siteAmbientPressureKpa(projectStore.getState().inputs));
 }
 
 function roundDisplay(value) {
@@ -453,8 +454,8 @@ export function renderStationTab(container) {
     projState?.inputs?.flow_unit || "kg/s",
     projState?.inputs?.gas_comp
   );
-  const initPin = convertPressureToBarA(projState?.inputs?.p_in ?? 45.0, projState?.inputs?.p_in_unit || "bar(a)", projState?.inputs?.ambient_pressure) || 45.0;
-  const initPout = convertPressureToBarA(projState?.inputs?.p_out ?? 75.0, projState?.inputs?.p_out_unit || "bar(a)", projState?.inputs?.ambient_pressure) || 75.0;
+  const initPin = convertPressureToBarA(projState?.inputs?.p_in ?? 45.0, projState?.inputs?.p_in_unit || "bar(a)", siteAmbientPressureKpa(projState?.inputs)) || 45.0;
+  const initPout = convertPressureToBarA(projState?.inputs?.p_out ?? 75.0, projState?.inputs?.p_out_unit || "bar(a)", siteAmbientPressureKpa(projState?.inputs)) || 75.0;
   const initTin = convertTempToC(projState?.inputs?.t_in ?? 25.0, projState?.inputs?.t_in_unit || "°C");
 
   const projectFlowUnit = String(projState?.inputs?.flow_unit || "kg/s");
@@ -667,8 +668,8 @@ export function renderStationTab(container) {
     lastProcessSig = stationProcessSignature(inp);
     const rawF = Number(inp.flow ?? inp.mass_flow ?? 0);
     const fKgs = Math.round(toKgs(rawF, inp.flow_unit || "kg/s", inp.gas_comp) * 1e6) / 1e6;
-    const pin = Math.round(convertPressureToBarA(inp.p_in || 0, inp.p_in_unit || "bar(a)", inp.ambient_pressure) * 10000) / 10000;
-    const pout = Math.round(convertPressureToBarA(inp.p_out || 0, inp.p_out_unit || "bar(a)", inp.ambient_pressure) * 10000) / 10000;
+    const pin = Math.round(convertPressureToBarA(inp.p_in || 0, inp.p_in_unit || "bar(a)", siteAmbientPressureKpa(inp)) * 10000) / 10000;
+    const pout = Math.round(convertPressureToBarA(inp.p_out || 0, inp.p_out_unit || "bar(a)", siteAmbientPressureKpa(inp)) * 10000) / 10000;
     const tin = Math.round(convertTempToC(inp.t_in ?? 25.0, inp.t_in_unit || "°C") * 10) / 10;
 
     if (fKgs > 0) stationInputs.mass_flow = fKgs;
@@ -2194,7 +2195,7 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
   const flowDisplay = roundDisplay(stationFlowDisplay(inputs.mass_flow, flowUnit, gasComp));
   const pinDisplay = stationPressureDisplay(inputs.p_in, pinUnit);
   const poutDisplay = stationPressureDisplay(inputs.p_out, poutUnit);
-  const designPatmBar = resolveAmbientBarA(designInputs?.ambient_pressure ?? 101.325);
+  const designPatmBar = resolveAmbientBarA(siteAmbientPressureKpa(designInputs));
   const designTatmC = Number(designInputs?.ambient_temp ?? 15.0);
   const eq = stationData?.equipment_sizing || {};
   const piping = stationData?.station_piping || {};

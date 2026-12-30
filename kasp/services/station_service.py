@@ -85,12 +85,12 @@ def _resolve_site_ambient(
     design_results: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Resolve Design Tab atmospheric pressure (bar(a) & kPa), ambient temp (°C), and altitude (m)."""
-    alt_key = "altitude_m" if "altitude_m" in inputs else "altitude"
+    alt_key = "altitude_m" if _has_explicit_value(inputs, "altitude_m") else "altitude"
     altitude_m = _read_number(inputs, alt_key, 0.0, "Rakım (m)")
 
     temp_entered = _has_explicit_value(inputs, "ambient_temp") or _has_explicit_value(inputs, "ambient_temp_c")
     has_design_temp = temp_entered or bool(design_results)
-    temp_key = "ambient_temp_c" if "ambient_temp_c" in inputs else "ambient_temp"
+    temp_key = "ambient_temp_c" if _has_explicit_value(inputs, "ambient_temp_c") else "ambient_temp"
     ambient_temp_c = _read_number(inputs, temp_key, 15.0, "Ortam sıcaklığı (°C)", -60.0, 75.0)
 
     p_entered = (
@@ -104,7 +104,7 @@ def _resolve_site_ambient(
 
     p_atm_bar = _read_number(inputs, "ambient_pressure_bar", None, "Ortam basıncı (bar)")
     if p_atm_bar is None:
-        p_key = "ambient_pressure_kpa" if "ambient_pressure_kpa" in inputs else "ambient_pressure"
+        p_key = "ambient_pressure_kpa" if _has_explicit_value(inputs, "ambient_pressure_kpa") else "ambient_pressure"
         val = _read_number(inputs, p_key, None, "Ortam basıncı")
         if val is not None:
             if 0.35 <= val <= 2.5:
@@ -1307,7 +1307,11 @@ def calculate_station_process_model(
         mw = 18.2
 
     eos_key = _normalize_station_eos(
-        inputs.get("eos_model") or inputs.get("eos_method") or (design_results or {}).get("eos_method") or "pr"
+        inputs.get("eos_model")
+        or inputs.get("eos_method")
+        or ((design_results or {}).get("input_signature") or {}).get("eos")
+        or (design_results or {}).get("eos_method")
+        or "pr"
     )
     engine = ThermoEngine()
     solver = engine.thermo_solver
@@ -1409,8 +1413,6 @@ def calculate_station_process_model(
             )
     if not design_results and not _has_explicit_value(inputs, "poly_eff"):
         defaults_used.append("politropik verim %82.5")
-    if defaults_used:
-        input_warnings.append(f"Girilmeyen alanlar için varsayılan değer kullanıldı: {'; '.join(defaults_used)}.")
 
     R_gas = R_UNIVERSAL_J_MOL_K / (mw * 1e-3)  # J/(kg*K)
     T_in_K = t_in + 273.15
@@ -1557,18 +1559,28 @@ def calculate_station_process_model(
     comp_total_count = comp_op_count + 1
     flow_per_comp = round(mass_flow_kgs / comp_op_count, 2)
 
-    mech_eff_pct = _first_number(inputs.get("mech_eff"), dr.get("mech_eff"), 98.0)
-    therm_eff_pct = _first_number(
-        inputs.get("therm_eff"),
-        dr.get("driver_thermal_efficiency_pct"),
-        dr.get("therm_eff"),
-        35.0,
-    )
+    design_inputs = dr.get("input_signature") or {}
 
-    num_stages = int(
-        _read_number(inputs, "num_stages", _first_number(dr.get("num_stages"), 1), "Kademe sayısı", 1, 20)
+    def _entered_or_design(key, default, default_label, *design_values):
+        value = _first_number(inputs.get(key), *design_values, design_inputs.get(key))
+        if value is None:
+            defaults_used.append(default_label)
+            return default
+        return value
+
+    mech_eff_pct = _entered_or_design("mech_eff", 98.0, "mekanik verim %98", dr.get("mech_eff"))
+    therm_eff_pct = _entered_or_design(
+        "therm_eff", 35.0, "ısıl verim %35", dr.get("driver_thermal_efficiency_pct"), dr.get("therm_eff")
     )
-    thermo_warnings: List[str] = []
+    num_stages = _read_count(inputs, ("num_stages",), "Kademe sayısı", 20, zero_is_auto=False)
+    if num_stages is None:
+        num_stages = int(_entered_or_design("num_stages", 1, "kademe sayısı 1", dr.get("num_stages")))
+    if defaults_used:
+        input_warnings.append(f"Girilmeyen alanlar için varsayılan değer kullanıldı: {'; '.join(defaults_used)}.")
+    # Warnings of a reused design apply to the station numbers taken from it.
+    thermo_warnings: List[str] = [
+        str(w.get("message") if isinstance(w, dict) else w) for w in dr.get("warnings") or [] if w
+    ]
     if (design_head is None or design_t_discharge is None or design_power_per_unit is None) and gas_obj is not None:
         raw_poly_eff = _first_number(inputs.get("poly_eff"), design_eff, 82.5)
 
@@ -1598,7 +1610,10 @@ def calculate_station_process_model(
                 "intercooler_t_unit": inputs.get("intercooler_t_unit") or "°C",
                 "intercooler_dp_pct": _read_number(inputs, "intercooler_dp_pct", 2.0, "Ara soğutucu basınç kaybı"),
                 "custom_kij": inputs.get("custom_kij"),
-                "use_consistency_iteration": False,
+                "use_consistency_iteration": bool(
+                    inputs.get("use_consistency_iteration", inputs.get("consistency_check"))
+                ),
+                **{key: inputs[key] for key in ("max_consistency_iter", "consistency_tolerance") if inputs.get(key)},
             }
             live_thermo_res = engine.calculate_design_performance_with_mode(live_calc_inputs)
             if live_thermo_res:

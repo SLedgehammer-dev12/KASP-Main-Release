@@ -109,6 +109,13 @@ export function altitudeToAmbientPressureKpa(altitudeM = 0) {
   return 101.325 * Math.pow(Math.max(0.05, 1.0 - 2.25577e-5 * alt), 5.25588);
 }
 
+// Same rule as site_ambient_pressure_pa on the server: the sea-level default yields to the altitude.
+export function siteAmbientPressureKpa(inputs) {
+  const entered = parseFloat(inputs?.ambient_pressure);
+  if (!(entered > 0) || Math.abs(entered - 101.325) < 1e-6) return altitudeToAmbientPressureKpa(inputs?.altitude);
+  return entered;
+}
+
 export function resolveAmbientBarA(ambientPressureKpa = 101.325) {
   const raw = parseFloat(ambientPressureKpa);
   if (!Number.isFinite(raw) || raw <= 0) return 1.01325;
