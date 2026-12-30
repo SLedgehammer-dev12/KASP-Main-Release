@@ -12,6 +12,10 @@ from kasp.core.exceptions import FluidPropertyError
 logger = logging.getLogger(__name__)
 
 
+# No engine has binary data for air as one component; dry air mole fractions.
+DRY_AIR_FRACTIONS = {"NITROGEN": 0.7812, "OXYGEN": 0.2096, "ARGON": 0.0092}
+
+
 class GasMixtureBuilder:
     """Build gas mixture payloads for CoolProp, Thermo, and NeqSim backends."""
 
@@ -82,7 +86,9 @@ class GasMixtureBuilder:
                 percentage_float = float(percentage)
             except (TypeError, ValueError) as error:
                 raise FluidPropertyError(f"Gecersiz bilesen orani: {component}={percentage}") from error
-            canonical_composition[canonical] = canonical_composition.get(canonical, 0.0) + percentage_float
+            parts = DRY_AIR_FRACTIONS if canonical == "AIR" else {canonical: 1.0}
+            for part, share in parts.items():
+                canonical_composition[part] = canonical_composition.get(part, 0.0) + percentage_float * share
         return canonical_composition
 
     @staticmethod

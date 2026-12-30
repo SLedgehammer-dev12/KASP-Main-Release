@@ -229,6 +229,7 @@ def build_stage_result(
     delta_h_source="enthalpy",
     invalid_stage_power=False,
     liquid_knockout_kg_h=0.0,
+    knockout_method=None,
     mass_flow_kgs=None,
 ):
     return {
@@ -247,6 +248,7 @@ def build_stage_result(
         "energy_balance_ok": bool(energy_balance_ok),
         "invalid_stage_power": bool(invalid_stage_power),
         "liquid_knockout_kg_h": float(liquid_knockout_kg_h or 0.0),
+        "knockout_method": knockout_method,
         "mass_flow_kgs": float(mass_flow_kgs) if mass_flow_kgs is not None else None,
         "power_consistency_check_kw": power_consistency_check_kw,
         "z_avg": z_avg,
@@ -383,8 +385,11 @@ def build_design_results_payload(
         warnings.append("Ağır C6+ hidrokarbonlarda düşük sıcaklık + yüksek PR kombinasyonu faz zarfına yakın - proses şartları gözden geçirilmeli")
     total_knockout = sum(float(s.get("liquid_knockout_kg_h", 0.0) or 0.0) for s in staged_results)
     if total_knockout > 0.01:
+        methods = {"pr_fugacity": "Peng-Robinson fugasite flash", "wilson": "Wilson bağıntısı"}
+        used = sorted({methods[s["knockout_method"]] for s in staged_results if s.get("knockout_method") in methods})
         warnings.append(
             f"Ara soğutucularda toplam {total_knockout:.2f} kg/h sıvı ayrıştırıldı (Knockout Drum aktif)."
+            + (f" Yöntem: {', '.join(used)}." if used else "")
         )
     return {
         "t_out": final_t_out_k - 273.15,

@@ -140,6 +140,7 @@ def perform_vle_flash(
     composition: dict[str, float],
     mass_flow_kgs: float = 1.0,
     use_eos_fugacity: bool = False,
+    custom_kij: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """
     Belirtilen basınç (P, Pa), sıcaklık (T, K), kompozisyon ve kütle debisi (kg/s) için
@@ -158,6 +159,7 @@ def perform_vle_flash(
             - feed_mw: float (g/mol)
             - vapor_mw: float (g/mol)
             - liquid_mw: float (g/mol)
+            - k_value_method: "pr_fugacity" | "wilson" (PR çözülemezse Wilson'a düşer)
     """
     if not composition:
         return {
@@ -200,10 +202,14 @@ def perform_vle_flash(
 
     # 2. K-değerleri (Wilson veya PRMIX fugacity oranı)
     k_method = "wilson"
+    k_values = None
     if use_eos_fugacity:
-        k_values = calculate_pr_fugacity_k_values(p_pa, t_k, z)
-        k_method = "pr_fugacity"
-    else:
+        try:
+            k_values = calculate_pr_fugacity_k_values(p_pa, t_k, z, custom_kij=custom_kij)
+            k_method = "pr_fugacity"
+        except Exception as exc:
+            logger.warning("PR fugacity flash çözülemedi, Wilson K-değerleri kullanılıyor: %s", exc)
+    if k_values is None:
         k_values = calculate_wilson_k_values(p_pa, t_k, z)
 
     # 3. Rachford-Rice buhar kesri beta
@@ -229,6 +235,7 @@ def perform_vle_flash(
             "feed_mw": feed_mw,
             "vapor_mw": feed_mw,
             "liquid_mw": feed_mw,
+            "k_value_method": k_method,
         }
 
     # Tam sıvı durumu
@@ -246,6 +253,7 @@ def perform_vle_flash(
             "feed_mw": feed_mw,
             "vapor_mw": feed_mw,
             "liquid_mw": feed_mw,
+            "k_value_method": k_method,
         }
 
     # 4. İki fazlı ayrışma dengesi (sıfıra bölme emniyetli)
@@ -303,6 +311,33 @@ def perform_vle_flash(
     }
 
 
+def check_single_phase_gas(
+    location: str,
+    p_pa: float,
+    t_k: float,
+    composition: dict[str, float],
+    state: Any = None,
+    custom_kij: dict[str, float] | None = None,
+) -> tuple[bool | None, str | None]:
+    """
+    Seçilen EOS'tan bağımsız faz kontrolü: (tek fazlı gaz mı, kullanıcı uyarısı). Kontrol yapılamazsa (None, uyarı).
+    state verilirse EOS'un kendi sıvı / iki faz sonucu da uyarı sayılır.
+    """
+    where = f"{location} ({p_pa / 1e5:.1f} bar(a), {t_k - 273.15:.1f} °C)"
+    flash = perform_vle_flash(p_pa, t_k, composition, use_eos_fugacity=True, custom_kij=custom_kij)
+    if flash["k_value_method"] != "pr_fugacity":
+        return None, f"{where}: faz kontrolü yapılamadı; akışın tek fazlı gaz olduğunu ayrıca doğrulayın."
+    if flash["is_two_phase"]:
+        finding = f"kütlece yaklaşık %{flash['liquid_mass_flow_kgs'] * 100.0:.3g} sıvı (Peng-Robinson faz kontrolü)"
+    elif getattr(state, "phase", None) in ("two-phase", "liquid"):
+        finding = "seçilen EOS sıvı veya iki faz gösteriyor"
+    else:
+        return True, None
+    return False, (
+        f"{where}: akış tek fazlı gaz değil, {finding}. Hesap kuru gaz varsayar; ısıtma veya sıvı ayırma gerekir."
+    )
+
+
 def estimate_hydrate_temperature_c(p_bar: float, gas_sg: float = 0.60) -> float:
     """
     Motiee (1991) korelasyonu ile doğal gaz hidrat oluşum sıcaklığını (°C) tahmin eder.
@@ -334,96 +369,103 @@ def estimate_hydrate_temperature_c(p_bar: float, gas_sg: float = 0.60) -> float:
     return round(max(-30.0, min(40.0, t_h_c)), 2)
 
 
+def _pr_lnphis(comps_eos: dict[str, Any], t_k: float, p_pa: float, zs: list[float]) -> tuple[list[float], Any, bool]:
+    """PR ln(phi) listesi, EOS nesnesi ve düşük Gibbs enerjili kökün sıvı olup olmadığı."""
+    from thermo.eos_mix import PRMIX
+
+    eos = PRMIX(T=t_k, P=p_pa, zs=zs, **comps_eos)
+    has_gas, has_liquid = hasattr(eos, "V_g"), hasattr(eos, "V_l")
+    use_liquid = has_liquid and (not has_gas or eos.G_dep_l < eos.G_dep_g)
+    return (eos.lnphis_l if use_liquid else eos.lnphis_g), eos, use_liquid
+
+
 def calculate_pr_fugacity_k_values(
     p_pa: float,
     t_k: float,
     normalized_composition: dict[str, float],
-    max_iter: int = 15,
-    tolerance: float = 1e-5,
+    max_iter: int = 200,
+    tolerance: float = 1e-6,
+    custom_kij: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """
-    Peng-Robinson (thermo.eos_mix.PRMIX) fugacity katsayısı oranı (phi_l / phi_g)
-    ile ardışık yerine koyma (successive substitution) kullanarak K-değerlerini çözer.
-    Herhangi bir sayısal veya kütüphane hatasında güvenle Wilson korelasyonuna döner.
+    Peng-Robinson fugacity katsayılarıyla K-değerleri; kij matrisi PR motorununkiyle aynıdır.
+
+    Önce Michelsen teğet düzlem kararlılık testi yapılır. Karışım kararlıysa tek fazdır ve tüm
+    K-değerleri 1'den büyük (gaz) veya küçük (sıvı) tek bir sabittir; kararsızsa ardışık yerine
+    koyma ile denge K-değerleri çözülür. Hesap yapılamazsa ValueError / kütüphane hatası yükselir.
     """
-    wilson_k = calculate_wilson_k_values(p_pa, t_k, normalized_composition)
-    if p_pa <= 0.0 or t_k <= 0.0 or not normalized_composition:
-        return wilson_k
+    from kasp.core.properties import _build_kij_matrix
 
-    try:
-        from thermo.eos_mix import PRMIX
-    except Exception:
-        return wilson_k
-
+    if p_pa <= 0.0 or t_k <= 0.0:
+        raise ValueError(f"Geçersiz basınç veya sıcaklık: P={p_pa}, T={t_k}")
     z: dict[str, float] = {}
     for comp, val in normalized_composition.items():
-        v = float(val or 0.0)
-        if v > 1e-12:
+        if float(val or 0.0) > 1e-12:
             canonical = normalize_component(comp)
-            z[canonical] = z.get(canonical, 0.0) + v
+            z[canonical] = z.get(canonical, 0.0) + float(val)
+    if not z:
+        raise ValueError("Gaz kompozisyonu boş.")
     total_z = sum(z.values())
-    if total_z <= 0.0 or len(z) < 2:
-        return wilson_k
-    z = {c: v / total_z for c, v in z.items()}
+    comps = list(z)
+    zs = [z[c] / total_z for c in comps]
+    n = range(len(comps))
 
-    comps = list(z.keys())
-    Tcs = [CRITICAL_TEMPS_K.get(c, 300.0) for c in comps]
-    Pcs = [CRITICAL_PRESS_PA.get(c, 45.0e5) for c in comps]
-    omegas = [ACENTRIC_FACTORS.get(c, 0.1) for c in comps]
+    data = {
+        "Tcs": [CRITICAL_TEMPS_K.get(c, 300.0) for c in comps],
+        "Pcs": [CRITICAL_PRESS_PA.get(c, 45.0e5) for c in comps],
+        "omegas": [ACENTRIC_FACTORS.get(c, 0.1) for c in comps],
+        "kijs": _build_kij_matrix(comps, custom_kij=custom_kij),
+    }
+    t_k, p_pa = float(t_k), float(p_pa)
+    lnphi_z, eos_z, feed_is_liquid = _pr_lnphis(data, t_k, p_pa, zs)
+    d = [math.log(zs[i]) + lnphi_z[i] for i in n]
+    wilson = calculate_wilson_k_values(p_pa, t_k, z)
 
-    k_curr = {c: wilson_k.get(c, 1.0) for c in comps}
-
-    try:
-        for _ in range(max(1, int(max_iter))):
-            beta = solve_rachford_rice(z, k_curr)
-            if beta <= 1e-7 or beta >= 1.0 - 1e-7:
-                # Tek fazlı bölgede feed bileşimiyle oran tahmini yap
-                y_list = [z[c] for c in comps]
-                x_list = [z[c] for c in comps]
-            else:
-                denoms = [
-                    (1.0 + beta * (k_curr[c] - 1.0))
-                    if abs(1.0 + beta * (k_curr[c] - 1.0)) > 1e-15
-                    else 1e-15
-                    for c in comps
-                ]
-                x_raw = [max(1e-15, z[c] / d) for c, d in zip(comps, denoms)]
-                y_raw = [max(1e-15, x_raw[i] * k_curr[comps[i]]) for i in range(len(comps))]
-                sx = sum(x_raw)
-                sy = sum(y_raw)
-                x_list = [v / sx for v in x_raw]
-                y_list = [v / sy for v in y_raw]
-
-            eos_g = PRMIX(T=float(t_k), P=float(p_pa), Tcs=Tcs, Pcs=Pcs, omegas=omegas, zs=y_list, only_g=True)
-            eos_l = PRMIX(T=float(t_k), P=float(p_pa), Tcs=Tcs, Pcs=Pcs, omegas=omegas, zs=x_list, only_l=True)
-
-            phis_g = getattr(eos_g, "phis_g", None) or getattr(eos_g, "phis_l", None)
-            phis_l = getattr(eos_l, "phis_l", None) or getattr(eos_l, "phis_g", None)
-            if not phis_g or not phis_l or len(phis_g) != len(comps) or len(phis_l) != len(comps):
-                return wilson_k
-
-            max_rel_diff = 0.0
-            k_next: dict[str, float] = {}
-            for i, c in enumerate(comps):
-                pg = float(phis_g[i])
-                pl = float(phis_l[i])
-                if not (math.isfinite(pg) and math.isfinite(pl) and pg > 1e-15 and pl > 1e-15):
-                    return wilson_k
-                k_val = max(1e-15, min(1e15, pl / pg))
-                old_val = max(1e-15, k_curr[c])
-                rel_diff = abs(k_val - old_val) / old_val
-                if rel_diff > max_rel_diff:
-                    max_rel_diff = rel_diff
-                k_next[c] = k_val
-
-            k_curr = k_next
-            if max_rel_diff < tolerance or beta <= 1e-7 or beta >= 1.0 - 1e-7:
+    # Kararlılık: buhar benzeri ve sıvı benzeri deneme fazları (ayrıca ağır uçlar için saf bileşen)
+    k_curr = None
+    heaviest = max(n, key=lambda i: data["Tcs"][i])
+    trials = [
+        (True, [zs[i] * wilson[comps[i]] for i in n]),
+        (False, [zs[i] / wilson[comps[i]] for i in n]),
+        (False, [1.0 if i == heaviest else 1e-6 for i in n]),
+    ]
+    for vapour_like, w in trials:
+        for _ in range(max_iter):
+            total_w = sum(w)
+            lnphi_w, _eos, _liq = _pr_lnphis(data, t_k, p_pa, [v / total_w for v in w])
+            w_next = [math.exp(max(-200.0, min(200.0, d[i] - lnphi_w[i]))) for i in n]
+            change = max(abs(math.log(max(w_next[i], 1e-90) / max(w[i], 1e-90))) for i in n)
+            w = w_next
+            if change < tolerance:
                 break
+        total_w = sum(w)
+        trivial = all(abs(w[i] / total_w / zs[i] - 1.0) < 1e-3 for i in n)
+        if total_w > 1.0 + 1e-6 and not trivial:
+            k_curr = {c: (w[i] / zs[i] if vapour_like else zs[i] / w[i]) for i, c in enumerate(comps)}
+            break
 
-        return k_curr
-    except Exception as exc:
-        logger.debug("PRMIX fugacity K-value fallback to Wilson: %s", exc)
-        return wilson_k
+    if k_curr is None:
+        # Tek kök varsa Pedersen ölçütü (V/b < 1.75) yalnızca psödo-kritik sıcaklığın altında sıvı sayılır.
+        if not (hasattr(eos_z, "V_g") and hasattr(eos_z, "V_l")):
+            t_pc = sum(zs[i] * data["Tcs"][i] for i in n)
+            volume = eos_z.V_l if feed_is_liquid else eos_z.V_g
+            feed_is_liquid = t_k < t_pc and volume / eos_z.b < 1.75
+        return {c: (0.5 if feed_is_liquid else 2.0) for c in comps}
+
+    for _ in range(max_iter):
+        beta = solve_rachford_rice(z={c: zs[i] for i, c in enumerate(comps)}, k_values=k_curr)
+        x = [zs[i] / (1.0 + beta * (k_curr[c] - 1.0)) for i, c in enumerate(comps)]
+        y = [x[i] * k_curr[c] for i, c in enumerate(comps)]
+        lnphi_l, _eos, _liq = _pr_lnphis(data, t_k, p_pa, [v / sum(x) for v in x])
+        lnphi_v, _eos, _liq = _pr_lnphis(data, t_k, p_pa, [v / sum(y) for v in y])
+        k_next = {
+            c: math.exp(max(-80.0, min(80.0, lnphi_l[i] - lnphi_v[i]))) for i, c in enumerate(comps)
+        }
+        change = max(abs(math.log(k_next[c] / k_curr[c])) for c in comps)
+        k_curr = k_next
+        if change < tolerance:
+            break
+    return k_curr
 
 
 def calculate_isenthalpic_jt_flash(

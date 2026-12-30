@@ -568,151 +568,9 @@ class ThermoEngine:
         solver_method = inputs.get("solver_method", "auto")
         self.thermo_solver.begin_run_tracking(solver_method)
         try:
-            p1 = inputs['p1_pa']
-            t1 = inputs['t1_k']
-            p2 = inputs['p2_pa']
-            t2 = inputs['t2_k']
-            flow_kgs = inputs['flow_kgs']
-            test_speed_rpm = optional_speed_rpm(inputs.get('test_speed_rpm'), 'Test devri')
-            design_speed_rpm = optional_speed_rpm(inputs.get('design_speed_rpm'), 'Tasarım devri')
-            driver_mode = inputs['driver_mode']
-            driver_val = inputs['driver_val']
-            
-            gas_obj = self._create_gas_object(inputs['gas_comp'], inputs['eos_method'])
-            eos = inputs['eos_method']
-            
-            # 1. Durum Belirleme (Entalpi - Entropi)
-            state_in = self.thermo_solver.get_properties(p1, t1, gas_obj, eos)
-            state_out_actual = self.thermo_solver.get_properties(p2, t2, gas_obj, eos)
-            
-            h1 = state_in.H
-            s1 = state_in.S
-            h2_actual = state_out_actual.H
-            
-            actual_dh = h2_actual - h1
-            if actual_dh <= 0:
-                raise ValueError("Hesaplanan entalpi değişimi negatif veya sıfır. Çıkış sıcaklığını (T2) kontrol edin.")
-                
-            # 2. İzentropik Çıkış Durumu
-            t2_s = CompressorAerodynamics.calculate_isentropic_temp_fallback(state_in, p2, self.thermo_solver, gas_obj, eos)
-            state_out_isen = self.thermo_solver.get_properties(p2, t2_s, gas_obj, eos)
-            h2_isen = state_out_isen.H
-            
-            isen_dh = h2_isen - h1
-            
-            # Verim ve Head hesapları (ASME PTC 10 / API 617 Doğrudan oranlama)
-            perf_warnings = []
-            raw_isen_eff = isen_dh / actual_dh if actual_dh > 0 else 0.0
-            if isen_dh <= 0 or actual_dh <= 0 or raw_isen_eff > 1.0 or raw_isen_eff < 0.0:
-                perf_warnings.append(
-                    f"İzentropik verim fiziksel sınırlar dışında ({raw_isen_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
-                )
-            isen_eff = max(0.0, min(1.0, raw_isen_eff))
-            
-            R_sp = R_UNIVERSAL_J_MOL_K / (state_in.MW / 1000.0)
-            poly_eff = CompressorAerodynamics.calculate_polytropic_efficiency(
-                state_in, state_out_actual, R_sp,
-                thermo_solver=self.thermo_solver,
-                gas_obj=gas_obj,
-                eos=eos
+            results = self._run_with_one_eos(
+                inputs["gas_comp"], inputs["eos_method"], lambda: self._evaluate_performance_states(inputs)
             )
-            poly_eff = max(0.0, min(1.0, poly_eff))
-            poly_head_j_kg = poly_eff * actual_dh
-            
-            # 3. Güç Hesapları
-            gas_power_w = actual_dh * flow_kgs
-            gas_power_kw = gas_power_w / 1000.0
-            
-            inlet_acmh = (flow_kgs / state_in.density) * 3600.0
-            mech_loss_kw = CompressorAerodynamics.calculate_mechanical_loss(inlet_acmh / 3600.0, gas_power_kw)
-            
-            shaft_power_kw = gas_power_kw + mech_loss_kw
-            motor_power_kw = self._driver_power_kw(gas_power_kw, shaft_power_kw, inputs)
-            
-            # 4. Sürücü (Türbin/Yakıt) Hesapları
-            fuel_composition = inputs.get('fuel_gas_comp') or inputs['gas_comp']
-            lhv_kj_kg, hhv_kj_kg = self._calculate_heating_values(
-                fuel_composition, 
-                source=inputs.get('lhv_source', 'kasp'),
-                gas_obj=gas_obj,
-                eos_method=eos
-            )
-            if lhv_kj_kg <= 0:
-                lhv_kj_kg = 0.0
-                
-            turb_eff = 0.0
-            fuel_cons_kg_h = 0.0
-            
-            if driver_mode == 'turb_eff':
-                raw_turb_eff = driver_val / 100.0
-                if raw_turb_eff > 1.0 or raw_turb_eff < 0.0:
-                    perf_warnings.append(
-                        f"Türbin verimi fiziksel sınırlar dışında ({raw_turb_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
-                    )
-                turb_eff = max(0.0, min(1.0, raw_turb_eff))
-                if turb_eff > 0 and lhv_kj_kg > 0:
-                    fuel_kw = motor_power_kw / turb_eff
-                    fuel_cons_kg_h = (fuel_kw * 3600.0) / lhv_kj_kg
-            else:
-                fuel_cons_kg_h = max(0.0, float(driver_val))
-                if fuel_cons_kg_h > 0:
-                    if lhv_kj_kg <= 0 and not inputs.get('fuel_gas_comp'):
-                        lhv_kj_kg = 50000.0  # Dış yakıt gazı belirtilmemişse varsayılan (Metan'a yakın)
-                        perf_warnings.append(
-                            "Proses gazı inert olduğundan dış yakıt gazı alt ısıl değeri 50000 kJ/kg varsayıldı."
-                        )
-                    if lhv_kj_kg > 0:
-                        fuel_kw = (fuel_cons_kg_h * lhv_kj_kg) / 3600.0
-                        raw_turb_eff = motor_power_kw / fuel_kw if fuel_kw > 0 else 0.0
-                        if raw_turb_eff > 1.0 or raw_turb_eff < 0.0:
-                            perf_warnings.append(
-                                f"Hesaplanan türbin verimi fiziksel sınırlar dışında ({raw_turb_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
-                            )
-                        turb_eff = max(0.0, min(1.0, raw_turb_eff))
-                    else:
-                        fuel_cons_kg_h = 0.0
-
-            actual_heat_rate = (
-                fuel_cons_kg_h * lhv_kj_kg / max(motor_power_kw, 1e-9)
-                if fuel_cons_kg_h > 0 and lhv_kj_kg > 0
-                else 0.0
-            )
-            # Ortam düzeltmesi yalnızca türbine uygulanır; kompresörün çektiği güç ortam havasına bağlı değildir.
-            site_inputs = inputs.get("site_correction_inputs") or {}
-            corrected = apply_site_corrections(motor_power_kw, actual_heat_rate, site_inputs)
-            corrected_shaft = apply_site_corrections(
-                shaft_power_kw, actual_heat_rate, {**site_inputs, "standard": STANDARD_ASME_PTC10}
-            )
-            turbine_corrected = corrected["correction_factors"]["standard"] != STANDARD_ASME_PTC10
-
-            results = {
-                'poly_eff': poly_eff * 100.0,
-                'isen_eff': isen_eff * 100.0,
-                'poly_head_kj_kg': poly_head_j_kg / 1000.0,
-                'gas_power_kw': gas_power_kw,
-                'shaft_power_kw': shaft_power_kw,
-                'flow_kgs': flow_kgs,
-                'inlet_density_kgm3': state_in.density,
-                'test_speed_rpm': test_speed_rpm,
-                'design_speed_rpm': design_speed_rpm,
-                'motor_power_kw': motor_power_kw,
-                'turb_eff': turb_eff * 100.0,
-                'fuel_cons_kg_h': fuel_cons_kg_h,
-                'actual_heat_rate': actual_heat_rate,
-                'corrected_power_kw': corrected_shaft["corrected_power_kw"],
-                'corrected_driver_power_kw': corrected["corrected_power_kw"] if turbine_corrected else None,
-                'corrected_heat_rate': corrected["corrected_heat_rate_kj_kwh"],
-                'correction_factors': corrected["correction_factors"],
-                'fuel_gas_properties': self.calculate_fuel_gas_properties(fuel_composition),
-                'warnings': perf_warnings,
-            }
-            if hasattr(self.thermo_solver, "_fallback_tracker"):
-                nonconv = self.thermo_solver._fallback_tracker.solver_nonconverged_info()
-                if nonconv:
-                    details = ", ".join(f"{k} (artık={v:.2f} J/kg·K)" for k, v in nonconv.items())
-                    results.setdefault("warnings", []).append(
-                        f"İzentropik kök çözücü tolerans içinde yakınsamadı: {details}."
-                    )
             results["fallback_comparison"] = get_fallback_comparisons()
             return results
         except Exception as e:
@@ -722,6 +580,184 @@ class ThermoEngine:
             if scoped_rid:
                 end_calculation_run(scoped_rid)
             self.thermo_solver.end_run_tracking()
+
+    def _run_with_one_eos(self, gas_comp, eos, calculate):
+        """Run `calculate` with one EOS for all states and name a replaced EOS in the result's warnings.
+
+        Each EOS has its own enthalpy and entropy zero, so when one fails midway everything is recalculated.
+        """
+        from kasp.core.fallback import EosChain, EosChainBrokenError
+
+        chain = EosChain(self.thermo_solver._fallback_tracker, self.thermo_solver, raw_composition=gas_comp)
+        saved_chain = self.thermo_solver._active_eos_chain
+        self.thermo_solver._active_eos_chain = chain
+        try:
+            while True:
+                try:
+                    results = calculate()
+                except EosChainBrokenError:
+                    chain.reset_lock()
+                    continue
+                if not chain.lock_broken():
+                    break
+                chain.reset_lock()
+        finally:
+            self.thermo_solver._active_eos_chain = saved_chain
+        used_eos = chain._locked_eos or "ideal_gas"
+        results["effective_eos"] = used_eos
+        if used_eos != eos:
+            results["warnings"].append(
+                f"İstenen EOS '{eos}' kullanılamadı; hesaplama '{used_eos}' ile yapıldı."
+            )
+        return results
+
+    def _evaluate_performance_states(self, inputs):
+        p1 = inputs['p1_pa']
+        t1 = inputs['t1_k']
+        p2 = inputs['p2_pa']
+        t2 = inputs['t2_k']
+        flow_kgs = inputs['flow_kgs']
+        test_speed_rpm = optional_speed_rpm(inputs.get('test_speed_rpm'), 'Test devri')
+        design_speed_rpm = optional_speed_rpm(inputs.get('design_speed_rpm'), 'Tasarım devri')
+        driver_mode = inputs['driver_mode']
+        driver_val = inputs['driver_val']
+            
+        gas_obj = self._create_gas_object(inputs['gas_comp'], inputs['eos_method'])
+        eos = inputs['eos_method']
+            
+        # 1. Durum Belirleme (Entalpi - Entropi)
+        state_in = self.thermo_solver.get_properties(p1, t1, gas_obj, eos)
+        state_out_actual = self.thermo_solver.get_properties(p2, t2, gas_obj, eos)
+            
+        h1 = state_in.H
+        s1 = state_in.S
+        h2_actual = state_out_actual.H
+            
+        actual_dh = h2_actual - h1
+        if actual_dh <= 0:
+            raise ValueError("Hesaplanan entalpi değişimi negatif veya sıfır. Çıkış sıcaklığını (T2) kontrol edin.")
+                
+        # 2. İzentropik Çıkış Durumu
+        t2_s = CompressorAerodynamics.calculate_isentropic_temp_fallback(state_in, p2, self.thermo_solver, gas_obj, eos)
+        state_out_isen = self.thermo_solver.get_properties(p2, t2_s, gas_obj, eos)
+        h2_isen = state_out_isen.H
+            
+        isen_dh = h2_isen - h1
+            
+        # Verim ve Head hesapları (ASME PTC 10 / API 617 Doğrudan oranlama)
+        perf_warnings = []
+        raw_isen_eff = isen_dh / actual_dh if actual_dh > 0 else 0.0
+        if isen_dh <= 0 or actual_dh <= 0 or raw_isen_eff > 1.0 or raw_isen_eff < 0.0:
+            perf_warnings.append(
+                f"İzentropik verim fiziksel sınırlar dışında ({raw_isen_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
+            )
+        isen_eff = max(0.0, min(1.0, raw_isen_eff))
+            
+        R_sp = R_UNIVERSAL_J_MOL_K / (state_in.MW / 1000.0)
+        poly_eff = CompressorAerodynamics.calculate_polytropic_efficiency(
+            state_in, state_out_actual, R_sp,
+            thermo_solver=self.thermo_solver,
+            gas_obj=gas_obj,
+            eos=eos
+        )
+        poly_eff = max(0.0, min(1.0, poly_eff))
+        poly_head_j_kg = poly_eff * actual_dh
+            
+        # 3. Güç Hesapları
+        gas_power_w = actual_dh * flow_kgs
+        gas_power_kw = gas_power_w / 1000.0
+            
+        inlet_acmh = (flow_kgs / state_in.density) * 3600.0
+        mech_loss_kw = CompressorAerodynamics.calculate_mechanical_loss(inlet_acmh / 3600.0, gas_power_kw)
+            
+        shaft_power_kw = gas_power_kw + mech_loss_kw
+        motor_power_kw = self._driver_power_kw(gas_power_kw, shaft_power_kw, inputs)
+            
+        # 4. Sürücü (Türbin/Yakıt) Hesapları
+        fuel_composition = inputs.get('fuel_gas_comp') or inputs['gas_comp']
+        lhv_kj_kg, hhv_kj_kg = self._calculate_heating_values(
+            fuel_composition, 
+            source=inputs.get('lhv_source', 'kasp'),
+            gas_obj=gas_obj,
+            eos_method=eos
+        )
+        if lhv_kj_kg <= 0:
+            lhv_kj_kg = 0.0
+                
+        turb_eff = 0.0
+        fuel_cons_kg_h = 0.0
+            
+        if driver_mode == 'turb_eff':
+            raw_turb_eff = driver_val / 100.0
+            if raw_turb_eff > 1.0 or raw_turb_eff < 0.0:
+                perf_warnings.append(
+                    f"Türbin verimi fiziksel sınırlar dışında ({raw_turb_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
+                )
+            turb_eff = max(0.0, min(1.0, raw_turb_eff))
+            if turb_eff > 0 and lhv_kj_kg > 0:
+                fuel_kw = motor_power_kw / turb_eff
+                fuel_cons_kg_h = (fuel_kw * 3600.0) / lhv_kj_kg
+        else:
+            fuel_cons_kg_h = max(0.0, float(driver_val))
+            if fuel_cons_kg_h > 0:
+                if lhv_kj_kg <= 0 and not inputs.get('fuel_gas_comp'):
+                    lhv_kj_kg = 50000.0  # Dış yakıt gazı belirtilmemişse varsayılan (Metan'a yakın)
+                    perf_warnings.append(
+                        "Proses gazı inert olduğundan dış yakıt gazı alt ısıl değeri 50000 kJ/kg varsayıldı."
+                    )
+                if lhv_kj_kg > 0:
+                    fuel_kw = (fuel_cons_kg_h * lhv_kj_kg) / 3600.0
+                    raw_turb_eff = motor_power_kw / fuel_kw if fuel_kw > 0 else 0.0
+                    if raw_turb_eff > 1.0 or raw_turb_eff < 0.0:
+                        perf_warnings.append(
+                            f"Hesaplanan türbin verimi fiziksel sınırlar dışında ({raw_turb_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
+                        )
+                    turb_eff = max(0.0, min(1.0, raw_turb_eff))
+                else:
+                    fuel_cons_kg_h = 0.0
+
+        actual_heat_rate = (
+            fuel_cons_kg_h * lhv_kj_kg / max(motor_power_kw, 1e-9)
+            if fuel_cons_kg_h > 0 and lhv_kj_kg > 0
+            else 0.0
+        )
+        # Ortam düzeltmesi yalnızca türbine uygulanır; kompresörün çektiği güç ortam havasına bağlı değildir.
+        site_inputs = inputs.get("site_correction_inputs") or {}
+        corrected = apply_site_corrections(motor_power_kw, actual_heat_rate, site_inputs)
+        corrected_shaft = apply_site_corrections(
+            shaft_power_kw, actual_heat_rate, {**site_inputs, "standard": STANDARD_ASME_PTC10}
+        )
+        turbine_corrected = corrected["correction_factors"]["standard"] != STANDARD_ASME_PTC10
+
+        results = {
+            'poly_eff': poly_eff * 100.0,
+            'isen_eff': isen_eff * 100.0,
+            'poly_head_kj_kg': poly_head_j_kg / 1000.0,
+            'gas_power_kw': gas_power_kw,
+            'shaft_power_kw': shaft_power_kw,
+            'flow_kgs': flow_kgs,
+            'inlet_density_kgm3': state_in.density,
+            'test_speed_rpm': test_speed_rpm,
+            'design_speed_rpm': design_speed_rpm,
+            'motor_power_kw': motor_power_kw,
+            'turb_eff': turb_eff * 100.0,
+            'fuel_cons_kg_h': fuel_cons_kg_h,
+            'actual_heat_rate': actual_heat_rate,
+            'corrected_power_kw': corrected_shaft["corrected_power_kw"],
+            'corrected_driver_power_kw': corrected["corrected_power_kw"] if turbine_corrected else None,
+            'corrected_heat_rate': corrected["corrected_heat_rate_kj_kwh"],
+            'correction_factors': corrected["correction_factors"],
+            'fuel_gas_properties': self.calculate_fuel_gas_properties(fuel_composition),
+            'warnings': perf_warnings,
+        }
+        if hasattr(self.thermo_solver, "_fallback_tracker"):
+            nonconv = self.thermo_solver._fallback_tracker.solver_nonconverged_info()
+            if nonconv:
+                details = ", ".join(f"{k} (artık={v:.2f} J/kg·K)" for k, v in nonconv.items())
+                results.setdefault("warnings", []).append(
+                    f"İzentropik kök çözücü tolerans içinde yakınsamadı: {details}."
+                )
+        return results
 
     def calculate_polytropic_efficiency(self, p1_pa, t1_k, p2_pa, t2_k, gas_comp, eos_method):
         """Basit poli verim hesaplayıcı (UI'da bazı alt panellerde doğrudan çağırılır)"""
@@ -1217,6 +1253,14 @@ class ThermoEngine:
             final_gas_obj,
             context["eos"],
         )
+        for props, is_gas in (
+            (inlet_props, stage_loop.get("inlet_is_gas")),
+            (outlet_props, stage_loop.get("outlet_is_gas")),
+        ):
+            if is_gas is False and props["phase"] not in ("two-phase", "liquid"):
+                props["phase"] = "two-phase"
+                props["thermo_health"] = "CRITICAL"
+                props["health_reasons"].append("Faz kontrolü (Peng-Robinson) sıvı gösteriyor")
 
         return {
             "final_t_out_k": final_t_out_k,
@@ -1347,6 +1391,7 @@ class ThermoEngine:
                     )
 
                     results["warnings"].extend(context["input_warnings"])
+                    results["warnings"].extend(stage_loop.get("phase_warnings", []))
 
                     self._add_fuel_standard_density(results, energy["fuel_composition"], context["eos"])
                     results["fuel_gas_properties"] = self.calculate_fuel_gas_properties(energy["fuel_composition"])

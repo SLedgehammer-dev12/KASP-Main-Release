@@ -21,6 +21,7 @@ from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.performance_corrections import ambient_pressure_from_altitude_kpa
 from kasp.core.thermo import ThermoEngine
 from kasp.core.units import UnitSystem
+from kasp.core.vle import check_single_phase_gas
 from kasp.services.calculation_service import (
     SUPPORTED_CORE_EOS,
     build_input_signature,
@@ -1781,6 +1782,16 @@ def calculate_station_process_model(
 
     hot_state = _safe_eos_state(p_out, t_cooler_inlet_c)
     cooled_state = _safe_eos_state(p_post_cooler, t_target_pipeline)
+    _, cooled_phase_warning = check_single_phase_gas(
+        "Gaz soğutucu çıkışı",
+        p_post_cooler * 1e5,
+        t_target_pipeline + 273.15,
+        gas_comp,
+        cooled_state,
+        inputs.get("custom_kij"),
+    )
+    if cooled_phase_warning:
+        air_cooler_warnings.append(cooled_phase_warning)
 
     if t_cooler_inlet_c > t_target_pipeline:
         delta_h_kj_kg: Optional[float] = None

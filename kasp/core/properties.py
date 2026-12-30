@@ -216,6 +216,9 @@ class ThermodynamicSolver:
         if isinstance(gas_obj, dict):
             ids = gas_obj.get("ids", gas_obj.get("IDs", []))
             fractions = gas_obj.get("mol_fractions", gas_obj.get("zs", []))
+            if not ids:
+                # NeqSim payload: plain {component: fraction} dict
+                return hash(tuple(sorted((str(k), str(v)) for k, v in gas_obj.items())))
             components_tuple = tuple(sorted(zip(ids, fractions)))
             custom_kij = gas_obj.get("custom_kij")
             if custom_kij and isinstance(custom_kij, dict):
@@ -891,12 +894,22 @@ class ThermodynamicSolver:
 
         H = S = Z = D = a = Cp = Cv = MW_kg_mol = mu_val = None
         phase_str = None
+        gas_phase_imposed = False
 
         if is_native_coolprop:
             AS = self._get_coolprop_abstract_state(mixture_string)
             if AS is not None:
                 try:
-                    AS.update(CP.PT_INPUTS, float(P_pa), float(T_k))
+                    try:
+                        AS.update(CP.PT_INPUTS, float(P_pa), float(T_k))
+                    except ValueError as exc:
+                        # Both texts mean the phase search found no usable density (common with H2)
+                        no_density = any(m in str(exc) for m in ("No density solutions", "One stationary point"))
+                        if not no_density or not self._is_clearly_gas(mixture_string, P_pa, T_k):
+                            raise
+                        AS.specify_phase(CP.iphase_gas)
+                        gas_phase_imposed = True
+                        AS.update(CP.PT_INPUTS, float(P_pa), float(T_k))
                     H = float(AS.hmass())
                     S = float(AS.smass())
                     D = float(AS.rhomass())
@@ -918,6 +931,9 @@ class ThermodynamicSolver:
                 except Exception as exc:
                     logger.debug("AbstractState fast path failed for %s: %s", mixture_string, exc)
                     H = None
+                finally:
+                    if gas_phase_imposed:
+                        AS.unspecify_phase()
 
         if H is None:
             H = CP.PropsSI('Hmass', 'P', P_pa, 'T', T_k, mixture_string)
@@ -963,8 +979,24 @@ class ThermodynamicSolver:
         # çıktısı Cp/Cv ile aynı olabildiğinden gerçek k_s ayrıca saklanır.
         state.raw_props["isentropic_exponent"] = (a * a * D / P_pa) if a and D and P_pa > 0 else 0.0
         state.raw_props["cp_cv_ratio"] = k
+        if gas_phase_imposed and phase_str == "gas":
+            state.raw_props["gas_phase_imposed"] = True
         return state
-        
+
+    def _is_clearly_gas(self, mixture_string: str, P_pa: float, T_k: float) -> bool:
+        """PR kararlılık testi bu noktada ve 10 K altında tek gaz fazı veriyorsa True.
+
+        10 K payı PR çiğ noktası hatası içindir; pay içindeki noktalar yedek EOS'a gider ve raporlanır.
+        """
+        from kasp.core.vle import perform_vle_flash
+
+        composition = self._parse_composition_from_gas_obj(mixture_string)
+        for margin_k in (0.0, 10.0):
+            flash = perform_vle_flash(P_pa, T_k - margin_k, composition, use_eos_fugacity=True)
+            if flash["k_value_method"] != "pr_fugacity" or flash["is_two_phase"]:
+                return False
+        return True
+
     def _solve_thermo_eos(self, P_pa: float, T_k: float, gas_data: dict, eos_method: str) -> ThermodynamicState:
         """Thermo PR/SRK modülünü kullanarak özellikleri çözer."""
         if not THERMO_LOADED:
@@ -1215,11 +1247,19 @@ class ThermodynamicSolver:
             aga8_warnings.append(msg)
 
         # GERG-2008 pyaga8 API'sinde calc_density(verbose) imzası kullanılır.
-        if method == 'gerg2008':
-            engine.calc_density(0)
-        else:
-            engine.calc_density()
-        engine.calc_properties()
+        try:
+            if method == 'gerg2008':
+                engine.calc_density(0)
+            else:
+                engine.calc_density()
+            engine.calc_properties()
+        except BaseException as exc:
+            # pyo3 PanicException derives from BaseException, so no fallback would see it.
+            if type(exc).__name__ != "PanicException":
+                raise
+            raise ValueError(
+                f"{method_label} bu noktada çözüm bulamadı: P={P_pa / 1e5:.2f} bar, T={T_k - 273.15:.1f} °C."
+            ) from exc
 
         # Değerlerin okunması
         Z = engine.z
@@ -1315,7 +1355,10 @@ class ThermodynamicSolver:
         tp_ids = []
         for component_id in ids:
             canonical = reverse_map.get(str(component_id).lower(), str(component_id).upper())
-            tp_id = THERMOPACK_MAPPING.get(canonical, canonical)
+            tp_id = THERMOPACK_MAPPING.get(canonical)
+            if tp_id is None:
+                # An unknown component makes thermopack's Fortran code stop the whole process.
+                raise ValueError(f"thermopack '{component_id}' bileşenini desteklemez.")
             tp_ids.append(tp_id)
             
         with self._as_lock:
@@ -1479,7 +1522,7 @@ class ThermodynamicSolver:
         )
 
     def _solve_fallback(self, P_pa: float, T_k: float, gas_obj, eos: str) -> ThermodynamicState:
-        """Kütüphane başarısız olduğunda PR/SRK denenir, sonra ideal gaz yaklaşımı."""
+        """Kütüphane başarısız olduğunda GERG-2008, PR, SRK denenir, sonra ideal gaz yaklaşımı."""
         orig_p_pa = float(P_pa) if P_pa is not None else 0.0
         orig_t_k = float(T_k) if T_k is not None else 0.0
         unphysical_pt = (
@@ -1489,13 +1532,13 @@ class ThermodynamicSolver:
             or not math.isfinite(orig_t_k)
         )
 
-        # Önce PR ve SRK ile tekrar dene (fallback zincirinde, aynı eos hariç)
+        # Önce GERG-2008, PR ve SRK ile tekrar dene (aynı eos hariç)
         if not unphysical_pt:
             thermo_gas_data = self._coerce_thermo_gas_data(gas_obj)
             if thermo_gas_data is not None:
-                for fallback_eos in (m for m in ('pr', 'srk') if m != eos):
+                for fallback_eos in (m for m in ('gerg2008', 'pr', 'srk') if m != eos):
                     try:
-                        state = self._solve_thermo_eos(P_pa, T_k, thermo_gas_data, fallback_eos)
+                        state = self._dispatch(P_pa, T_k, thermo_gas_data, fallback_eos)
                         state.raw_props['fallback'] = True
                         state.raw_props['fallback_layer'] = 'eos'
                         state.raw_props['fallback_from'] = eos

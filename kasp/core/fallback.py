@@ -1,6 +1,6 @@
 """Akilli Fallback Mekanizmasi — EOS, Solver ve Metot katmanlarinda zincirleme fallback.
 
-EosChain:      Kullanici EOS'u → thermopack → pr → srk → aga8 → ideal gaz
+EosChain:      Kullanici EOS'u → gerg2008 → thermopack → pr → srk → aga8 → ideal gaz
 SolverChain:   CoolProp flash → fd_nr → aj_nr → brent → k-tabanli formul
 """
 
@@ -15,7 +15,7 @@ from kasp.core.thermo_support import isentropic_exponent
 
 logger = logging.getLogger(__name__)
 
-FALLBACK_EOS_ORDER = ["thermopack", "neqsim", "pr", "srk", "aga8"]
+FALLBACK_EOS_ORDER = ["gerg2008", "thermopack", "neqsim", "pr", "srk", "aga8"]
 FALLBACK_SOLVER_ORDER = ["fd_nr", "aj_nr", "brent"]
 
 # Izentropik sicaklik kok cozuculeri icin entropi artigi toleransi (J/kg/K)
@@ -135,7 +135,7 @@ class EosChainBrokenError(Exception):
 class EosChain:
     """Akilli EOS fallback zinciri.
 
-    Zincir: preferred_eos → thermopack / neqsim → pr → srk → aga8 → ideal_gaz
+    Zincir: preferred_eos → gerg2008 → thermopack / neqsim → pr → srk → aga8 → ideal_gaz
     - Kirik EOS'lar atlanir (1 kez basarisiz = run boyunca isaretli)
     - Ilk calisan EOS kullanilir, sonrakiler denenmez
     - Stage lock-in: ilk basarili EOS kilitlenir, stage boyunca degismez
@@ -180,9 +180,9 @@ class EosChain:
 
         is_polar = (water > 0.0005 or h2s > 0.005 or co2 > 0.05)
         if is_polar:
-            base_order = ["neqsim", "thermopack", "pr", "srk", "aga8"]
+            base_order = ["neqsim", "gerg2008", "thermopack", "pr", "srk", "aga8"]
         else:
-            base_order = ["thermopack", "neqsim", "pr", "srk", "aga8"]
+            base_order = FALLBACK_EOS_ORDER
 
         chain = [preferred_eos]
         for eos in base_order:
@@ -206,6 +206,10 @@ class EosChain:
 
         self._gas_obj_cache[eos] = go
         return go
+
+    def lock_broken(self) -> bool:
+        """Kilitli EOS bu run içinde kırıldıysa o ana kadarki durumlar yeniden hesaplanmalıdır."""
+        return self._locked_eos is not None and self._tracker.is_eos_broken(self._locked_eos)
 
     def reset_lock(self):
         """Yeni stage baslangicinda EOS kilitini kaldir."""
@@ -351,6 +355,9 @@ class SolverChain:
                             method,
                         )
                     return T
+            except EosChainBrokenError:
+                # The EOS failed, not the solver: the caller restarts with the next EOS.
+                raise
             except Exception as exc:
                 first_error = exc
                 self._tracker.mark_solver_broken(method)
