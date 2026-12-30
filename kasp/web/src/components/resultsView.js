@@ -129,6 +129,38 @@ export function filterAndSortTurbines(units, { query = "", oem = "ALL", sort = "
   });
 }
 
+const MISSING = "—";
+
+export function dimensionlessTabHtml(res, lang) {
+  const cell = (value, digits) => (Number(value) > 0 ? Number(value).toFixed(digits) : MISSING);
+  return `
+    <table class="kasp-table">
+      <thead><tr><th>Boyutsuz Katsayı</th><th>Formül / Sembol</th><th>Değer</th><th>Önerilen API 617 Aralığı</th></tr></thead>
+      <tbody>
+        <tr><td>Akış Katsayısı (Flow Coeff)</td><td>φ (phi)</td><td>${cell(res.flow_coefficient, 4)}</td><td>0.015 - 0.090</td></tr>
+        <tr><td>Yük Katsayısı (Head Coeff)</td><td>ψ (psi)</td><td>${cell(res.head_coefficient, 3)}</td><td>0.450 - 0.650</td></tr>
+        <tr><td>Özgül Hız (Specific Speed)</td><td>Ns</td><td>${cell(res.specific_speed, 1)}</td><td>60.0 - 120.0</td></tr>
+        <tr><td>Hacim Oranı</td><td>V_in / V_out</td><td>${cell(res.volume_ratio || res.v_in / res.v_out, 2)}</td><td>1.2 - 4.5</td></tr>
+      </tbody>
+    </table>
+    <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 8px;">${escapeHtml(t("note_dimensionless_missing", lang))}</div>
+  `;
+}
+
+export function uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead }, lang) {
+  return `
+    <table class="kasp-table">
+      <thead><tr><th>Ölçülen / Hesaplanan Büyüklük</th><th>Nominal Değer</th><th>Belirsizlik (%U)</th></tr></thead>
+      <tbody>
+        <tr><td>Toplam Politropik Verim</td><td>%${polyEff.toFixed(2)}</td><td>${MISSING}</td></tr>
+        <tr><td>Toplam Şaft Gücü</td><td>${powerShaftTotalKw.toFixed(1)} kW</td><td>${MISSING}</td></tr>
+        <tr><td>Politropik Yük</td><td>${totalHead.toFixed(2)} kJ/kg</td><td>${MISSING}</td></tr>
+      </tbody>
+    </table>
+    <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 8px;">${escapeHtml(t("note_uncertainty_missing", lang))}</div>
+  `;
+}
+
 export function renderResultsView(container) {
   let turbineQuery = "";
   let turbineOem = "ALL";
@@ -859,33 +891,11 @@ export function renderResultsView(container) {
       }
 
       case "dimensionless":
-        subTabContentHtml = `
-          <table class="kasp-table">
-            <thead><tr><th>Boyutsuz Katsayı</th><th>Formül / Sembol</th><th>Değer</th><th>Önerilen API 617 Aralığı</th></tr></thead>
-            <tbody>
-              <tr><td>Akış Katsayısı (Flow Coeff)</td><td>φ (phi)</td><td>${(res.flow_coefficient || 0.045).toFixed(4)}</td><td>0.015 - 0.090</td></tr>
-              <tr><td>Yük Katsayısı (Head Coeff)</td><td>ψ (psi)</td><td>${(res.head_coefficient || 0.52).toFixed(3)}</td><td>0.450 - 0.650</td></tr>
-              <tr><td>Özgül Hız (Specific Speed)</td><td>Ns</td><td>${(res.specific_speed || 85.0).toFixed(1)}</td><td>60.0 - 120.0</td></tr>
-              <tr><td>Hacim Oranı</td><td>V_in / V_out</td><td>${(res.volume_ratio || (res.v_in && res.v_out ? res.v_in / res.v_out : 2.5)).toFixed(2)}</td><td>1.2 - 4.5</td></tr>
-            </tbody>
-          </table>
-        `;
+        subTabContentHtml = dimensionlessTabHtml(res, ui.lang);
         break;
 
       case "asme_ptc10":
-        subTabContentHtml = `
-          <div style="font-size: 11px; color: var(--color-text-secondary); margin-bottom: 8px;">
-            ASME PTC-10 Tip 2 Saha Testi GUM Genişletilmiş Belirsizlik Analizi (k=2, %95 Güven Aralığı):
-          </div>
-          <table class="kasp-table">
-            <thead><tr><th>Ölçülen / Hesaplanan Büyüklük</th><th>Nominal Değer</th><th>Belirsizlik (± %U)</th><th>Kabul Edilebilir Bant</th></tr></thead>
-            <tbody>
-              <tr><td>Toplam Politropik Verim</td><td>%${polyEff.toFixed(2)}</td><td>± %1.25</td><td>%${(polyEff - 1.0).toFixed(2)} - %${(polyEff + 1.0).toFixed(2)}</td></tr>
-              <tr><td>Toplam Şaft Gücü</td><td>${powerShaftTotalKw.toFixed(1)} kW</td><td>± %2.10</td><td>${(powerShaftTotalKw * 0.979).toFixed(1)} - ${(powerShaftTotalKw * 1.021).toFixed(1)} kW</td></tr>
-              <tr><td>Politropik Yük</td><td>${totalHead.toFixed(2)} kJ/kg</td><td>± %1.50</td><td>${(totalHead * 0.985).toFixed(2)} - ${(totalHead * 1.015).toFixed(2)} kJ/kg</td></tr>
-            </tbody>
-          </table>
-        `;
+        subTabContentHtml = uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead }, ui.lang);
         break;
 
       case "fallback":

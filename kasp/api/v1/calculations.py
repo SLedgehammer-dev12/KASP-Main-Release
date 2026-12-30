@@ -179,6 +179,11 @@ async def calculate_station_model(
             inputs=req.inputs,
             design_results=req.design_results,
         )
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(ve),
+        )
     except Exception as e:
         logger.error(f"Station calculation error: {e}", exc_info=True)
         raise HTTPException(
@@ -208,13 +213,8 @@ async def calculate_pipe_sizing(
     """Natural Gas Flow Calc ASME B36.10M / API 5L boru boyutlandırma ve erozyon hızı analizi."""
     try:
         from kasp.core.pipe_sizing import size_single_pipe
-        flow_kgs = float(req.flow)
-        if req.flow_unit == "MMSCMD":
-            R_gas = 8314.462 / req.gas_mw
-            rho_std = 1.01325e5 / (R_gas * 288.15)
-            flow_kgs = (req.flow * 1e6 * rho_std) / 86400.0
-        elif req.flow_unit == "t/h":
-            flow_kgs = (req.flow * 1000.0) / 3600.0
+        from kasp.services.station_service import _fallback_convert_flow_with_mw
+        flow_kgs = _fallback_convert_flow_with_mw(req.flow, req.flow_unit, req.gas_mw)
 
         return await asyncio.to_thread(
             size_single_pipe,
@@ -227,6 +227,11 @@ async def calculate_pipe_sizing(
             material=req.pipe_material,
             design_factor_F=req.design_factor_F,
             preferred_nominal=req.preferred_nominal,
+        )
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(ve),
         )
     except Exception as e:
         logger.error(f"Pipe sizing calculation error: {e}", exc_info=True)

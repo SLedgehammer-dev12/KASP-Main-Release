@@ -18,7 +18,7 @@ from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.properties import ThermodynamicSolver
 from kasp.core.aerodynamics import CompressorAerodynamics
 from kasp.core.selection import TurbineSelector
-from kasp.core.performance_corrections import apply_site_corrections
+from kasp.core.performance_corrections import apply_site_corrections, site_ambient_pressure_pa
 from kasp.core.thermo_design_orchestration import ThermoDesignOrchestrator
 from kasp.core.thermo_design_support import (
     apply_fallback_tracking,
@@ -912,11 +912,10 @@ class ThermoEngine:
         )
 
     def _prepare_design_context(self, inputs):
-        ambient_pressure_pa = inputs.get("ambient_pressure_pa")
-        altitude_m = inputs.get("altitude_m")
-        p_in_pa = self.convert_pressure_to_pa(float(inputs["p_in"]), inputs["p_in_unit"], ambient_pressure_pa=ambient_pressure_pa, altitude_m=altitude_m)
+        ambient_pressure_pa = site_ambient_pressure_pa(inputs)
+        p_in_pa = self.convert_pressure_to_pa(float(inputs["p_in"]), inputs["p_in_unit"], ambient_pressure_pa=ambient_pressure_pa)
         t_in_k = self.convert_temperature_to_k(float(inputs["t_in"]), inputs["t_in_unit"])
-        p_out_pa = self.convert_pressure_to_pa(float(inputs["p_out"]), inputs["p_out_unit"], ambient_pressure_pa=ambient_pressure_pa, altitude_m=altitude_m)
+        p_out_pa = self.convert_pressure_to_pa(float(inputs["p_out"]), inputs["p_out_unit"], ambient_pressure_pa=ambient_pressure_pa)
 
         if p_out_pa <= p_in_pa:
             raise ValueError(f"Cikis basinci ({p_out_pa/1e5:.2f} bar) giristen kucuk/esit olamaz.")

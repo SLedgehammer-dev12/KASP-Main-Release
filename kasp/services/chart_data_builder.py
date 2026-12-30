@@ -11,16 +11,17 @@ import logging
 import math
 from typing import Dict, Any, List, Optional
 
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.units import UnitSystem
 from kasp.core.thermo import ThermoEngine
 
 logger = logging.getLogger(__name__)
 
 
-def _pressure_to_bar(value, unit="bar(a)"):
+def _pressure_to_bar(value, unit="bar(a)", site=None):
     """Convert a user pressure value to bar(a), tolerating strings and invalid input."""
     try:
-        return float(UnitSystem.convert_pressure(float(value), unit or "bar(a)", "bar(a)"))
+        return float(UnitSystem.convert_pressure(float(value), unit or "bar(a)", "bar(a)", ambient_pressure_pa=site_ambient_pressure_pa(site)))
     except Exception:
         try:
             return float(value)
@@ -179,8 +180,8 @@ def build_ts_chart_data(inputs: Optional[Dict[str, Any]] = None, results: Option
             isen_t_c.extend([round(t1_c, 2), round(t2_isen_c, 2)])
     else:
         # Single stage or total fallback
-        p1 = _pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)"))
-        p2 = _pressure_to_bar(inputs.get("p_out", 2.5), inputs.get("p_out_unit", "bar(a)"))
+        p1 = _pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)"), inputs)
+        p2 = _pressure_to_bar(inputs.get("p_out", 2.5), inputs.get("p_out_unit", "bar(a)"), inputs)
         t1 = _temperature_to_c(inputs.get("t_in", 20.0), inputs.get("t_in_unit", "°C"))
         t2 = _safe_float(results.get("t_out_c") if results.get("t_out_c") is not None else results.get("t_out"), t1 + 45.0)
 
@@ -224,12 +225,12 @@ def build_pv_chart_data(inputs: Optional[Dict[str, Any]] = None, results: Option
 
     p_in_cand = results.get("p_in_bar")
     if p_in_cand is None:
-        p_in_cand = _pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)"))
+        p_in_cand = _pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)"), inputs)
     p_in_bar = max(0.01, _safe_float(p_in_cand, 1.0))
 
     p_out_cand = results.get("p_out_bar")
     if p_out_cand is None:
-        p_out_cand = _pressure_to_bar(inputs.get("p_out", 3.0), inputs.get("p_out_unit", "bar(a)"))
+        p_out_cand = _pressure_to_bar(inputs.get("p_out", 3.0), inputs.get("p_out_unit", "bar(a)"), inputs)
     p_out_bar = max(p_in_bar * 1.05, _safe_float(p_out_cand, p_in_bar * 3.0))
 
     v_in = _safe_float(results.get("v_in"), 0.0)
@@ -447,7 +448,7 @@ def build_kz_path_data(inputs: Optional[Dict[str, Any]] = None, results: Optiona
     # Try sampling real EOS states along geometric pressure path when gas_comp is available
     solver, gas_obj, eos = _resolve_solver_context(inputs, results)
     if solver is not None and gas_obj is not None and pr_total > 1.01:
-        p1_bar = max(0.01, _safe_float(results.get("p_in_bar") or _pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)")), 1.0))
+        p1_bar = max(0.01, _safe_float(results.get("p_in_bar") or _pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)"), inputs), 1.0))
         t1_c = _safe_float(results.get("t_in_c") if results.get("t_in_c") is not None else _temperature_to_c(inputs.get("t_in", 25.0), inputs.get("t_in_unit", "°C")), 25.0)
         t2_c = _safe_float(results.get("t_out_c") if results.get("t_out_c") is not None else results.get("t_out"), t1_c + 40.0)
         steps = 15
@@ -510,8 +511,8 @@ def build_stage_overview_data(inputs: Optional[Dict[str, Any]] = None, results: 
             heads.append(round(_safe_float(s.get("head_kj_kg"), 80.0), 1))
     else:
         labels = ["Kademe 1"]
-        p_in = [round(_pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)")), 2)]
-        p_out = [round(_pressure_to_bar(inputs.get("p_out", 2.5), inputs.get("p_out_unit", "bar(a)")), 2)]
+        p_in = [round(_pressure_to_bar(inputs.get("p_in", 1.0), inputs.get("p_in_unit", "bar(a)"), inputs), 2)]
+        p_out = [round(_pressure_to_bar(inputs.get("p_out", 2.5), inputs.get("p_out_unit", "bar(a)"), inputs), 2)]
         t_in = [round(_temperature_to_c(inputs.get("t_in", 20.0), inputs.get("t_in_unit", "°C")), 1)]
         t_out = [round(_safe_float(results.get("t_out"), 65.0), 1)]
         powers = [round(_safe_float(results.get("power_shaft_total_kw"), 3500.0), 1)]
