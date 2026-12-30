@@ -4,18 +4,8 @@
 
 import { icon } from "../../vendor/icons.js";
 import { closeModal, showToast } from "../store/uiStore.js";
-import { hydrateProjectSnapshot } from "../store/projectStore.js";
+import { hydrateProjectSnapshot, escapeHtml } from "../store/projectStore.js";
 import { api } from "../api/client.js";
-
-function escapeHtml(str) {
-  if (!str) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
 
 export async function renderProjectModal(container) {
   let projects = [];

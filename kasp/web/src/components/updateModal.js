@@ -11,17 +11,8 @@ import {
   startReleaseDownload,
   cancelReleaseDownload,
 } from "../store/updateStore.js";
+import { escapeHtml } from "../store/projectStore.js";
 import { t } from "../i18n/locales.js";
-
-function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
 
 function _formatSpeed(bps) {
   const v = Number(bps || 0);
@@ -74,7 +65,7 @@ export function renderUpdateModal(container) {
                </div>
                ${
                  st.latestRelease.recommended_asset_name
-                   ? `<button type="button" class="btn btn-sm btn-primary btn-dl-asset" data-tag="${escapeAttr(st.latestRelease.tag_name)}" data-asset="${escapeAttr(st.latestRelease.recommended_asset_name)}">
+                   ? `<button type="button" class="btn btn-sm btn-primary btn-dl-asset" data-tag="${escapeHtml(st.latestRelease.tag_name)}" data-asset="${escapeHtml(st.latestRelease.recommended_asset_name)}">
                         ${icon("download", 13)}
                         <span>${escapeHtml(st.latestRelease.recommended_asset_name)}</span>
                       </button>`
@@ -128,7 +119,7 @@ export function renderUpdateModal(container) {
                         .map((rel) => {
                           const active = selected && selected.tag_name === rel.tag_name;
                           return `
-                            <button type="button" class="update-rel-item" data-tag="${escapeAttr(rel.tag_name)}"
+                            <button type="button" class="update-rel-item" data-tag="${escapeHtml(rel.tag_name)}"
                               style="width:100%; text-align:left; padding: 9px 11px; border:none; border-bottom: 1px solid var(--color-border); cursor:pointer; background: ${active ? "var(--color-primary-soft, rgba(14,165,233,0.14))" : "transparent"}; color: var(--color-text-primary);">
                               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                                 <strong style="font-size: 12px;">${escapeHtml(rel.tag_name)}</strong>
@@ -153,7 +144,7 @@ export function renderUpdateModal(container) {
                         </div>
                         ${
                           selected.html_url
-                            ? `<a href="${escapeAttr(selected.html_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">GitHub Release ↗</a>`
+                            ? `<a href="${escapeHtml(selected.html_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">GitHub Release ↗</a>`
                             : ""
                         }
                       </div>
@@ -167,8 +158,8 @@ export function renderUpdateModal(container) {
                                   const isRec = asset.name === selected.recommended_asset_name;
                                   return `
                                     <button type="button" class="btn btn-sm ${isRec ? "btn-primary" : ""} btn-dl-asset"
-                                      data-tag="${escapeAttr(selected.tag_name)}"
-                                      data-asset="${escapeAttr(asset.name)}"
+                                      data-tag="${escapeHtml(selected.tag_name)}"
+                                      data-asset="${escapeHtml(asset.name)}"
                                       title="${asset.sha256_available ? "SHA-256 doğrulamalı indirme" : "SHA-256 özeti eksik"}">
                                       ${icon("download", 13)}
                                       <span>${escapeHtml(asset.name)} (${escapeHtml(asset.size_human)})</span>
@@ -211,12 +202,12 @@ export function renderUpdateModal(container) {
                                    ${_statusBadge(job.status, lang)}
                                    ${
                                      job.status === "downloading"
-                                       ? `<button type="button" class="btn btn-sm btn-cancel-dl" data-job="${escapeAttr(job.job_id)}">${t("btn_cancel", lang)}</button>`
+                                       ? `<button type="button" class="btn btn-sm btn-cancel-dl" data-job="${escapeHtml(job.job_id)}">${t("btn_cancel", lang)}</button>`
                                        : ""
                                    }
                                    ${
                                      job.status === "completed"
-                                       ? `<a href="/api/v1/updates/downloads/${encodeURIComponent(job.job_id)}/file" class="btn btn-sm btn-primary" download="${escapeAttr(job.asset_name)}">${icon("download", 12)} <span>${t("update_save_file", lang)}</span></a>`
+                                       ? `<a href="/api/v1/updates/downloads/${encodeURIComponent(job.job_id)}/file" class="btn btn-sm btn-primary" download="${escapeHtml(job.asset_name)}">${icon("download", 12)} <span>${t("update_save_file", lang)}</span></a>`
                                        : ""
                                    }
                                  </div>
@@ -285,10 +276,6 @@ export function renderUpdateModal(container) {
       unsub = null;
     }
     closeModal();
-  }
-
-  function escapeAttr(str) {
-    return escapeHtml(str);
   }
 
   unsub = updateStore.subscribe(() => {

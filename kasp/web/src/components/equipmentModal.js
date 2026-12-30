@@ -7,26 +7,7 @@ import { icon } from "../../vendor/icons.js";
 import { closeModal, showToast } from "../store/uiStore.js";
 import { authStore, hasPermission } from "../store/authStore.js";
 import { api } from "../api/client.js";
-
-function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
-function escapeAttr(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
+import { escapeHtml } from "../store/projectStore.js";
 
 export async function renderEquipmentModal(container) {
   let activeTab = "turbines"; // turbines, compressors
@@ -215,7 +196,7 @@ export async function renderEquipmentModal(container) {
                   class="form-input" 
                   style="width: 200px; height: 28px;" 
                   placeholder="Katalogda ara..." 
-                  value="${escapeAttr(searchTerm)}"
+                  value="${escapeHtml(searchTerm)}"
                 />
                 ${
                   canWrite
