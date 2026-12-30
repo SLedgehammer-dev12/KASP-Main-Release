@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent
 SKILLS_DIR = ROOT / ".agents" / "skills"
 VERIFY_SCRIPT = SKILLS_DIR / "kasp-verify" / "scripts" / "kasp_verify.py"
@@ -66,7 +68,10 @@ def test_harness_manifest_wires_both_harnesses():
     assert manifest["harnesses"]["antigravity"]["native"] is True
     assert "opencode" in manifest["harnesses"]["openhands-acp"]["agentCommand"]
 
-    opencode = json.loads((ROOT / ".opencode" / "opencode.json").read_text(encoding="utf-8"))
+    opencode_config = ROOT / ".opencode" / "opencode.json"
+    if not opencode_config.exists():
+        pytest.skip(".opencode/ is gitignored; local OpenCode config not present")
+    opencode = json.loads(opencode_config.read_text(encoding="utf-8"))
     assert ".agents/skills" in opencode["skills"]["paths"]
 
 

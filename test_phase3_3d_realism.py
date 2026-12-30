@@ -43,7 +43,7 @@ def test_headless_3d_scene_audit_instancing_and_zero_ground_penetration():
         [node, str(script), "--units", "2,3", "--report-only"],
         cwd=ROOT,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=120,
         check=False,
     )
@@ -134,7 +134,7 @@ for (const key of keys) {{
 }}
 console.log(JSON.stringify(counts));
 """
-    proc = subprocess.run([node, "--input-type=module", "-e", js], cwd=ROOT, capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "--input-type=module", "-e", js], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
     counts = json.loads(proc.stdout.strip())
     for key, n in counts.items():
         assert n >= 4, f"Teardown {key} has too few parts: {n}"

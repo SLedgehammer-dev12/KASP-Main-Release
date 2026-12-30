@@ -196,7 +196,7 @@ for (const k of {json.dumps(list(REQUIRED_TEARDOWN_I18N_KEYS))}) {{
 }}
 console.log(JSON.stringify({{ trKeys, enKeys, teardownSample }}));
 """
-    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     payload = json.loads(proc.stdout.strip())
     tr_set = set(payload["trKeys"])
     en_set = set(payload["enKeys"])
@@ -557,7 +557,7 @@ const flt = inspectModel("cartridge_filters");
 const clr = inspectModel("air_coolers");
 console.log(JSON.stringify({{ cyc, flt, clr }}));
 """
-    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run([node_bin, "--input-type=module", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     result = json.loads(proc.stdout.strip())
 
     # 1) Siklon ve Kartuş Filtre LineSegments tel kafesleri mesh ile tam hizalı olmalı

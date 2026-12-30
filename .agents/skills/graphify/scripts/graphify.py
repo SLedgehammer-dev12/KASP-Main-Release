@@ -57,7 +57,7 @@ class CodebaseGraphBuilder:
         self._detect_sql_tables()
 
     def parse_js_file(self, file_path: Path):
-        rel_path = str(file_path.relative_to(self.root_dir))
+        rel_path = file_path.relative_to(self.root_dir).as_posix()
         try:
             content = file_path.read_text(encoding="utf-8", errors="replace")
         except Exception:
@@ -78,7 +78,7 @@ class CodebaseGraphBuilder:
             if raw_spec.startswith("."):
                 resolved = (file_path.parent / raw_spec).resolve()
                 try:
-                    target_rel = str(resolved.relative_to(self.root_dir))
+                    target_rel = resolved.relative_to(self.root_dir).as_posix()
                 except ValueError:
                     target_rel = raw_spec
             else:
@@ -122,7 +122,7 @@ class CodebaseGraphBuilder:
             })
 
     def parse_python_file(self, file_path: Path):
-        rel_path = str(file_path.relative_to(self.root_dir))
+        rel_path = file_path.relative_to(self.root_dir).as_posix()
         try:
             content = file_path.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(content, filename=rel_path)
@@ -308,7 +308,7 @@ def cmd_build():
 
 def cmd_impact(target: str):
     graph = load_graph()
-    target_clean = target.strip()
+    target_clean = target.strip().replace("\\", "/")
     print(f"\n🔍 [Graphify Impact Analysis] for: '{target_clean}'")
     print("=" * 60)
 
@@ -403,6 +403,8 @@ def cmd_test_map(mod_name: str):
             print(f"  • {t}")
 
 def main():
+    # Windows consoles default to cp1252, which cannot encode the emoji below
+    sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) < 2:
         print("Usage:")
         print("  python3 graphify.py build")

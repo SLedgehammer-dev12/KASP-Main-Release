@@ -31,12 +31,18 @@ def test_new_phase0_skills_valid():
 
 
 def test_new_agents_registered_everywhere():
-    opencode = json.loads((ROOT / ".opencode" / "opencode.json").read_text(encoding="utf-8"))
+    agent_names = ("kasp-web-agent", "kasp-backend-agent")
     agents_md = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    for agent_name in ("kasp-web-agent", "kasp-backend-agent"):
+    for agent_name in agent_names:
+        assert agent_name in agents_md, f"{agent_name} missing in AGENTS.md"
+
+    opencode_config = ROOT / ".opencode" / "opencode.json"
+    if not opencode_config.exists():
+        pytest.skip(".opencode/ is gitignored; local OpenCode config not present")
+    opencode = json.loads(opencode_config.read_text(encoding="utf-8"))
+    for agent_name in agent_names:
         assert agent_name in opencode["agent"], f"{agent_name} missing in opencode.json"
         assert (ROOT / ".opencode" / "agents" / f"{agent_name}.md").exists()
-        assert agent_name in agents_md, f"{agent_name} missing in AGENTS.md"
 
 
 def test_kasp_verify_doctor_and_js_check():
@@ -59,7 +65,7 @@ def test_graphify_indexes_web_js_modules():
         [sys.executable, str(GRAPHIFY_SCRIPT), "build"],
         cwd=ROOT,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=60,
         check=False,
     )
@@ -70,7 +76,7 @@ def test_graphify_indexes_web_js_modules():
             [sys.executable, str(GRAPHIFY_SCRIPT), "impact", target],
             cwd=ROOT,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=30,
             check=False,
         )
