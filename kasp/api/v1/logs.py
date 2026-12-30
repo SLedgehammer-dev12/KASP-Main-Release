@@ -10,17 +10,20 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
-from kasp.api.auth import get_current_user_optional
+from kasp.api.auth import require_active_user, require_permission
 from kasp.utils.logging_handler import get_memory_log_handler
 
 router = APIRouter(prefix="/logs", tags=["logs"])
+
+# İlk girişten önceki kayıtlar da tutulsun diye tampon sunucu açılırken bağlanır.
+get_memory_log_handler()
 
 
 @router.get("")
 async def get_recent_logs(
     limit: int = Query(default=200, ge=1, le=1000),
     level: Optional[str] = None,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(require_active_user),
 ):
     """Bellek içi ring buffer'dan son N log kaydını döner."""
     handler = get_memory_log_handler()
@@ -28,7 +31,7 @@ async def get_recent_logs(
 
 
 @router.delete("")
-async def clear_logs(current_user: Optional[dict] = Depends(get_current_user_optional)):
+async def clear_logs(current_user: dict = Depends(require_permission("delete"))):
     """Log tamponunu temizler."""
     handler = get_memory_log_handler()
     handler.clear()
@@ -36,23 +39,17 @@ async def clear_logs(current_user: Optional[dict] = Depends(get_current_user_opt
 
 
 @router.get("/stream")
-async def stream_logs(current_user: Optional[dict] = Depends(get_current_user_optional)):
+async def stream_logs(current_user: dict = Depends(require_active_user)):
     """Server-Sent Events (SSE) ile anlık log akışı sağlar."""
     handler = get_memory_log_handler()
 
     async def event_generator():
-        last_idx = len(handler.get_logs(limit=1000))
+        last_seq = handler.last_seq
         while True:
-            all_logs = handler.get_logs(limit=1000)
-            curr_len = len(all_logs)
-            if curr_len > last_idx:
-                new_logs = all_logs[last_idx:]
-                for log_entry in new_logs:
+            for log_entry in handler.get_logs(limit=handler.capacity):
+                if log_entry["seq"] > last_seq:
+                    last_seq = log_entry["seq"]
                     yield f"data: {json.dumps(log_entry)}\n\n"
-                last_idx = curr_len
-            elif curr_len < last_idx:
-                # Buffer wrapped or cleared
-                last_idx = curr_len
             await asyncio.sleep(0.5)
 
     return StreamingResponse(

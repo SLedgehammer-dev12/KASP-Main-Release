@@ -35,6 +35,7 @@ def _login(username, password=PW):
     client = _client()
     response = client.post("/api/v1/auth/login", json={"username": username, "password": password})
     assert response.status_code == 200, response.text
+    client.headers["X-CSRF-Token"] = response.json()["csrf_token"]
     return client
 
 
