@@ -126,15 +126,20 @@ def build_performance_tab(window, *, thermo_loaded):
         window.perf_flow_edit, get_performance_flow_units(), "Sm³/h"
     )
 
-    window.perf_rpm_edit = QLineEdit("10000")
+    window.perf_rpm_edit = QLineEdit("")
+    window.perf_design_rpm_edit = QLineEdit("")
     window.perf_mech_eff_edit = QLineEdit("98.0")
 
     field_layout.addRow("Giriş Basıncı (P1):", window.perf_p1_layout)
     field_layout.addRow("Giriş Sıcaklığı (T1):", window.perf_t1_layout)
     field_layout.addRow("Çıkış Basıncı (P2):", window.perf_p2_layout)
     field_layout.addRow("Çıkış Sıcaklığı (T2):", window.perf_t2_layout)
-    field_layout.addRow("Devir [RPM] (Opsiyonel):", window.perf_rpm_edit)
-    field_layout.addRow("Debi:", window.perf_flow_layout)
+    speed_tooltip = "Yük ve gücün karara katılması için iki devir de girilmelidir; boşsa karar yalnızca verime dayanır."
+    window.perf_rpm_edit.setToolTip(speed_tooltip)
+    window.perf_design_rpm_edit.setToolTip(speed_tooltip)
+    field_layout.addRow("Test Devri [rpm] (Opsiyonel):", window.perf_rpm_edit)
+    field_layout.addRow("Tasarım (Garanti) Devri [rpm] (Opsiyonel):", window.perf_design_rpm_edit)
+    field_layout.addRow("Debi (Tek Ünite):", window.perf_flow_layout)
     field_layout.addRow("Mekanik Verim [%]:", window.perf_mech_eff_edit)
 
     field_group.setLayout(field_layout)
@@ -264,7 +269,7 @@ def build_performance_tab(window, *, thermo_loaded):
     result_layout.addRow("Politropik Head (Hp) [kJ/kg]:", window.perf_res_head)
     result_layout.addRow("Gaz Gücü (kW):", window.perf_res_power_gas)
     result_layout.addRow("Şaft Gücü (kW):", window.perf_res_power_shaft)
-    result_layout.addRow("ISO'ya Duzeltilmis:", window.perf_res_corrected)
+    result_layout.addRow("Düzeltilmiş Güç / Isı Oranı:", window.perf_res_corrected)
 
     window.perf_res_fuel_lbl = QLabel("Yakıt Tüketimi / Verim:")
     result_layout.addRow(window.perf_res_fuel_lbl, window.perf_res_fuel_or_eff)

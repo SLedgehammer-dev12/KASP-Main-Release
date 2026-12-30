@@ -248,6 +248,7 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         "available_power_kw": avail_power,
         "site_power_kw": avail_power,
         "iso_heat_rate_kj_kwh": iso_hr,
+        "performance_correction_data": getattr(rec, "performance_correction_data", None) or {},
         "site_heat_rate_kj_kwh": site_hr,
         "iso_thermal_efficiency_pct": round(360000.0 / iso_hr, 2) if iso_hr > 0 else None,
         "site_thermal_efficiency_pct": round(360000.0 / site_hr, 2) if site_hr > 0 else None,
@@ -264,6 +265,15 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         "recommendation_level": str(getattr(rec, "recommendation_level", "Önerilen")),
         "status": "Uygun" if margin_pct >= 0 else "Yetersiz",
     }
+
+
+def add_turbine_correction_warnings(results: Dict[str, Any], recommendations: List[Any]) -> None:
+    """Copy each distinct correction-curve warning of the listed turbines into the result."""
+    warnings = results.setdefault("warnings", [])
+    for rec in recommendations:
+        for text in getattr(rec, "correction_warnings", None) or []:
+            if text not in warnings:
+                warnings.append(text)
 
 
 def execute_design_calculation(
@@ -352,6 +362,7 @@ def execute_design_calculation(
                 all_turbines,
                 limit=25
             )
+            add_turbine_correction_warnings(results, recs)
             for r in recs:
                 unit_dict = serialize_turbine_recommendation(r, required_power_per_unit_kw)
                 unit_dict["required_power_per_unit_kw"] = round(required_power_per_unit_kw, 1)

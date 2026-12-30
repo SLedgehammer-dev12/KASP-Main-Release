@@ -1011,6 +1011,11 @@ class ReportGenerator:
                 ['Çıkış Basıncı', f"{inputs.get('p_out', 0.0)}", inputs.get('p_out_unit', 'bar(a)')],
                 ['Çıkış Sıcaklığı', f"{inputs.get('t_out', 0.0)}", inputs.get('t_out_unit', '°C')],
                 ['Gaz Debisi', f"{inputs.get('flow', 0.0)}", inputs.get('flow_unit', 'kg/s')],
+                *[
+                    [label, f"{inputs[key]}", 'rpm']
+                    for label, key in (('Test Devri', 'test_speed_rpm'), ('Tasarım Devri', 'design_speed_rpm'))
+                    if inputs.get(key)
+                ],
                 ['Yakıt Tüketimi', f"{fuel_flow_val}", fuel_flow_unit],
                 ['Ortam Sıcaklığı', f"{_safe_float(inputs.get('ambient_temp'), 15.0):.1f}", '°C'],
                 ['Ortam Basıncı', f"{amb_p_val:.2f}", amb_p_unit],
@@ -1055,48 +1060,46 @@ class ReportGenerator:
             v = _safe_float(val, 0.0)
             return v / 100.0 if v > 1.0 else v
 
-        act_poly = _eff_frac(results.get('actual_poly_eff', results.get('poly_eff', 0.0)))
-        des_poly = _eff_frac(results.get('design_poly_eff', results.get('expected_poly_eff', act_poly)))
-        dev_poly = _safe_float(results.get('deviation_poly_eff'), 0.0)
+        def _row(label, actual, expected, deviation, digits, *, judged=True):
+            """Eksik referans '—' olarak yazılır; sıfır sapma gibi gösterilmez."""
+            return [
+                Paragraph(label, styles['Normal']),
+                f"{actual:.{digits}f}",
+                f"{_safe_float(expected):.{digits}f}" if expected is not None else "—",
+                f"{_safe_float(deviation):.2f}" if deviation is not None else "—",
+                self._get_status_icon(_safe_float(deviation)) if judged and deviation is not None else "Bilgi",
+            ]
 
-        act_therm = _eff_frac(results.get('actual_therm_eff', results.get('turb_eff', 0.0)))
-        exp_therm = _eff_frac(results.get('expected_therm_eff', act_therm))
-        dev_therm = _safe_float(results.get('deviation_therm_eff'), 0.0)
+        def _eff_pct(value):
+            return _eff_frac(value) * 100 if value is not None else None
 
-        act_hr = _safe_float(results.get('actual_heat_rate'), 0.0)
-        exp_hr = _safe_float(results.get('expected_heat_rate'), act_hr)
-        dev_hr = _safe_float(results.get('deviation_heat_rate'), 0.0)
+        def _dev_text(value):
+            return f"{_safe_float(value):.2f}%" if value is not None else "—"
 
-        act_pwr = _safe_float(results.get('actual_power', results.get('shaft_power_kw')), 0.0)
-        exp_pwr = _safe_float(results.get('expected_power'), act_pwr)
-        dev_pwr = _safe_float(results.get('deviation_power'), 0.0)
+        dev_poly = results.get('deviation_poly_eff')
+        dev_therm = results.get('deviation_therm_eff')
+        dev_hr = results.get('deviation_heat_rate')
+        dev_pwr = results.get('deviation_power')
 
-        # Performance comparison data
+        # Karar satırları (verdict_rows) ile ham okumalar ayrı gösterilir
         perf_data = [
             ['Parametre', 'Gerçek', 'Tasarım', 'Sapma (%)', 'Durum'],
-            ['Politropik Verim (%)', 
-             f"{act_poly*100:.2f}", 
-             f"{des_poly*100:.2f}",
-             f"{dev_poly:.2f}",
-             self._get_status_icon(dev_poly)],
-            ['Isıl Verim (%)', 
-             f"{act_therm*100:.2f}", 
-             f"{exp_therm*100:.2f}",
-             f"{dev_therm:.2f}",
-             self._get_status_icon(dev_therm)],
-            ['Isı Oranı (kJ/kWh)', 
-             f"{act_hr:.0f}", 
-             f"{exp_hr:.0f}",
-             f"{dev_hr:.2f}",
-             self._get_status_icon(dev_hr)],
-            ['Çıkış Gücü (kW)', 
-             f"{act_pwr:.0f}", 
-             f"{exp_pwr:.0f}",
-             f"{dev_pwr:.2f}",
-             self._get_status_icon(dev_pwr)]
+            _row('Politropik Verim (%)', _eff_pct(results.get('actual_poly_eff', results.get('poly_eff', 0.0))) or 0.0,
+                 _eff_pct(results.get('design_poly_eff')), dev_poly, 2),
+            *[
+                _row(escape(item['name']) + f" ({item['unit']})", item['test_val'], item['design_val'], item['dev_pct'], 1,
+                     judged=item['status'] != 'INFO')
+                for item in (results.get('verdict_rows') or [])[1:]
+            ],
+            _row('Isıl Verim (%)', _eff_pct(results.get('actual_therm_eff', results.get('turb_eff', 0.0))) or 0.0,
+                 _eff_pct(results.get('expected_therm_eff')), dev_therm, 2),
+            _row('Isı Oranı (kJ/kWh)', _safe_float(results.get('actual_heat_rate'), 0.0),
+                 results.get('expected_heat_rate'), dev_hr, 0),
+            _row('Mil Gücü, ölçülen koşulda (kW)', _safe_float(results.get('actual_power', results.get('shaft_power_kw')), 0.0),
+                 results.get('expected_power'), dev_pwr, 0, judged=False),
         ]
         
-        perf_table = Table(perf_data, colWidths=[120, 80, 80, 60, 60])
+        perf_table = Table(perf_data, colWidths=[150, 75, 75, 60, 70])
         table_style = [
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#27ae60')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -1108,6 +1111,8 @@ class ReportGenerator:
             ('GRID', (0, 0), (-1, -1), 1, colors.black)
         ]
         for i in range(1, len(perf_data)):
+            if perf_data[i][4] == "Bilgi":
+                continue
             deviation = abs(float(perf_data[i][3]))
             if deviation > 5.0:
                 table_style.append(('BACKGROUND', (3, i), (3, i), colors.HexColor('#e74c3c')))
@@ -1127,25 +1132,27 @@ class ReportGenerator:
         story.append(Paragraph("3. PERFORMANS DURUMU", styles['Heading2']))
         
         status = results.get('performance_status') or {
-            'status': 'UYGUN',
-            'color': 'green',
-            'description': 'Performans değerleri beklenen sınırlar içindedir.',
-            'recommendation': 'Rutin izlemeye devam edin.',
+            'status': 'REFERANS YOK',
+            'color': 'gray',
+            'description': 'Tasarım noktasıyla karşılaştırma yapılmadı; uygunluk kararı verilmedi.',
+            'recommendation': 'Saha verisini bir tasarım noktasıyla değerlendirin.',
         }
         status_text = f"""
-        <b>Performans Durumu:</b> <font color="{status.get('color', 'green')}">{status.get('status', 'UYGUN')}</font><br/>
+        <b>Performans Durumu:</b> <font color="{status.get('color', 'gray')}">{status.get('status', '—')}</font><br/>
         <b>Açıklama:</b> {status.get('description', '')}<br/>
         <b>Öneri:</b> {status.get('recommendation', '')}<br/><br/>
         
         <b>Detaylı Analiz:</b><br/>
-        • Politropik Verim Sapması: {dev_poly:.2f}%<br/>
-        • Isıl Verim Sapması: {dev_therm:.2f}%<br/>
-        • Isı Oranı Sapması: {dev_hr:.2f}%<br/>
-        • Güç Sapması: {dev_pwr:.2f}%<br/>
+        • Politropik Verim Sapması: {_dev_text(dev_poly)}<br/>
+        • Isıl Verim Sapması: {_dev_text(dev_therm)}<br/>
+        • Isı Oranı Sapması: {_dev_text(dev_hr)}<br/>
+        • Güç Sapması (ölçülen koşulda, bilgi): {_dev_text(dev_pwr)}<br/>
         """
         
         status_para = Paragraph(status_text, styles['Normal'])
         story.append(status_para)
+        for warning in results.get('warnings') or []:
+            story.append(Paragraph(f"• Uyarı: {escape(str(warning))}", styles['Normal']))
         story.append(Spacer(1, 20))
         
         # 4. TEST KOŞULLARI DETAYI
@@ -1188,9 +1195,9 @@ class ReportGenerator:
         
         # 5. DÜZELTME FAKTÖRLERİ
         story.append(Spacer(1, 20))
-        story.append(Paragraph("5. DÜZELTME FAKTÖRLERİ", styles['Heading2']))
+        story.append(Paragraph("5. TÜRBİN SAHA DÜZELTME FAKTÖRLERİ", styles['Heading2']))
         
-        factors = results.get('corrected_values', {}).get('correction_factors', {})
+        factors = (results.get('corrected_values') or results).get('correction_factors') or {}
         factor_inputs = factors.get('inputs', {})
         # Uygulanan (applied_*) faktorler gosterilir; ham faktorler degil (P3-16)
         correction_data = [
@@ -1202,11 +1209,15 @@ class ReportGenerator:
             ['Giriş Kaybı', f"{factor_inputs.get('inlet_pressure_loss_kpa', 0.0):.3f} kPa", f"{(factors.get('applied_inlet_loss_factor', 1.0) - 1) * 100:+.1f}%"],
             ['Egzoz Kaybı', f"{factor_inputs.get('exhaust_pressure_loss_kpa', 0.0):.3f} kPa", f"{(factors.get('applied_exhaust_loss_factor', 1.0) - 1) * 100:+.1f}%"],
             ['Toplam Güç Faktörü', f"{factors.get('power_factor', 1.0):.4f}", ''],
-            ['Düzeltilmiş Güç', f"{results.get('corrected_power', 0.0):.0f} kW", 'ISO/PTC'],
+            ['Kompresör Mil Gücü', f"{_safe_float(results.get('corrected_power', results.get('corrected_power_kw'))):.0f} kW", 'Ortam düzeltmesiz'],
+            *(
+                [['Türbin Gücü (ISO)', f"{_safe_float(results['corrected_driver_power_kw']):.0f} kW", 'ISO/PTC']]
+                if results.get('corrected_driver_power_kw') is not None else []
+            ),
             ['Düzeltilmiş Isı Oranı', f"{results.get('corrected_heat_rate', 0.0):.0f} kJ/kWh", 'ISO/PTC'],
         ]
         
-        correction_table = Table(correction_data, colWidths=[100, 80, 80])
+        correction_table = Table(correction_data, colWidths=[120, 80, 100])
         correction_table.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#e67e22')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),

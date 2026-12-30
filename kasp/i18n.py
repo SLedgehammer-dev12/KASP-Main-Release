@@ -11,6 +11,14 @@ from release_metadata import APP_VERSION, RELEASE_TAG
 ALL_LOGS_LABEL = "ALL LOGS"
 
 _EXACT_TRANSLATIONS = {
+    "Test Devri [rpm] (Opsiyonel):": "Test Speed [rpm] (Optional):",
+    "Tasarım (Garanti) Devri [rpm] (Opsiyonel):": "Design (Guarantee) Speed [rpm] (Optional):",
+    "Yük ve gücün karara katılması için iki devir de girilmelidir; boşsa karar yalnızca verime dayanır.": "Enter both speeds to judge head and power; if blank, the verdict uses efficiency only.",
+    "Debi (Tek Ünite):": "Flow (One Unit):",
+    "Düzeltilmiş Güç / Isı Oranı:": "Corrected Power / Heat Rate:",
+    "Turbin Gucu": "Turbine Power",
+    "Kompresor Mil Gucu": "Compressor Shaft Power",
+    "Performans Durumu": "Performance Status",
     "Son etkin yönetici silinemez, pasife alınamaz veya rolü değiştirilemez.": "The last active administrator cannot be deleted, deactivated or given another role.",
     "Kullanıcı güncellenemedi.": "The user could not be updated.",
     f"KASP v{APP_VERSION} - Termodinamik Analiz": f"KASP v{APP_VERSION} - Thermodynamic Analysis",

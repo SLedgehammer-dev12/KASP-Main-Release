@@ -50,6 +50,7 @@ class _PerfWindow:
         self.perf_flow_edit = _TextWidget("3600")
         self.perf_flow_unit_combo = _ComboWidget("kg/h")
         self.perf_rpm_edit = _TextWidget("10000")
+        self.perf_design_rpm_edit = _TextWidget("")
         self.perf_mech_eff_edit = _TextWidget("98.0")
         self.radio_turb_eff = _RadioWidget(True)
         self.perf_turb_eff_edit = _TextWidget("35.0")
@@ -179,6 +180,8 @@ def test_performance_binder_uses_selected_units_and_standard():
     assert inputs["p2_pa"] == pytest.approx(200000.0)
     assert inputs["t2_k"] == pytest.approx(298.15)
     assert inputs["flow_kgs"] == pytest.approx(1.0)
+    assert inputs["test_speed_rpm"] == 10000.0
+    assert inputs["design_speed_rpm"] is None
     assert inputs["site_correction_inputs"]["standard"] == STANDARD_ASME_PTC22
     assert inputs["site_correction_inputs"]["ambient_temp_c"] == pytest.approx(15.0)
     assert inputs["site_correction_inputs"]["ambient_pressure_kpa"] == pytest.approx(100.0)

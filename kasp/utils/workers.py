@@ -2,6 +2,8 @@ from PyQt5.QtCore import QObject, pyqtSignal
 import logging
 import time
 
+from kasp.services.calculation_service import add_turbine_correction_warnings
+
 
 class ProgressTracker:
     """
@@ -251,6 +253,7 @@ class CalculationWorker(QObject):
             self.all_turbines_data,
             limit=5
         )
+        add_turbine_correction_warnings(results_raw, selected_units)
 
         if self._cancel_requested:
             self.cancelled.emit()

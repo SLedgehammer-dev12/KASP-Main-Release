@@ -12,22 +12,22 @@ import {
   convertFlowWithMW,
   computeGasMixtureMW,
 } from "../store/projectStore.js";
-import { showToast } from "../store/uiStore.js";
+import { showToast, uiStore } from "../store/uiStore.js";
+import { t } from "../i18n/locales.js";
 import { api } from "../api/client.js";
 
 function buildPtc10SummaryText(evalResults, perfInputs) {
   if (!evalResults) return "";
-  const st = evalResults.overall_status?.status || evalResults.overall_status || "-";
-  const dev = evalResults.deviations || {};
+  const perfStatus = evalResults.performance_status || {};
   const lines = [
     `KASP ASME PTC-10 Saha Doğrulama Özeti`,
-    `Durum: ${st}`,
+    `Durum: ${perfStatus.status || "-"}${perfStatus.description ? ` - ${perfStatus.description}` : ""}`,
     `P_in: ${perfInputs?.p_in ?? "-"} ${perfInputs?.p_in_unit || "bar(a)"} → P_out: ${perfInputs?.p_out ?? "-"} ${perfInputs?.p_out_unit || "bar(a)"}`,
     `T_in: ${perfInputs?.t_in ?? "-"} °C → T_out: ${perfInputs?.t_out ?? "-"} °C | Debi: ${perfInputs?.flow ?? "-"} ${perfInputs?.flow_unit || "kg/s"}`,
   ];
-  if (dev.polytropic_head_pct !== undefined) lines.push(`Politropik Yük Sapması: ${Number(dev.polytropic_head_pct).toFixed(2)}%`);
-  if (dev.polytropic_efficiency_pct !== undefined) lines.push(`Politropik Verim Sapması: ${Number(dev.polytropic_efficiency_pct).toFixed(2)}%`);
-  if (dev.shaft_power_pct !== undefined) lines.push(`Şaft Gücü Sapması: ${Number(dev.shaft_power_pct).toFixed(2)}%`);
+  for (const row of evalResults.verdict_rows || []) {
+    if (typeof row.dev_pct === "number") lines.push(`${row.name}: ${row.dev_pct.toFixed(2)}%`);
+  }
   return lines.join("\n");
 }
 
@@ -91,6 +91,7 @@ export function renderPerformanceTab(container) {
     } else {
       flowKgs = convertFlowWithMW(flowRaw, flowUnitRaw, "kg/s", inp.gas_comp) || 11.8;
     }
+    flowKgs /= Math.max(1, Number(inp.num_units) || 1); // the test covers one unit, the design flow is the station's
 
     return {
       p_in: Math.round(pInBarA * 100) / 100,
@@ -102,6 +103,8 @@ export function renderPerformanceTab(container) {
       flow: Math.round(flowKgs * 100) / 100,
       flow_unit: "kg/s",
       fuel_flow_kgh: "",
+      test_speed_rpm: perfInputs?.test_speed_rpm ?? "",
+      design_speed_rpm: perfInputs?.design_speed_rpm ?? "",
       stage_index: hasMultiStages && stageIdxOverride >= 0 ? stageIdxOverride : "",
     };
   }
@@ -135,6 +138,8 @@ export function renderPerformanceTab(container) {
       flow: num("#perf-flow", perfInputs.flow),
       flow_unit: str("#perf-flow-unit", perfInputs.flow_unit),
       fuel_flow_kgh: container.querySelector("#perf-fuel-kgh")?.value ?? "",
+      test_speed_rpm: container.querySelector("#perf-test-speed")?.value ?? "",
+      design_speed_rpm: container.querySelector("#perf-design-speed")?.value ?? "",
     };
   }
 
@@ -142,6 +147,7 @@ export function renderPerformanceTab(container) {
     const proj = projectStore.getState();
     const inp = proj.inputs || {};
     const hasDesign = !!proj.results;
+    const lang = uiStore.getState().lang || "tr";
 
     // Preserve in-progress field edits across store-driven re-renders.
     if (perfInputs && userEdited) capturePerfInputsFromDom();
@@ -154,10 +160,13 @@ export function renderPerformanceTab(container) {
     const thermEff = Number(inp.therm_eff || 35.0);
     const perfWarnings = collectPerfWarnings(evalResults);
     const perfStatus = evalResults?.performance_status || null;
-    const overallStatusStr = String(perfStatus?.status || "UYGUN").toUpperCase();
+    const overallStatusStr = String(perfStatus?.status || "REFERANS YOK").toUpperCase();
     const overallBadgeClass = overallStatusStr.includes("KRİT") || overallStatusStr.includes("KRIT")
       ? "badge-danger"
-      : (overallStatusStr.includes("DİKK") || overallStatusStr.includes("DIKK") ? "badge-warning" : "badge-success");
+      : (overallStatusStr.includes("DİKK") || overallStatusStr.includes("DIKK")
+        ? "badge-warning"
+        : (overallStatusStr === "UYGUN" ? "badge-success" : "badge-secondary"));
+    const fmtDev = (v) => (typeof v === "number" ? `${v > 0 ? "+" : ""}${v.toFixed(2)}%` : "—");
 
     container.innerHTML = `
       <div style="flex: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px;">
@@ -172,7 +181,7 @@ export function renderPerformanceTab(container) {
               ${
                 hasDesign
                   ? `<span class="badge badge-success">Tasarım Noktası Aktif</span>`
-                  : `<span class="badge badge-warning">Tasarım Noktası Yok (Öz-Referans Modu)</span>`
+                  : `<span class="badge badge-warning">${escapeHtml(t("perf_no_design_badge", lang))}</span>`
               }
               ${
                 Array.isArray(proj.results?.stages) && proj.results.stages.length > 1
@@ -193,7 +202,7 @@ export function renderPerformanceTab(container) {
 
           <div style="font-size: 12px; color: var(--color-text-secondary); margin-bottom: 16px; line-height: 1.5;">
             Kompresör test sahasından veya SCADA sisteminden alınan gerçek işletme verilerini girin.
-            Sistem aktif <b>${escapeHtml(activeEos)}</b> hal denklemi, gerçek karışım molekül ağırlığı (<b>${mwVal} g/mol</b>) ve ISO 5389 saha düzeltmeleriyle ASME PTC-10 kabul durumunu analiz eder.
+            Sistem aktif <b>${escapeHtml(activeEos)}</b> hal denklemi, gerçek karışım molekül ağırlığı (<b>${mwVal} g/mol</b>) ile test noktasını tek ünitenin tasarım değerleriyle karşılaştırır. ${escapeHtml(t("perf_speed_hint", lang))}
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px;">
@@ -243,7 +252,7 @@ export function renderPerformanceTab(container) {
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="perf-flow">Saha Gaz Debisi</label>
+              <label class="form-label" for="perf-flow">${escapeHtml(t("perf_flow_per_unit", lang))}</label>
               <div class="form-control-row">
                 <input type="number" step="0.1" id="perf-flow" class="form-input has-addon" value="${perfInputs.flow}" aria-invalid="false" data-error="perf-flow-err" />
                 <select id="perf-flow-unit" class="form-select input-addon-select" aria-invalid="false">
@@ -257,6 +266,22 @@ export function renderPerformanceTab(container) {
                 </select>
               </div>
               <div id="perf-flow-err" style="display: none; font-size: 11px; color: #ef4444; margin-top: 4px;">Gaz debisi sıfırdan büyük olmalıdır.</div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="perf-test-speed">${escapeHtml(t("perf_test_speed", lang))}</label>
+              <div class="form-control-row">
+                <input type="number" step="1" min="1" id="perf-test-speed" class="form-input" title="${escapeHtml(t("perf_speed_hint", lang))}" value="${escapeHtml(String(perfInputs.test_speed_rpm ?? ""))}" aria-invalid="false" />
+                <span style="margin-left: 6px; font-size: 11px;">rpm</span>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="perf-design-speed">${escapeHtml(t("perf_design_speed", lang))}</label>
+              <div class="form-control-row">
+                <input type="number" step="1" min="1" id="perf-design-speed" class="form-input" title="${escapeHtml(t("perf_speed_hint", lang))}" value="${escapeHtml(String(perfInputs.design_speed_rpm ?? ""))}" aria-invalid="false" />
+                <span style="margin-left: 6px; font-size: 11px;">rpm</span>
+              </div>
             </div>
 
             <div class="form-group">
@@ -297,11 +322,11 @@ export function renderPerformanceTab(container) {
               <div class="metric-card">
                 <div class="metric-label">Politropik Verim (η_p)</div>
                 <div class="metric-value-row">
-                  <span class="metric-value" style="color: ${Math.abs(Number(evalResults.deviation_poly_eff || 0)) > 5 ? "#ef4444" : "#10b981"};">%${Number(evalResults.poly_eff || 0).toFixed(1)}</span>
+                  <span class="metric-value" style="color: ${typeof evalResults.deviation_poly_eff !== "number" ? "var(--color-text)" : (Math.abs(evalResults.deviation_poly_eff) > 5 ? "#ef4444" : "#10b981")};">%${Number(evalResults.poly_eff || 0).toFixed(1)}</span>
                   <span class="metric-unit">poly</span>
                 </div>
                 <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
-                  Tasarım: <strong>%${Number(evalResults.design_poly_eff || 0).toFixed(1)}</strong> (${Number(evalResults.deviation_poly_eff || 0) > 0 ? "+" : ""}${Number(evalResults.deviation_poly_eff || 0).toFixed(2)}%) • η_s: %${Number(evalResults.isen_eff || 0).toFixed(1)}
+                  ${escapeHtml(t("perf_design_value", lang))}: <strong>${typeof evalResults.design_poly_eff === "number" ? `%${evalResults.design_poly_eff.toFixed(1)}` : "—"}</strong> (${fmtDev(evalResults.deviation_poly_eff)}) • η_s: %${Number(evalResults.isen_eff || 0).toFixed(1)}
                 </div>
               </div>
 
@@ -317,13 +342,13 @@ export function renderPerformanceTab(container) {
               </div>
 
               <div class="metric-card">
-                <div class="metric-label">Saha Mil Gücü / ISO 5389</div>
+                <div class="metric-label">${escapeHtml(t("perf_shaft_power", lang))}</div>
                 <div class="metric-value-row">
                   <span class="metric-value" style="color: #f59e0b;">${Number(evalResults.shaft_power_kw || 0).toLocaleString("tr-TR", { maximumFractionDigits: 0 })}</span>
                   <span class="metric-unit">kW</span>
                 </div>
                 <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
-                  ISO Düzeltilmiş: <strong>${Number(evalResults.corrected_power_kw || 0).toLocaleString("tr-TR", { maximumFractionDigits: 0 })} kW</strong> (${Number(evalResults.deviation_power || 0) > 0 ? "+" : ""}${Number(evalResults.deviation_power || 0).toFixed(2)}%)
+                  ${escapeHtml(t("perf_design_value", lang))}: <strong>${typeof evalResults.expected_power === "number" ? `${evalResults.expected_power.toLocaleString("tr-TR", { maximumFractionDigits: 0 })} kW` : "—"}</strong> (${fmtDev(evalResults.deviation_power)})
                 </div>
               </div>
 
@@ -344,7 +369,7 @@ export function renderPerformanceTab(container) {
               <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                 <div class="card-title" id="ptc10-matrix-heading">
                   ${icon("activity", 16, "text-primary")}
-                  <span>6-Metrik ASME PTC-10 Tolerans ve Sapma Matrisi</span>
+                  <span>${escapeHtml(t("perf_matrix_title", lang))}</span>
                   <span class="badge ${overallBadgeClass}" style="margin-left: 6px;">Genel Karar: ${escapeHtml(overallStatusStr)}</span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px;">
@@ -374,32 +399,33 @@ export function renderPerformanceTab(container) {
                       <th scope="col">Performans Parametresi</th>
                       <th scope="col" style="text-align: right;">Saha Test Değeri</th>
                       <th scope="col" style="text-align: right;">Tasarım Referansı</th>
-                      <th scope="col" style="text-align: right;">Sapma (%)</th>
-                      <th scope="col" style="text-align: center;">Tolerans Limiti</th>
-                      <th scope="col" style="text-align: center;">ASME PTC-10 Kararı</th>
+                      <th scope="col" style="text-align: right;">${escapeHtml(t("perf_col_deviation", lang))}</th>
+                      <th scope="col" style="text-align: center;">${escapeHtml(t("perf_col_band", lang))}</th>
+                      <th scope="col" style="text-align: center;">${escapeHtml(t("perf_col_status", lang))}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${(evalResults.comparison || []).map((row) => {
+                    ${[...(evalResults.verdict_rows || []), ...(evalResults.comparison || [])].map((row) => {
                       const rowName = row.name || row.parameter || "-";
                       const testVal = row.test_val !== undefined ? row.test_val : row.test_value;
                       const designVal = row.design_val !== undefined ? row.design_val : row.design_value;
                       const devPct = row.dev_pct !== undefined ? row.dev_pct : row.deviation_pct;
-                      const tolCrit = row.tol_crit !== undefined ? row.tol_crit : (row.tolerance_pct !== undefined ? row.tolerance_pct : 5.0);
+                      const tolCrit = row.tol_crit ?? row.tolerance_pct;
+                      const devText = typeof row.dev_k === "number" ? `${row.dev_k > 0 ? "+" : ""}${row.dev_k.toFixed(1)} K` : fmtDev(devPct);
                       const rawStatus = String(row.status || "").toUpperCase();
                       const statusClass = (rawStatus === "OK" || rawStatus === "VALID")
                         ? "badge-success"
-                        : (rawStatus === "WARNING" ? "badge-warning" : "badge-danger");
+                        : (rawStatus === "INFO" ? "badge-secondary" : (rawStatus === "WARNING" ? "badge-warning" : "badge-danger"));
                       const statusLabel = (rawStatus === "OK" || rawStatus === "VALID") ? "OK"
-                        : (rawStatus === "WARNING" ? "WARNING" : "CRITICAL");
+                        : (rawStatus === "INFO" ? t("perf_info", lang) : (rawStatus === "WARNING" ? "WARNING" : "CRITICAL"));
                       return `
                         <tr>
                           <th scope="row" style="font-weight: 600; text-align: left;">${escapeHtml(rowName)}</th>
                           <td style="text-align: right; font-family: var(--font-mono);">${typeof testVal === "number" ? testVal.toFixed(2) : escapeHtml(testVal ?? "-")} ${escapeHtml(row.unit || "")}</td>
-                          <td style="text-align: right; font-family: var(--font-mono);">${typeof designVal === "number" ? designVal.toFixed(2) : escapeHtml(designVal ?? "-")} ${escapeHtml(row.unit || "")}</td>
-                          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${typeof devPct === "number" && devPct > 0 ? "+" : ""}${typeof devPct === "number" ? devPct.toFixed(2) : "-"}%</td>
-                          <td style="text-align: center; font-size: 11px; color: var(--color-text-secondary);">±%${tolCrit ?? 5.0}</td>
-                          <td style="text-align: center;"><span class="badge ${statusClass}">${statusLabel}</span></td>
+                          <td style="text-align: right; font-family: var(--font-mono);">${typeof designVal === "number" ? `${designVal.toFixed(2)} ${escapeHtml(row.unit || "")}` : "—"}</td>
+                          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${devText}</td>
+                          <td style="text-align: center; font-size: 11px; color: var(--color-text-secondary);">${tolCrit ? `±%2 / ±%${tolCrit}` : "—"}</td>
+                          <td style="text-align: center;"><span class="badge ${statusClass}">${escapeHtml(statusLabel)}</span></td>
                         </tr>
                       `;
                     }).join("")}
@@ -422,6 +448,8 @@ export function renderPerformanceTab(container) {
     const flowEl = container.querySelector("#perf-flow");
     const flowUnitEl = container.querySelector("#perf-flow-unit");
     const fuelEl = container.querySelector("#perf-fuel-kgh");
+    const testSpeedEl = container.querySelector("#perf-test-speed");
+    const designSpeedEl = container.querySelector("#perf-design-speed");
 
     // Clear field error states as user edits
     [pInEl, pOutEl, tOutEl, flowEl].forEach((el) => {
@@ -430,7 +458,7 @@ export function renderPerformanceTab(container) {
         linkFieldError(el, false);
       });
     });
-    [tInEl, fuelEl].forEach((el) => {
+    [tInEl, fuelEl, testSpeedEl, designSpeedEl].forEach((el) => {
       el?.addEventListener("input", () => {
         userEdited = true;
       });
@@ -531,6 +559,8 @@ export function renderPerformanceTab(container) {
         flow,
         flow_unit: flowUnit,
         fuel_flow_kgh: fuelFlowKgh !== null && Number.isFinite(fuelFlowKgh) && fuelFlowKgh > 0 ? fuelFlowKgh : "",
+        test_speed_rpm: testSpeedEl?.value ?? "",
+        design_speed_rpm: designSpeedEl?.value ?? "",
       };
       isEvaluating = true;
       render();
@@ -561,6 +591,8 @@ export function renderPerformanceTab(container) {
       if (Array.isArray(projectStore.getState().results?.stages) && projectStore.getState().results.stages.length > 1 && selectedStageIdx >= 0) {
         fieldData.stage_index = selectedStageIdx;
       }
+      if (perfInputs.test_speed_rpm !== "") fieldData.test_speed_rpm = Number(perfInputs.test_speed_rpm);
+      if (perfInputs.design_speed_rpm !== "") fieldData.design_speed_rpm = Number(perfInputs.design_speed_rpm);
       if (perfInputs.fuel_flow_kgh !== "") {
         fieldData.fuel_flow_kgh = Number(perfInputs.fuel_flow_kgh);
         fieldData.fuel_flow = Number(perfInputs.fuel_flow_kgh);
@@ -588,6 +620,7 @@ export function renderPerformanceTab(container) {
 
     container.querySelector("#btn-reset-ptc10-form")?.addEventListener("click", () => {
       userEdited = false;
+      perfInputs = null;
       perfInputs = buildDefaultsFromStore();
       evalResults = null;
       render();
@@ -632,5 +665,11 @@ export function renderPerformanceTab(container) {
   }
 
   projectStore.subscribe(render);
+  let lastLang = uiStore.getState().lang;
+  uiStore.subscribe(() => {
+    if (uiStore.getState().lang === lastLang) return;
+    lastLang = uiStore.getState().lang;
+    render();
+  });
   render();
 }

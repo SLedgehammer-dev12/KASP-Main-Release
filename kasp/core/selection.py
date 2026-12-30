@@ -12,6 +12,7 @@ from typing import List, Dict, Any, Optional
 # V4.4 Data Models & Settings
 from kasp.core.constants import API_617_DRIVER_MARGIN_PCT
 from kasp.core.models import TurbineRecommendation
+from kasp.core.performance_corrections import ISO_PRESSURE_KPA, site_ambient_pressure_pa
 from kasp.core.settings import EngineSettings
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,11 @@ class TurbineSelector:
                 surge_flow_kgs=surge_val,
                 stonewall_flow_kgs=stonewall_val,
                 max_pressure_ratio=max_pr_val,
+                iso_heat_rate_kj_kwh=iso_heat_rate,
+                performance_correction_data=turbine.get('performance_correction_data') or {},
+                correction_warnings=TurbineSelector._curve_range_warnings(
+                    ambient_temp, ambient_pressure, altitude, turbine
+                ),
             )
             selected_recommendations.append(rec)
             
@@ -178,6 +184,42 @@ class TurbineSelector:
         return values[-1]
 
     @staticmethod
+    def _site_pressure_ratio(p_amb, alt) -> float:
+        """Saha/ISO ortam basıncı oranı; açıkça verilen basınç rakımın yerine geçer (çift sayım yok)."""
+        return site_ambient_pressure_pa({"ambient_pressure": p_amb, "altitude": alt}) / (ISO_PRESSURE_KPA * 1000.0)
+
+    @staticmethod
+    def _equivalent_altitude_m(pressure_ratio: float) -> float:
+        return (1.0 - pressure_ratio ** (1.0 / 5.25588)) / 2.25577e-5
+
+    @staticmethod
+    def _curve_range_warnings(t_amb, p_amb, alt, turbine_data) -> List[str]:
+        """Düzeltme eğrileri aralık dışında sabit tutulur; bunun yaşandığı koşulları bildirir."""
+        corr_data = (turbine_data or {}).get("performance_correction_data") or {}
+        temp_curve = corr_data.get("temperature_correction") or {}
+        if not temp_curve.get("power_factor") or not temp_curve.get("hr_factor"):
+            return []
+        warnings = []
+        points = temp_curve.get("points") or []
+        temp = float(t_amb if t_amb is not None else 15.0)
+        if points and not points[0] <= temp <= points[-1]:
+            effect = (
+                "gerçek güç listelenenden düşük olabilir" if temp > points[-1] else "güç ve ısı oranı yaklaşıktır"
+            )
+            warnings.append(
+                f"Ortam sıcaklığı {temp:g} °C, türbin düzeltme eğrisinin {points[0]:g}…{points[-1]:g} °C "
+                f"aralığı dışında; eğrinin uç değeri kullanıldı, {effect}."
+            )
+        alt_points = (corr_data.get("altitude_correction") or {}).get("points") or []
+        site_alt = TurbineSelector._equivalent_altitude_m(TurbineSelector._site_pressure_ratio(p_amb, alt))
+        if alt_points and site_alt > alt_points[-1] + 1.0:
+            warnings.append(
+                f"Saha rakımı (basınç eşdeğeri {site_alt:.0f} m), türbin rakım eğrisinin {alt_points[-1]:g} m "
+                "sınırı üzerinde; eğrinin uç değeri kullanıldı, gerçek güç listelenenden düşük olabilir."
+            )
+        return warnings
+
+    @staticmethod
     def _correct_performance(iso_power: float, iso_hr: float, t_amb: float, 
                              p_amb: float, alt: float, turbine_data: Dict[str, Any]):
         """Saha düzeltmelerini uygular. OEM egrileri varsa onlari, yoksa genel ISO formülünü kullanir.
@@ -185,9 +227,7 @@ class TurbineSelector:
         Returns:
             (corr_power, corr_hr, source) — source: 'oem_curve' veya 'generic_formula'
         """
-        T_ref_k = 15.0 + 273.15
-        T_amb_k = max(1.0, float(t_amb if t_amb is not None else 15.0) + 273.15)
-        p_amb_safe = max(1.0, float(p_amb if p_amb is not None else 101.325))
+        pressure_ratio = TurbineSelector._site_pressure_ratio(p_amb, alt)
         corr_data = (turbine_data or {}).get("performance_correction_data") or {}
         temp_curve = corr_data.get("temperature_correction") or {}
         power_pf = TurbineSelector._interpolate_curve(
@@ -197,9 +237,7 @@ class TurbineSelector:
             temp_curve.get("points"), temp_curve.get("hr_factor"), t_amb
         )
         alt_curve = corr_data.get("altitude_correction") or {}
-        if abs(p_amb_safe - 101.325) >= 1e-6:
-            # Acikca verilen ortam basinci rakımın yerine gecer: egriyi esdeger ISA rakımında oku
-            alt = (1.0 - (p_amb_safe / 101.325) ** (1.0 / 5.25588)) / 2.25577e-5
+        alt = TurbineSelector._equivalent_altitude_m(pressure_ratio)
         alt_pf = TurbineSelector._interpolate_curve(
             alt_curve.get("points"), alt_curve.get("power_factor"), alt
         )
@@ -208,19 +246,14 @@ class TurbineSelector:
         )
 
         if power_pf is not None and hr_pf is not None:
-            # OEM egrileri mevcut: sicaklik + rakım egriden
-            alt_factor = alt_pf if alt_pf is not None else 1.0
+            # OEM egrileri mevcut: sicaklik egriden; rakım egrisi yoksa güç ortam basıncıyla orantılıdır
+            alt_factor = alt_pf if alt_pf is not None else pressure_ratio
             hr_alt_factor = alt_hrf if alt_hrf is not None else 1.0
             power_factor = power_pf * alt_factor
             hr_factor = hr_pf * hr_alt_factor
             source = "oem_curve"
         else:
-            # Egri yok: genel ISO tahmini. Ortam basinci acikca verilmisse rakım
-            # etkisi zaten icindedir; ayrica carpmak cift sayma yapar (P1-7).
-            if alt and abs(p_amb_safe - 101.325) < 1e-6:
-                pressure_ratio = (1.0 - 2.25577e-5 * max(0.0, min(float(alt), 11000.0))) ** 5.25588
-            else:
-                pressure_ratio = p_amb_safe / 101.325
+            # Egri yok: genel ISO tahmini
             delta_t_c = float(t_amb) - 15.0
             temp_power_factor = max(0.50, min(1.30, 1.0 - 0.0065 * delta_t_c))
             power_factor = temp_power_factor * pressure_ratio

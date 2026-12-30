@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 
-from kasp.core.performance_corrections import calculate_site_correction_factors
+from kasp.core.performance_corrections import calculate_site_correction_factors, optional_speed_rpm
+from kasp.services.performance_service import compare_with_design, design_unit_reference
+from kasp.i18n import tr
 from kasp.ui.design_input_binding import eos_method_from_ui_text, lhv_source_from_ui_text
 
 
@@ -25,7 +27,7 @@ def performance_eff_to_decimal(value, default=0.0):
 
 def performance_pct_deviation(actual, expected):
     if expected in (None, 0):
-        return 0.0
+        return None
     return ((actual - expected) / expected) * 100.0
 
 
@@ -79,6 +81,8 @@ def build_performance_report_inputs(ui_context, inputs, results, *, design_input
         "altitude": site_corrections.get("altitude_m", design_inputs.get("altitude", 0.0)),
         "performance_standard": site_corrections.get("standard", ui_context.get("performance_standard", "ASME PTC 10")),
         "site_correction_inputs": site_corrections,
+        "test_speed_rpm": inputs.get("test_speed_rpm"),
+        "design_speed_rpm": inputs.get("design_speed_rpm"),
     }
 
 
@@ -88,7 +92,6 @@ def build_performance_report_payload(
     *,
     design_inputs=None,
     design_results=None,
-    evaluate_status_fn=None,
 ):
     design_inputs = design_inputs or {}
     design_results = design_results or {}
@@ -105,17 +108,12 @@ def build_performance_report_payload(
     corrected_power = raw_results.get("corrected_power_kw", actual_power)
     corrected_heat_rate = raw_results.get("corrected_heat_rate", actual_heat_rate)
 
-    design_poly_eff = performance_eff_to_decimal(
-        design_results.get(
-            "design_poly_efficiency",
-            design_inputs.get("poly_eff", raw_results.get("poly_eff", 0.0)),
-        )
-    )
-    expected_therm_eff = performance_eff_to_decimal(
-        design_inputs.get("therm_eff", raw_results.get("turb_eff", 0.0))
-    )
-    expected_heat_rate = design_results.get("heat_rate", actual_heat_rate)
-    expected_power = design_results.get("power_shaft_per_unit_kw", actual_power)
+    reference = design_unit_reference(design_results)
+    verdict = compare_with_design(raw_results, reference)
+    design_poly_eff = performance_eff_to_decimal(reference.get("poly_eff"), None)
+    expected_therm_eff = performance_eff_to_decimal(design_inputs.get("therm_eff"), None)
+    expected_heat_rate = design_results.get("heat_rate")
+    expected_power = reference.get("shaft_power_kw")
 
     test_mass_flow = performance_ui_float(report_inputs.get("flow_kgs", report_inputs.get("flow", 0.0)), 0.0)
     fuel_flow_kgh = performance_ui_float(report_inputs.get("fuel_flow", 0.0), 0.0)
@@ -157,10 +155,11 @@ def build_performance_report_payload(
             "heat_rate": corrected_heat_rate,
             "correction_factors": correction_factors,
         },
+        "corrected_driver_power_kw": raw_results.get("corrected_driver_power_kw"),
+        "warnings": [*(raw_results.get("warnings") or []), *verdict["warnings"]],
+        "verdict_rows": verdict["verdict_rows"],
+        "performance_status": verdict["performance_status"],
     }
-
-    if evaluate_status_fn is not None:
-        perf_results["performance_status"] = evaluate_status_fn(perf_results)
 
     return report_inputs, perf_results
 
@@ -269,7 +268,8 @@ class PerformanceInputBinder:
                 gas_obj,
                 eos_method,
             ),
-            "rpm": performance_ui_float(self.window.perf_rpm_edit.text(), 0.0),
+            "test_speed_rpm": optional_speed_rpm(self.window.perf_rpm_edit.text(), "Test devri"),
+            "design_speed_rpm": optional_speed_rpm(self.window.perf_design_rpm_edit.text(), "Tasarım devri"),
             "mech_eff": float(self.window.perf_mech_eff_edit.text()),
             "driver_mode": "turb_eff" if self.window.radio_turb_eff.isChecked() else "fuel_cons",
             "driver_val": float(
@@ -346,8 +346,14 @@ class PerformanceResultsPresenter:
             f"Motor: {fmt(results, 'motor_power_kw', '.0f')} | Saft: {fmt(results, 'shaft_power_kw', '.0f')}"
         )
         if hasattr(self.window, "perf_res_corrected"):
+            # Ortam düzeltmesi türbin gücüne uygulanır; PTC 10 seçiliyse yalnızca kompresör mil gücü vardır
+            power_label, power_key = (
+                (tr("Turbin Gucu"), "corrected_driver_power_kw")
+                if results.get("corrected_driver_power_kw") is not None
+                else (tr("Kompresor Mil Gucu"), "corrected_power_kw")
+            )
             self.window.perf_res_corrected.setText(
-                f"Guc: {fmt(results, 'corrected_power_kw', '.0f')} kW | "
+                f"{power_label}: {fmt(results, power_key, '.0f')} kW | "
                 f"Isi Orani: {fmt(results, 'corrected_heat_rate', '.0f')} kJ/kWh"
             )
 
@@ -410,7 +416,6 @@ class PerformanceEvaluationController:
             raw_results,
             design_inputs=self.window.last_design_inputs,
             design_results=self.window.last_design_results_raw,
-            evaluate_status_fn=self.engine._evaluate_performance_status,
         )
 
     def _set_perf_btn_enabled(self, enabled):
@@ -493,6 +498,10 @@ class PerformanceEvaluationController:
             )
             self.results_presenter.apply(results)
             self.window.append_log("[SUCCESS] Performans degerlendirmesi basariyla tamamlandi.")
+            status = self.window.last_perf_results["performance_status"]
+            self.window.append_log(f"[INFO] {tr('Performans Durumu')}: {status['status']} - {status['description']}")
+            for warning in self.window.last_perf_results["warnings"]:
+                self.window.append_log(f"[WARNING] {warning}")
         except Exception as exc:
             self._on_perf_error(str(exc))
 

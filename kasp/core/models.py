@@ -73,6 +73,9 @@ class TurbineRecommendation:
     surge_flow_kgs: Optional[float] = None
     stonewall_flow_kgs: Optional[float] = None
     max_pressure_ratio: Optional[float] = None
+    iso_heat_rate_kj_kwh: float = 0.0
+    performance_correction_data: Dict[str, Any] = field(default_factory=dict)
+    correction_warnings: list[str] = field(default_factory=list)  # eğri aralığı dışı koşullar
 
 @dataclass
 class SelectionResult:

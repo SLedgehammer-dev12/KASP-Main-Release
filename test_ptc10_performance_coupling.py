@@ -143,8 +143,10 @@ def test_eos_model_and_unit_normalized_design_comparison(shared_engine):
     assert abs(by_name["Çıkış Basıncı"]["deviation_pct"]) < 0.2
     assert abs(by_name["Gaz Debisi"]["deviation_pct"]) < 0.2
     assert abs(by_name["Mil Gücü"]["deviation_pct"]) < 1.5
-    assert by_name["Giriş Basıncı"]["status"] == "OK"
-    assert by_name["Gaz Debisi"]["status"] == "OK"
+    # Ham okumalar yalnızca bilgidir; karar verdict_rows üzerinden verilir (bulgu 37)
+    assert by_name["Giriş Basıncı"]["status"] == "INFO"
+    assert by_name["Gaz Debisi"]["status"] == "INFO"
+    assert [row["status"] for row in perf_same["verdict_rows"]] == ["OK"]
 
     # eos_model farkı (PR vs SRK, ayrıca 'rk' -> 'srk' güvenli alias eşlemesi) gerçek termodinamik fark üretmelidir
     perf_srk = evaluate_field_performance(

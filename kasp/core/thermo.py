@@ -19,7 +19,12 @@ from kasp.core.contracts import design_range_errors
 from kasp.core.properties import ThermodynamicSolver
 from kasp.core.aerodynamics import CompressorAerodynamics
 from kasp.core.selection import TurbineSelector
-from kasp.core.performance_corrections import apply_site_corrections, site_ambient_pressure_pa
+from kasp.core.performance_corrections import (
+    STANDARD_ASME_PTC10,
+    apply_site_corrections,
+    optional_speed_rpm,
+    site_ambient_pressure_pa,
+)
 from kasp.core.thermo_design_orchestration import ThermoDesignOrchestrator
 from kasp.core.thermo_design_support import (
     apply_fallback_tracking,
@@ -563,7 +568,8 @@ class ThermoEngine:
             p2 = inputs['p2_pa']
             t2 = inputs['t2_k']
             flow_kgs = inputs['flow_kgs']
-            mech_eff = inputs['mech_eff'] / 100.0
+            test_speed_rpm = optional_speed_rpm(inputs.get('test_speed_rpm'), 'Test devri')
+            design_speed_rpm = optional_speed_rpm(inputs.get('design_speed_rpm'), 'Tasarım devri')
             driver_mode = inputs['driver_mode']
             driver_val = inputs['driver_val']
             
@@ -616,7 +622,7 @@ class ThermoEngine:
             mech_loss_kw = CompressorAerodynamics.calculate_mechanical_loss(inlet_acmh / 3600.0, gas_power_kw)
             
             shaft_power_kw = gas_power_kw + mech_loss_kw
-            motor_power_kw = shaft_power_kw / mech_eff
+            motor_power_kw = self._driver_power_kw(gas_power_kw, shaft_power_kw, inputs)
             
             # 4. Sürücü (Türbin/Yakıt) Hesapları
             fuel_composition = inputs.get('fuel_gas_comp') or inputs['gas_comp']
@@ -662,15 +668,17 @@ class ThermoEngine:
                         fuel_cons_kg_h = 0.0
 
             actual_heat_rate = (
-                fuel_cons_kg_h * lhv_kj_kg / max(shaft_power_kw, 1e-9)
+                fuel_cons_kg_h * lhv_kj_kg / max(motor_power_kw, 1e-9)
                 if fuel_cons_kg_h > 0 and lhv_kj_kg > 0
                 else 0.0
             )
-            corrected = apply_site_corrections(
-                shaft_power_kw,
-                actual_heat_rate,
-                inputs.get("site_correction_inputs", {}),
+            # Ortam düzeltmesi yalnızca türbine uygulanır; kompresörün çektiği güç ortam havasına bağlı değildir.
+            site_inputs = inputs.get("site_correction_inputs") or {}
+            corrected = apply_site_corrections(motor_power_kw, actual_heat_rate, site_inputs)
+            corrected_shaft = apply_site_corrections(
+                shaft_power_kw, actual_heat_rate, {**site_inputs, "standard": STANDARD_ASME_PTC10}
             )
+            turbine_corrected = corrected["correction_factors"]["standard"] != STANDARD_ASME_PTC10
 
             results = {
                 'poly_eff': poly_eff * 100.0,
@@ -678,11 +686,16 @@ class ThermoEngine:
                 'poly_head_kj_kg': poly_head_j_kg / 1000.0,
                 'gas_power_kw': gas_power_kw,
                 'shaft_power_kw': shaft_power_kw,
+                'flow_kgs': flow_kgs,
+                'inlet_density_kgm3': state_in.density,
+                'test_speed_rpm': test_speed_rpm,
+                'design_speed_rpm': design_speed_rpm,
                 'motor_power_kw': motor_power_kw,
                 'turb_eff': turb_eff * 100.0,
                 'fuel_cons_kg_h': fuel_cons_kg_h,
                 'actual_heat_rate': actual_heat_rate,
-                'corrected_power_kw': corrected["corrected_power_kw"],
+                'corrected_power_kw': corrected_shaft["corrected_power_kw"],
+                'corrected_driver_power_kw': corrected["corrected_power_kw"] if turbine_corrected else None,
                 'corrected_heat_rate': corrected["corrected_heat_rate_kj_kwh"],
                 'correction_factors': corrected["correction_factors"],
                 'fuel_gas_properties': self.calculate_fuel_gas_properties(fuel_composition),
@@ -1156,20 +1169,7 @@ class ThermoEngine:
         )
         total_shaft_kw = total_stage_gas_power_kw + mech_loss_kw
 
-        mech_eff_raw = float(inputs.get("mech_eff", EngineSettings.DEFAULT_MECHANICAL_EFFICIENCY_PCT))
-        mech_eff = mech_eff_raw / 100.0 if mech_eff_raw > 1.0 else mech_eff_raw
-        if mech_eff <= 0:
-            raise ValueError("Mekanik verim sifir veya negatif olamaz.")
-
-        trans_eff_raw = inputs.get("transmission_eff", inputs.get("gearbox_eff"))
-        if trans_eff_raw is not None:
-            trans_eff = float(trans_eff_raw)
-            trans_eff = trans_eff / 100.0 if trans_eff > 1.0 else trans_eff
-            trans_eff = max(0.50, min(1.0, trans_eff))
-            motor_kw = total_shaft_kw / trans_eff
-        else:
-            # Avoid double-counting mechanical bearing/seal losses already included in total_shaft_kw.
-            motor_kw = max(total_shaft_kw, total_stage_gas_power_kw / mech_eff)
+        motor_kw = self._driver_power_kw(total_stage_gas_power_kw, total_shaft_kw, inputs)
         unit_kw = motor_kw * (1.0 + API_617_DRIVER_MARGIN_PCT / 100.0)
 
         fuel_composition = inputs.get("fuel_gas_comp") or inputs.get("gas_comp") or inputs.get("gas_composition") or {}
@@ -1232,6 +1232,22 @@ class ThermoEngine:
             "inlet_properties": inlet_props,
             "outlet_properties": outlet_props,
         }
+
+    @staticmethod
+    def _driver_power_kw(gas_kw, shaft_kw, inputs):
+        """Driver power for one unit; shaft_kw already contains the bearing and seal losses."""
+        mech_eff_raw = float(inputs.get("mech_eff", EngineSettings.DEFAULT_MECHANICAL_EFFICIENCY_PCT))
+        mech_eff = mech_eff_raw / 100.0 if mech_eff_raw > 1.0 else mech_eff_raw
+        if not 0 < mech_eff <= 1.0:
+            raise ValueError("Mekanik verim 0'dan büyük ve en fazla %100 olmalıdır.")
+
+        trans_eff_raw = inputs.get("transmission_eff", inputs.get("gearbox_eff"))
+        if trans_eff_raw is not None:
+            trans_eff = float(trans_eff_raw)
+            trans_eff = trans_eff / 100.0 if trans_eff > 1.0 else trans_eff
+            return shaft_kw / max(0.50, min(1.0, trans_eff))
+        # Avoid double-counting mechanical bearing/seal losses already included in shaft_kw.
+        return max(shaft_kw, gas_kw / mech_eff)
 
     def calculate_design_performance(self, inputs):
         start_time = datetime.datetime.now()
