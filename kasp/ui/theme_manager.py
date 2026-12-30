@@ -112,7 +112,7 @@ class ThemeManager:
             }}
             
             /* Specific Warning Banner styling */
-            QLabel#fallback_info_label {{
+            QLabel#fallback_info_label, QLabel#warnings_info_label {{
                 background-color: {theme['warning_bg']};
                 color: {theme['warning_text']};
                 border: 1px solid {theme['warning_border']};
@@ -517,7 +517,7 @@ class ThemeManager:
                 padding: {_px(5)}px;
             }}
             
-            QLabel#fallback_info_label {{
+            QLabel#fallback_info_label, QLabel#warnings_info_label {{
                 font-size: {_pt(10)}pt;
                 padding: {_px(6)}px;
             }}

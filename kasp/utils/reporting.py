@@ -1092,9 +1092,9 @@ class ReportGenerator:
                 for item in (results.get('verdict_rows') or [])[1:]
             ],
             _row('Isıl Verim (%)', _eff_pct(results.get('actual_therm_eff', results.get('turb_eff', 0.0))) or 0.0,
-                 _eff_pct(results.get('expected_therm_eff')), dev_therm, 2),
+                 _eff_pct(results.get('expected_therm_eff')), dev_therm, 2, judged=False),
             _row('Isı Oranı (kJ/kWh)', _safe_float(results.get('actual_heat_rate'), 0.0),
-                 results.get('expected_heat_rate'), dev_hr, 0),
+                 results.get('expected_heat_rate'), dev_hr, 0, judged=False),
             _row('Mil Gücü, ölçülen koşulda (kW)', _safe_float(results.get('actual_power', results.get('shaft_power_kw')), 0.0),
                  results.get('expected_power'), dev_pwr, 0, judged=False),
         ]

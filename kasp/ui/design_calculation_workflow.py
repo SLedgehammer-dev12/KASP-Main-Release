@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 
+from kasp.i18n import tr
+
 
 def format_time_estimate(seconds):
     """Render a compact ETA string for progress feedback."""
@@ -156,9 +158,19 @@ class DesignCalculationController:
                 self.window.last_design_inputs.get("notes", ""),
             )
 
+        warnings = results_raw.get("warnings") or []
+        for warning in warnings:
+            self.window.append_log(f"[WARNING] {warning}")
+
         # Modal yerine status bar mesajı
         if hasattr(self.window, "statusBar"):
-            self.window.statusBar().showMessage("✅ Tasarım hesaplaması başarıyla tamamlandı!", 5000)
+            if warnings:
+                self.window.statusBar().showMessage(
+                    f"⚠️ {tr('Tasarım hesaplaması tamamlandı')}: {len(warnings)} {tr('uyarı var, sonuç paneline bakın')}",
+                    15000,
+                )
+            else:
+                self.window.statusBar().showMessage("✅ Tasarım hesaplaması başarıyla tamamlandı!", 5000)
 
     def calculation_error(self, error_message):
         QMessageBox = self._message_box_factory()

@@ -74,6 +74,17 @@ def build_basic_results_tab(window):
     window.fallback_info_group.setVisible(False)
     layout.addWidget(window.fallback_info_group)
 
+    window.warnings_info_group = QGroupBox("⚠️ Hesaplama Uyarıları")
+    warnings_info_layout = QVBoxLayout()
+    window.warnings_info_label = QLabel("")
+    window.warnings_info_label.setTextFormat(Qt.PlainText)
+    window.warnings_info_label.setWordWrap(True)
+    window.warnings_info_label.setObjectName("warnings_info_label")
+    warnings_info_layout.addWidget(window.warnings_info_label)
+    window.warnings_info_group.setLayout(warnings_info_layout)
+    window.warnings_info_group.setVisible(False)
+    layout.addWidget(window.warnings_info_group)
+
     results_group = QGroupBox("🎯 Hesaplama Sonuçları")
     results_layout = QGridLayout()
 

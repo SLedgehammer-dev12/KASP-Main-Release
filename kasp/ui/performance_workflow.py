@@ -309,6 +309,7 @@ class PerformanceResultsPresenter:
 
     def clear(self):
         for attr in (
+            "perf_res_status",
             "perf_res_poly_eff",
             "perf_res_isen_eff",
             "perf_res_head",
@@ -338,6 +339,8 @@ class PerformanceResultsPresenter:
     def apply(self, results):
         results = results or {}
         fmt = self._fmt
+        if hasattr(self.window, "perf_res_status"):
+            self.window.perf_res_status.setText(tr((results.get("performance_status") or {}).get("status", "—")))
         self.window.perf_res_poly_eff.setText(fmt(results, "poly_eff", ".2f", "%"))
         self.window.perf_res_isen_eff.setText(fmt(results, "isen_eff", ".2f", "%"))
         self.window.perf_res_head.setText(fmt(results, "poly_head_kj_kg", ".1f"))
@@ -496,9 +499,9 @@ class PerformanceEvaluationController:
             self.window.last_perf_inputs, self.window.last_perf_results = self.build_report_payload(
                 report_inputs, results
             )
-            self.results_presenter.apply(results)
-            self.window.append_log("[SUCCESS] Performans degerlendirmesi basariyla tamamlandi.")
             status = self.window.last_perf_results["performance_status"]
+            self.results_presenter.apply({**results, "performance_status": status})
+            self.window.append_log("[SUCCESS] Performans degerlendirmesi basariyla tamamlandi.")
             self.window.append_log(f"[INFO] {tr('Performans Durumu')}: {status['status']} - {status['description']}")
             for warning in self.window.last_perf_results["warnings"]:
                 self.window.append_log(f"[WARNING] {warning}")

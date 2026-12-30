@@ -70,7 +70,8 @@ def build_design_tab_shell(window):
 
     right_scroll = QScrollArea()
     right_scroll.setWidgetResizable(True)
-    right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    # Grafik sekmesi paneli genişletir; çubuk olmazsa uyarılar ve sonuç değerleri sağda kesik kalır
+    right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
     right_scroll.setStyleSheet(
         "QScrollArea { border: none; background: transparent; }"
     )

@@ -269,6 +269,14 @@ class DesignResultsPresenter:
             else:
                 fallback_group.setVisible(False)
 
+        warnings_group = getattr(self.window, "warnings_info_group", None)
+        if warnings_group is not None:
+            warnings_text = "\n".join(f"• {warning}" for warning in results.get("warnings") or [])
+            self.window.warnings_info_label.setText(warnings_text)
+            # Dil yenilemesi etiketi bu özellikten yeniden yazar; boş kalırsa uyarılar silinir
+            self.window.warnings_info_label.setProperty("tr_text", warnings_text)
+            warnings_group.setVisible(bool(warnings_text))
+
         for key, label in self.window.result_labels.items():
             if key not in results:
                 continue
@@ -300,7 +308,7 @@ class DesignResultsPresenter:
         if hasattr(self.window, "summary_text") and self.window.summary_text is not None:
             self.window.summary_text.clear()
 
-        for group_attr in ("consistency_info_group", "fallback_info_group"):
+        for group_attr in ("consistency_info_group", "fallback_info_group", "warnings_info_group"):
             group = getattr(self.window, group_attr, None)
             if group is not None and hasattr(group, "setVisible"):
                 group.setVisible(False)

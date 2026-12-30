@@ -317,7 +317,10 @@ def compare_with_design(test: Dict[str, Any], reference: Dict[str, Any]) -> Dict
             "status": "UYGUN",
             "color": "green",
             "description": f"Tasarımdan sapma ±%2 bandı içinde (karar ölçütü: {basis}).",
-            "recommendation": "Rutin izlemeye devam edin.",
+            "recommendation": "Rutin izlemeye devam edin." if converted else (
+                "Rutin izlemeye devam edin; yük ve gücün de değerlendirilmesi için test devri ile "
+                "tasarım (garanti) devri değerlerini girin."
+            ),
         }
     status["description"] = " ".join(filter(None, (status["description"], note, _BAND_NOTE)))
     return {"verdict_rows": rows, "converted": converted, "warnings": warnings, "performance_status": status}

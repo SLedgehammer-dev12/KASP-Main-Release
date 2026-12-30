@@ -245,6 +245,7 @@ def build_performance_tab(window, *, thermo_loaded):
     result_panel = QGroupBox("📊 Değerlendirme Sonuçları")
     result_layout = QFormLayout()
 
+    window.perf_res_status = QLabel("-")
     window.perf_res_poly_eff = QLabel("-")
     window.perf_res_isen_eff = QLabel("-")
     window.perf_res_head = QLabel("-")
@@ -254,6 +255,7 @@ def build_performance_tab(window, *, thermo_loaded):
     window.perf_res_fuel_or_eff = QLabel("-")
 
     for label in [
+        window.perf_res_status,
         window.perf_res_poly_eff,
         window.perf_res_isen_eff,
         window.perf_res_power_gas,
@@ -264,6 +266,7 @@ def build_performance_tab(window, *, thermo_loaded):
     ]:
         label.setProperty("resultLabel", "true")
 
+    result_layout.addRow("Performans Durumu:", window.perf_res_status)
     result_layout.addRow("Politropik Verim (ηp):", window.perf_res_poly_eff)
     result_layout.addRow("İzentropik Verim (ηs):", window.perf_res_isen_eff)
     result_layout.addRow("Politropik Head (Hp) [kJ/kg]:", window.perf_res_head)

@@ -194,7 +194,7 @@ class TurbineSelector:
 
     @staticmethod
     def _curve_range_warnings(t_amb, p_amb, alt, turbine_data) -> List[str]:
-        """Düzeltme eğrileri aralık dışında sabit tutulur; bunun yaşandığı koşulları bildirir."""
+        """Düzeltme eğrilerinin aralığı dışında kalan saha koşullarını bildirir."""
         corr_data = (turbine_data or {}).get("performance_correction_data") or {}
         temp_curve = corr_data.get("temperature_correction") or {}
         if not temp_curve.get("power_factor") or not temp_curve.get("hr_factor"):
@@ -215,7 +215,8 @@ class TurbineSelector:
         if alt_points and site_alt > alt_points[-1] + 1.0:
             warnings.append(
                 f"Saha rakımı (basınç eşdeğeri {site_alt:.0f} m), türbin rakım eğrisinin {alt_points[-1]:g} m "
-                "sınırı üzerinde; eğrinin uç değeri kullanıldı, gerçek güç listelenenden düşük olabilir."
+                "sınırı üzerinde; güç, eğrinin son değeri ortam basınç oranıyla azaltılarak tahmin edildi. "
+                "Üretici verisiyle doğrulayın."
             )
         return warnings
 
@@ -244,6 +245,10 @@ class TurbineSelector:
         alt_hrf = TurbineSelector._interpolate_curve(
             alt_curve.get("points"), alt_curve.get("hr_factor"), alt
         )
+
+        if alt_pf is not None and alt > alt_curve["points"][-1]:
+            # Eğrinin üstünde güç düşmeye devam eder: son katsayı ISA basınç oranıyla azaltılır
+            alt_pf *= pressure_ratio / TurbineSelector._site_pressure_ratio(None, alt_curve["points"][-1])
 
         if power_pf is not None and hr_pf is not None:
             # OEM egrileri mevcut: sicaklik egriden; rakım egrisi yoksa güç ortam basıncıyla orantılıdır

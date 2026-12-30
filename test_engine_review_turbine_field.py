@@ -183,6 +183,23 @@ def test_f67_warns_outside_the_curve_range(cold_design, design):
     assert not any(r.correction_warnings for r in edge)
 
 
+def test_f36_power_keeps_falling_above_the_altitude_curve():
+    def pressure(alt):
+        return (1.0 - 2.25577e-5 * alt) ** 5.25588
+
+    expected = 0.80 * pressure(3000.0) / pressure(2000.0)
+    assert _factors("Mars 100", alt=2000.0)[0] == pytest.approx(0.80)
+    assert _factors("Mars 100", alt=2001.0)[0] == pytest.approx(0.80, abs=2e-4)  # no jump at the end of the curve
+    assert _factors("Mars 100", alt=3000.0)[0] == pytest.approx(expected, rel=1e-4)
+    by_pressure = _factors("Mars 100", p_amb=101.325 * pressure(3000.0), alt=0.0)
+    assert by_pressure[0] == pytest.approx(expected, rel=1e-3)
+    turbine = [t for t in CATALOG if t["model"] == "Mars 100"]
+    unit = TurbineSelector.select_units(7000.0, {"altitude": 3000.0}, turbine)[0]
+    assert unit.available_power_kw == pytest.approx(turbine[0]["iso_power_kw"] * expected, rel=1e-3)
+    warning = next(w for w in unit.correction_warnings if "2000 m" in w)
+    assert "basınç oranı" in warning and "uç değeri kullanıldı" not in warning
+
+
 def test_f67_chart_uses_the_factors_of_the_table(cold_design):
     units = cold_design["selected_units"]
     assert units
@@ -295,6 +312,38 @@ def test_f39_no_design_reference_gives_no_verdict(engine, reference):
     from kasp.utils.reporting import REPORTLAB_LOADED, ReportGenerator
     if REPORTLAB_LOADED:
         assert ReportGenerator(io.BytesIO(), engine).generate_performance_report({}, result) is True
+
+
+# --- Fix round 1: report rows and recommendation ---------------------------------------------------
+
+def test_report_rows_outside_the_verdict_carry_no_verdict_icon(engine, design):
+    pytest.importorskip("reportlab")
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Table
+
+    from kasp.utils.reporting import ReportGenerator
+
+    result = evaluate_field_performance(_field(design, fuel_flow_kgh=design["fuel_total_kgh"] * 1.2), design, engine=engine)
+    assert result["performance_status"]["status"] == "UYGUN"
+    assert abs(result["deviation_therm_eff"]) > 5.0 and abs(result["deviation_heat_rate"]) > 5.0
+    story = []
+    ReportGenerator(io.BytesIO(), engine)._append_remaining_performance_report_sections(
+        story, {}, result, getSampleStyleSheet()
+    )
+    table = next(item for item in story if isinstance(item, Table))
+    status = {row[0].text: row[4] for row in table._cellvalues[1:]}
+    assert status.pop("Politropik Verim (%)") == "✓ UYGUN"
+    assert {"Isıl Verim (%)", "Isı Oranı (kJ/kWh)", "Mil Gücü, ölçülen koşulda (kW)"} <= set(status)
+    assert set(status.values()) == {"Bilgi"}
+
+
+def test_verdict_without_speeds_asks_for_them(engine, design):
+    without = evaluate_field_performance(_field(design), design, engine=engine)["performance_status"]
+    assert without["status"] == "UYGUN"
+    assert "test devri" in without["recommendation"] and "tasarım (garanti) devri" in without["recommendation"]
+    speeds = {"test_speed_rpm": 9000, "design_speed_rpm": 9000}
+    with_speeds = evaluate_field_performance(_field(design, **speeds), design, engine=engine)["performance_status"]
+    assert with_speeds["recommendation"] == "Rutin izlemeye devam edin."
 
 
 # --- Findings 64, 68: compressor power basis ------------------------------------------------------
