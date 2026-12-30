@@ -154,6 +154,10 @@ def validate_sample_data(filepath: str, validator_fn) -> tuple[list[dict], list[
     return valid, errors
 
 
+# PRAGMA user_version damgası. Hazır katalog değişip mevcut kurulumlara da
+# eklenmesi gerektiğinde artırılır.
+CATALOG_VERSION = 1
+
 _OBSOLETE_SEED_TURBINES = (
     ("Solar Turbines", "SoLoNOx"),
     ("Solar Turbines", "Taurus 110"),
@@ -189,9 +193,7 @@ class UnitDatabase:
         self._cache_lock = threading.Lock()
         self.create_tables()
         self._migrate_database_schema()
-        # Sync sample data if tables are empty or missing curated catalog updates
-        if self._needs_sample_data_sync():
-            self.insert_sample_data()
+        self._sync_catalog_once()
     
     def get_connection(self):
         """Thread-safe bağlantı oluştur"""
@@ -242,12 +244,19 @@ class UnitDatabase:
             self.logger.warning(f"Türbin sayısı kontrol hatası: {e}")
             return 0
     
-    def _is_turbine_table_empty(self):
-        """Check if turbines table exists and has data"""
-        return self._get_turbine_count() == 0
+    def _sync_catalog_once(self):
+        """Hazır kataloğu her sürüm için bir kez yükler; sonraki açılışlar kullanıcı verisine dokunmaz."""
+        conn = self.get_connection()
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= CATALOG_VERSION:
+            return
+        if self._needs_sample_data_sync():
+            self.insert_sample_data()
+        else:
+            conn.execute(f"PRAGMA user_version = {CATALOG_VERSION}")
+            conn.commit()
 
     def _needs_sample_data_sync(self):
-        """Check if existing database is missing curated OEM updates or newer models (< 166)."""
+        """Check if an unstamped database is missing curated OEM updates or newer models (< 166)."""
         if self._get_turbine_count() < 166:
             return True
         try:
@@ -425,7 +434,11 @@ class UnitDatabase:
         self.logger.info("VT Şema Güncellemesi Tamamlandı.")
     
     def insert_sample_data(self):
-        """JSON dosyalarından örnek verileri yükle (şema doğrulamalı)."""
+        """JSON dosyalarından örnek verileri yükle (şema doğrulamalı).
+
+        Eksik modeller eklenir. Var olan türbinler yalnızca eklendikten sonra hiç
+        değişmediyse, kompresörler yalnızca yer tutucu debi taşıyorsa güncellenir.
+        """
         try:
             cursor = self.get_cursor()
 
@@ -436,7 +449,7 @@ class UnitDatabase:
                 if errors:
                     raise ValueError(f"Türbin verisi doğrulama hataları: {'; '.join(errors)}")
                 cursor.executemany(
-                    "DELETE FROM Turbines WHERE manufacturer=? AND model=?",
+                    "DELETE FROM Turbines WHERE manufacturer=? AND model=? AND last_updated = created_date",
                     _OBSOLETE_SEED_TURBINES,
                 )
                 for t in valid_turbines:
@@ -467,8 +480,8 @@ class UnitDatabase:
                         SET type=?, iso_power_kw=?, iso_heat_rate_kj_kwh=?,
                             performance_correction_data=?, surge_flow=?, stonewall_flow=?,
                             max_pressure_ratio=?, min_flow_kgs=?, max_flow_kgs=?,
-                            fuel_type=?, last_updated=CURRENT_TIMESTAMP
-                        WHERE manufacturer=? AND model=?
+                            fuel_type=?
+                        WHERE manufacturer=? AND model=? AND last_updated = created_date
                     """, (
                         t['type'], t['iso_power_kw'], t['iso_heat_rate_kj_kwh'],
                         correction_data, surge_val, stonewall_val,
@@ -501,6 +514,7 @@ class UnitDatabase:
                         UPDATE Compressors
                         SET max_pressure_ratio=?, min_flow_kgs=?, max_flow_kgs=?, performance_map_data=?
                         WHERE manufacturer=? AND model=?
+                          AND min_flow_kgs = 0 AND max_flow_kgs IN (500, 1000, 9999)
                     """, (
                         c['max_pressure_ratio'], c['min_flow_kgs'], c['max_flow_kgs'], map_data,
                         c['manufacturer'], c['model']
@@ -508,6 +522,8 @@ class UnitDatabase:
             else:
                 self.logger.warning(f"Kompresör veri dosyası bulunamadı: {compressors_path}")
 
+            if os.path.exists(turbines_path) and os.path.exists(compressors_path):
+                cursor.execute(f"PRAGMA user_version = {CATALOG_VERSION}")
             self.get_connection().commit()
             self.invalidate_catalog_cache()
             self.logger.info("Örnek veriler veritabanına yüklendi (doğrulamalı).")
