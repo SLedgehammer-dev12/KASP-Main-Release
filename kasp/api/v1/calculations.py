@@ -51,6 +51,7 @@ class DesignCalculationRequest(BaseModel):
     num_units: int = Field(default=1, ge=1, le=100)
     num_stages: int = Field(default=1, ge=1, le=20)
     intercooler_t: float = 35.0
+    intercooler_t_unit: str = "°C"
     intercooler_dp_pct: float = 2.0
     ambient_temp: float = 19.0
     t_amb: Optional[float] = None
@@ -125,6 +126,11 @@ async def calculate_design(
             "charts": charts,
         }
 
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(ve),
+        )
     except Exception as e:
         logger.error(f"Design calculation error: {e}", exc_info=True)
         raise HTTPException(

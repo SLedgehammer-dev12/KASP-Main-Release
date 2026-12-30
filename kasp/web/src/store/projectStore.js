@@ -589,9 +589,12 @@ export function balanceGasComponent(component) {
     }
     const remaining = Math.max(0, Math.round((100.0 - othersSum) * 100) / 100);
     const nextComp = { ...currentComp, [key]: remaining };
+    const nextInputs = { ...s.inputs, gas_comp: nextComp };
     return {
-      inputs: { ...s.inputs, gas_comp: nextComp },
+      inputs: nextInputs,
       modules: withoutAirCoolerModule(s.modules),
+      isResultsStale: deriveStaleState(nextInputs, s),
+      hasUnsavedChanges: true,
     };
   });
   recalculateGasTotal();
@@ -630,9 +633,12 @@ export function normalizeGasComposition() {
 export function setCustomKijOverride(pair, value) {
   projectStore.setState((s) => {
     const nextKij = { ...s.inputs.custom_kij, [pair]: parseFloat(value) };
+    const nextInputs = { ...s.inputs, custom_kij: nextKij };
     return {
-      inputs: { ...s.inputs, custom_kij: nextKij },
+      inputs: nextInputs,
       modules: withoutAirCoolerModule(s.modules),
+      isResultsStale: deriveStaleState(nextInputs, s),
+      hasUnsavedChanges: true,
     };
   });
 }
@@ -796,15 +802,18 @@ export async function runDesignCalculation() {
           : nextUnits[0]
             ? makeKey(nextUnits[0])
             : null;
+      const nextSignature = computeInputsSignature(inputs);
       return {
         results: res.results,
+        // A station sized for other inputs must not be printed next to this design.
+        stationData: nextSignature === s.lastCalculatedSignature ? s.stationData : null,
         warnings: Array.isArray(res.warnings) ? res.warnings : [],
         selectedUnits: nextUnits,
         selectedUnitKey: keepKey,
         charts: res.charts,
         modules: withoutAirCoolerModule(s.modules),
-        lastCalculatedSignature: computeInputsSignature(inputs),
-        isResultsStale: false,
+        lastCalculatedSignature: nextSignature,
+        isResultsStale: deriveStaleState(s.inputs, { results: res.results, lastCalculatedSignature: nextSignature }),
         isCalculating: false,
       };
     });

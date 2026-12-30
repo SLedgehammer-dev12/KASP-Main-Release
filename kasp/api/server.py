@@ -154,13 +154,13 @@ class DesignInputs(BaseModel):
     gas_comp: Dict[str, float]
     eos_method: str = "coolprop"
     method: str = "Metot 1: Ortalama Özellikler"
-    poly_eff: float = Field(..., gt=0, le=100, allow_inf_nan=False)
-    mech_eff: float = Field(default=98.0, gt=0, le=100, allow_inf_nan=False)
-    therm_eff: float = Field(default=35.0, gt=0, le=100, allow_inf_nan=False)
+    poly_eff: float = Field(..., gt=1, le=100, allow_inf_nan=False)
+    mech_eff: float = Field(default=98.0, gt=1, le=100, allow_inf_nan=False)
+    therm_eff: float = Field(default=35.0, gt=1, le=100, allow_inf_nan=False)
     num_units: int = Field(default=1, ge=1, le=100)
     num_stages: int = Field(default=1, ge=1, le=20)
     intercooler_t: float = Field(default=40.0, allow_inf_nan=False)
-    intercooler_dp_pct: float = Field(default=2.0, ge=0, lt=100, allow_inf_nan=False)
+    intercooler_dp_pct: float = Field(default=2.0, ge=0, le=50, allow_inf_nan=False)
     consistency_check: bool = True
 
 @app.post("/api/calculate/design", dependencies=_PROTECTED)

@@ -967,6 +967,8 @@ class ReportGenerator:
                 warnings.extend(module.get("warnings") or [])
         if station:
             warnings.extend(((station.get("equipment_sizing") or {}).get("air_coolers") or {}).get("design_warnings") or [])
+            # First in the list: defaults used, design results not reused, approximate compressor calculation.
+            warnings = [w for w in station.get("warnings") or [] if str(w).startswith(("Girdi:", "Termodinamik:"))] + warnings
         if warnings:
             story.append(Paragraph("9.7 Modül Uyarıları", styles['Heading3']))
             for warning in warnings[:20]:

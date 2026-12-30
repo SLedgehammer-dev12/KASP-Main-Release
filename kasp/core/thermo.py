@@ -15,6 +15,7 @@ import datetime
 
 # Alt Bileşenler (V4.4 Modular Architecture)
 from kasp.core.mixture import GasMixtureBuilder
+from kasp.core.contracts import design_range_errors
 from kasp.core.properties import ThermodynamicSolver
 from kasp.core.aerodynamics import CompressorAerodynamics
 from kasp.core.selection import TurbineSelector
@@ -912,6 +913,9 @@ class ThermoEngine:
         )
 
     def _prepare_design_context(self, inputs):
+        range_errors = design_range_errors(inputs)
+        if range_errors:
+            raise ValueError("; ".join(error["message"] for error in range_errors))
         ambient_pressure_pa = site_ambient_pressure_pa(inputs)
         p_in_pa = self.convert_pressure_to_pa(float(inputs["p_in"]), inputs["p_in_unit"], ambient_pressure_pa=ambient_pressure_pa)
         t_in_k = self.convert_temperature_to_k(float(inputs["t_in"]), inputs["t_in_unit"])
@@ -957,24 +961,21 @@ class ThermoEngine:
         method = canonical_design_method_label(raw_method, default="Metot 1: Ortalama Ozellikler")
         method_key = select_design_method_key(method)
         num_stages = max(1, int(inputs.get("num_stages", 1)))
-        poly_eff_tgt = max(0.01, min(0.99, float(inputs.get("poly_eff", 85.0)) / 100.0))
+        poly_eff_input = float(inputs.get("poly_eff", 85.0)) / 100.0
+        # Compression methods work between 10 % and 99 %.
+        poly_eff_tgt = max(0.10, min(0.99, poly_eff_input))
+        input_warnings = []
+        if poly_eff_tgt != poly_eff_input:
+            input_warnings.append(
+                f"Politropik verim %{poly_eff_input * 100.0:g} girildi; hesap yöntemi sınırı nedeniyle "
+                f"%{poly_eff_tgt * 100.0:g} ile hesaplandı."
+            )
 
         intercooler_dp = float(inputs.get("intercooler_dp_pct", 0.0)) / 100.0
-        # Ara-soğutucu basınç kaybı fiziksel aralık kontrolü (PTC 10 çok-kademeli testi).
-        # dp<0 → basınç kazancı (imkânsız), dp>=1 → negatif giriş basıncı. Sessizce 0'a sabitlenir.
-        if not math.isfinite(intercooler_dp) or intercooler_dp < 0.0 or intercooler_dp >= 0.5:
-            self.logger.warning(
-                "Ara-soğutucu basınç kaybı fiziksel aralık dışı (%.3f); 0.0 kabul edildi.", intercooler_dp
-            )
-            intercooler_dp = 0.0
-        ic_t_raw = float(inputs.get("intercooler_t", 40.0))
-        ic_unit = inputs.get("intercooler_t_unit", inputs.get("t_in_unit", "°C"))
-        if ic_t_raw > 200.0 and ic_unit in ("°C", "Â°C"):
-            ic_t_k = ic_t_raw
-        elif "intercooler_t_unit" not in inputs and ic_unit == "K" and ic_t_raw < 200.0:
-            ic_t_k = ic_t_raw + 273.15
-        else:
-            ic_t_k = self.convert_temperature_to_k(ic_t_raw, ic_unit)
+        # The intercooler field is labelled °C everywhere, so it never follows the inlet unit.
+        ic_t_k = self.convert_temperature_to_k(
+            float(inputs.get("intercooler_t", 40.0)), inputs.get("intercooler_t_unit") or "°C"
+        )
         pressure_ratio_total = p_out_pa / p_in_pa
 
         requested_max_iter = int(inputs.get("method_max_iter", 100))
@@ -995,6 +996,7 @@ class ThermoEngine:
             "method_key": method_key,
             "num_stages": num_stages,
             "poly_eff_tgt": poly_eff_tgt,
+            "input_warnings": input_warnings,
             "intercooler_dp": intercooler_dp,
             "ic_t_k": ic_t_k,
             "pressure_ratio_total": pressure_ratio_total,
@@ -1080,8 +1082,6 @@ class ThermoEngine:
         def recalc_poly_eff(perturbed_measurements):
             """Pertürbe edilmiş ölçümlerle tasarım hesaplamasını yeniden çalıştırır."""
             modified_inputs = dict(inputs)
-            if "intercooler_t_unit" not in modified_inputs and "t_in_unit" in inputs:
-                modified_inputs["intercooler_t_unit"] = inputs["t_in_unit"]
             modified_inputs.update({
                 "p_in": float(perturbed_measurements["p_in"]),
                 "p_in_unit": "bar",
@@ -1325,6 +1325,8 @@ class ThermoEngine:
                         driver_thermal_efficiency_pct=energy.get("driver_thermal_efficiency_pct"),
                     )
 
+                    results["warnings"].extend(context["input_warnings"])
+
                     self._add_fuel_standard_density(results, energy["fuel_composition"], context["eos"])
                     results["fuel_gas_properties"] = self.calculate_fuel_gas_properties(energy["fuel_composition"])
                     self._add_uncertainty_result(
@@ -1396,7 +1398,7 @@ class ThermoEngine:
         eta_current = min(max(eta_target, eta_min), eta_max)
         relaxation = max(0.1, min(0.7, float(inputs.get("consistency_relaxation", 0.35))))
         tolerance = float(inputs.get("consistency_tolerance", 0.1))
-        max_iter = int(inputs.get("max_consistency_iter", EngineSettings.MAX_CONSISTENCY_ITERATIONS))
+        max_iter = max(1, int(inputs.get("max_consistency_iter", EngineSettings.MAX_CONSISTENCY_ITERATIONS)))
 
         self.logger.info(
             f"Tutarlilik modu | Hedef eta={eta_target:.2f}% | "
@@ -1422,6 +1424,8 @@ class ThermoEngine:
                 raise
             except Exception as error:
                 self.logger.error(f"Tutarlilik iter {iteration + 1} hatasi: {error}")
+                if not results:
+                    raise
                 break
 
             eta_calculated = results["actual_poly_efficiency"] * 100.0

@@ -16,11 +16,19 @@ import logging
 import math
 from typing import Any, Dict, List, Optional
 from kasp.core.constants import MOLAR_MASSES, R_UNIVERSAL_J_MOL_K, normalize_component
+from kasp.core.contracts import design_range_errors
 from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.performance_corrections import ambient_pressure_from_altitude_kpa
 from kasp.core.thermo import ThermoEngine
 from kasp.core.units import UnitSystem
+from kasp.services.calculation_service import (
+    SUPPORTED_CORE_EOS,
+    build_input_signature,
+    input_signature_differences,
+    resolve_supported_eos,
+)
 from kasp.services.pipe_sizing_service import PipeSizingService
+from kasp.services.validation_service import gas_composition_errors
 
 logger = logging.getLogger(__name__)
 
@@ -36,67 +44,77 @@ def _has_explicit_value(inputs: Dict[str, Any], key: str) -> bool:
     return True
 
 
+def _read_number(
+    inputs: Dict[str, Any],
+    key: str,
+    default: Optional[float],
+    label: str,
+    low: float = -math.inf,
+    high: float = math.inf,
+) -> Optional[float]:
+    """Read a number; only a missing value gives the default, a bad one is an error."""
+    if not _has_explicit_value(inputs, key):
+        return default
+    try:
+        value = float(inputs[key])
+    except (TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value):
+        raise ValueError(f"{label} geçerli bir sayı olmalıdır; girilen: {inputs[key]}.")
+    if not low <= value <= high:
+        limits = f"en az {low:g}" if high == math.inf else f"{low:g} ile {high:g} arasında"
+        raise ValueError(f"{label} {limits} olmalıdır; girilen: {value:g}.")
+    return value
+
+
+def _read_count(
+    inputs: Dict[str, Any], keys: tuple, label: str, high: int, low: int = 1, zero_is_auto: bool = True
+) -> Optional[int]:
+    """Read the first entered equipment count; missing (and 0, unless told otherwise) means automatic: None."""
+    for key in keys:
+        value = _read_number(inputs, key, None, label)
+        if value or (value == 0 and not zero_is_auto):
+            if value != int(value):
+                raise ValueError(f"{label} tam sayı olmalıdır; girilen: {value:g}.")
+            return int(_read_number(inputs, key, None, label, low, high))
+    return None
+
+
 def _resolve_site_ambient(
     inputs: Dict[str, Any],
     design_results: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Resolve Design Tab atmospheric pressure (bar(a) & kPa), ambient temp (°C), and altitude (m)."""
-    raw_alt = inputs.get("altitude_m", inputs.get("altitude"))
-    try:
-        altitude_m = float(raw_alt) if raw_alt not in (None, "") else 0.0
-    except (TypeError, ValueError):
-        altitude_m = 0.0
-    if not math.isfinite(altitude_m):
-        altitude_m = 0.0
+    alt_key = "altitude_m" if "altitude_m" in inputs else "altitude"
+    altitude_m = _read_number(inputs, alt_key, 0.0, "Rakım (m)")
 
-    has_design_temp = (
-        _has_explicit_value(inputs, "ambient_temp")
-        or _has_explicit_value(inputs, "ambient_temp_c")
-        or bool(design_results)
-    )
-    raw_amb_t = inputs.get("ambient_temp_c", inputs.get("ambient_temp"))
-    try:
-        ambient_temp_c = float(raw_amb_t) if raw_amb_t not in (None, "") else 15.0
-    except (TypeError, ValueError):
-        ambient_temp_c = 15.0
-    if not math.isfinite(ambient_temp_c):
-        ambient_temp_c = 15.0
-    ambient_temp_c = max(-60.0, min(75.0, ambient_temp_c))
+    temp_entered = _has_explicit_value(inputs, "ambient_temp") or _has_explicit_value(inputs, "ambient_temp_c")
+    has_design_temp = temp_entered or bool(design_results)
+    temp_key = "ambient_temp_c" if "ambient_temp_c" in inputs else "ambient_temp"
+    ambient_temp_c = _read_number(inputs, temp_key, 15.0, "Ortam sıcaklığı (°C)", -60.0, 75.0)
 
-    has_design_p = (
+    p_entered = (
         _has_explicit_value(inputs, "ambient_pressure")
         or _has_explicit_value(inputs, "ambient_pressure_kpa")
         or _has_explicit_value(inputs, "ambient_pressure_bar")
         or _has_explicit_value(inputs, "altitude")
         or _has_explicit_value(inputs, "altitude_m")
-        or bool(design_results)
     )
+    has_design_p = p_entered or bool(design_results)
 
-    p_atm_bar: Optional[float] = None
-    if _has_explicit_value(inputs, "ambient_pressure_bar"):
-        try:
-            cand = float(inputs["ambient_pressure_bar"])
-            if math.isfinite(cand) and cand > 0.05:
-                p_atm_bar = cand
-        except (TypeError, ValueError):
-            p_atm_bar = None
-
+    p_atm_bar = _read_number(inputs, "ambient_pressure_bar", None, "Ortam basıncı (bar)")
     if p_atm_bar is None:
-        raw_p_amb = inputs.get("ambient_pressure_kpa", inputs.get("ambient_pressure"))
-        if raw_p_amb not in (None, ""):
-            try:
-                val = float(raw_p_amb)
-                if math.isfinite(val) and val > 0:
-                    if 0.35 <= val <= 2.5:
-                        p_atm_bar = val
-                    elif val <= 250.0:
-                        p_atm_bar = val / 100.0
-                    else:
-                        p_atm_bar = val / 1000.0
-                    if altitude_m > 0 and abs(p_atm_bar * 100.0 - 101.325) < 1e-4:
-                        p_atm_bar = ambient_pressure_from_altitude_kpa(altitude_m) / 100.0
-            except (TypeError, ValueError):
-                p_atm_bar = None
+        p_key = "ambient_pressure_kpa" if "ambient_pressure_kpa" in inputs else "ambient_pressure"
+        val = _read_number(inputs, p_key, None, "Ortam basıncı")
+        if val is not None:
+            if 0.35 <= val <= 2.5:
+                p_atm_bar = val
+            elif val <= 250.0:
+                p_atm_bar = val / 100.0
+            else:
+                p_atm_bar = val / 1000.0
+            if altitude_m > 0 and abs(p_atm_bar * 100.0 - 101.325) < 1e-4:
+                p_atm_bar = ambient_pressure_from_altitude_kpa(altitude_m) / 100.0
 
     if p_atm_bar is None:
         if altitude_m > 0:
@@ -104,7 +122,8 @@ def _resolve_site_ambient(
         else:
             p_atm_bar = 1.01325
 
-    p_atm_bar = max(0.35, min(2.0, float(p_atm_bar)))
+    if not 0.35 <= p_atm_bar <= 2.0:
+        raise ValueError(f"Ortam basıncı 0.35 ile 2.0 bar(a) arasında olmalıdır; hesaplanan: {p_atm_bar:g} bar(a).")
     return {
         "p_atm_bar": p_atm_bar,
         "ambient_pressure_kpa": round(p_atm_bar * 100.0, 4),
@@ -112,6 +131,8 @@ def _resolve_site_ambient(
         "altitude_m": altitude_m,
         "p_atm_source": "design_tab" if has_design_p else "fixed_default",
         "ambient_temp_source": "design_tab" if has_design_temp else "fixed_default",
+        "p_atm_entered": p_entered,
+        "ambient_temp_entered": temp_entered,
     }
 
 
@@ -126,34 +147,14 @@ def _pressure_to_bar_a(raw_val: float, raw_unit: str, p_atm_bar: float = 1.01325
         return (raw_val / 100.0) + p_atm_bar
     if u_low == "mpa(g)":
         return (raw_val * 10.0) + p_atm_bar
-    try:
-        return UnitSystem.convert_pressure(raw_val, unit, "bar(a)")
-    except Exception:
-        return raw_val
-
-_STATION_EOS_ALIASES = {
-    "coolprop": "coolprop",
-    "heos": "coolprop",
-    "pr": "pr",
-    "peng-robinson": "pr",
-    "bwrs": "gerg2008",
-    "srk": "srk",
-    "rk": "srk",
-    "gerg2008": "gerg2008",
-    "gerg-2008": "gerg2008",
-    "aga8": "aga8",
-    "thermopack": "thermopack",
-    "ccp": "ccp",
-    "dwsim": "dwsim",
-    "neqsim": "neqsim",
-}
+    return UnitSystem.convert_pressure(raw_val, unit, "bar(a)")
 
 
 def _normalize_station_eos(raw_eos: Any) -> str:
-    if not raw_eos:
-        return "pr"
-    cleaned = str(raw_eos).strip().lower()
-    return _STATION_EOS_ALIASES.get(cleaned, "pr")
+    requested, target, _ = resolve_supported_eos(raw_eos)
+    if target not in SUPPORTED_CORE_EOS:
+        raise ValueError(f"Desteklenmeyen EOS modeli: {requested}")
+    return target
 
 
 def _canonical_flow_unit(raw_unit: Any) -> str:
@@ -191,22 +192,16 @@ def _actual_m3h_to_kgs(
     p_atm_bar: float = 1.01325,
 ) -> float:
     """Convert actual inlet m³/h (ACMH) to kg/s using real inlet density at test P/T."""
-    try:
-        p_bara = _pressure_to_bar_a(
-            float(inputs.get("p_in", 25.0) or 25.0),
-            str(inputs.get("p_in_unit", "bar(a)")),
-            p_atm_bar,
-        )
-    except (TypeError, ValueError):
-        p_bara = 25.0
-    try:
-        t_k = UnitSystem.convert_temperature(
-            float(inputs.get("t_in", 20.0) or 20.0),
-            str(inputs.get("t_in_unit", "°C")),
-            "K",
-        )
-    except (TypeError, ValueError):
-        t_k = 293.15
+    p_bara = _pressure_to_bar_a(
+        _read_number(inputs, "p_in", 25.0, "Emiş basıncı"),
+        str(inputs.get("p_in_unit") or "bar(a)"),
+        p_atm_bar,
+    )
+    t_k = UnitSystem.convert_temperature(
+        _read_number(inputs, "t_in", 20.0, "Emiş sıcaklığı"),
+        str(inputs.get("t_in_unit") or "°C"),
+        "K",
+    )
     rho_in = 0.0
     if gas_obj is not None:
         try:
@@ -389,16 +384,12 @@ def _size_mfs_cyclone_group(
     mass_flow_kgs: float,
     rho_in_kgm3: float,
     ambient_temp_c: float,
-    user_cyclone_op: Any = None,
+    user_cyclone_op: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Dynamically size MFS multi-cyclone separators per PFD 4000, Özel §4.8.2, 5260 & 4500 §5.2."""
     if user_cyclone_op:
-        try:
-            cyclone_op_count = max(1, min(12, int(user_cyclone_op)))
-            count_source = "user_input"
-        except (TypeError, ValueError):
-            cyclone_op_count = 2
-            count_source = "station_3d_calc"
+        cyclone_op_count = user_cyclone_op
+        count_source = "user_input"
     else:
         # PFD 1-NGTL-0-CS-P-001-4000 & Özel Şartname §4.8.2: 3 units (2 duty + 1 standby, 50% each)
         cyclone_op_count = 2
@@ -511,16 +502,12 @@ def _size_cfs_filter_group(
     mass_flow_kgs: float,
     rho_cfs_in_kgm3: float,
     ambient_temp_c: float,
-    user_filter_op: Any = None,
+    user_filter_op: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Dynamically size CFS cartridge filter separators per PFD 4000, Ozel §4.8.2 & Spec 5210."""
     if user_filter_op:
-        try:
-            filter_op_count = max(1, min(12, int(user_filter_op)))
-            count_source = "user_input"
-        except (TypeError, ValueError):
-            filter_op_count = 2
-            count_source = "station_3d_calc"
+        filter_op_count = user_filter_op
+        count_source = "user_input"
     else:
         # PFD 1-NGTL-0-CS-P-001-4000 & Özel Şartname §4.8.2: 3 units (2 duty + 1 standby, 50% each)
         filter_op_count = 2
@@ -677,7 +664,7 @@ def _size_compressor_auxiliaries(
         ),
         3,
     )
-    therm_frac = max(0.15, min(0.65, float(thermal_eff_pct) / 100.0))
+    therm_frac = float(thermal_eff_pct) / 100.0
     heat_rate_kj_kwh = round(3600.0 / therm_frac, 1)
 
     if lhv_kj_kg > 100.0:
@@ -697,7 +684,7 @@ def _size_compressor_auxiliaries(
     design_total_fuel_kgh = round(total_fuel_kgh * 1.20, 1)
 
     # 3. Lube oil system sizing via physical shaft mechanical + GT bearing rejection heat balance (4500 §6.7)
-    mech_loss_frac = max(0.005, 1.0 - max(50.0, min(99.5, float(mech_eff_pct))) / 100.0)
+    mech_loss_frac = max(0.005, 1.0 - float(mech_eff_pct) / 100.0)
     bearing_heat_kw = power_per_unit_kw * mech_loss_frac + max(45.0, 0.012 * power_per_unit_kw)
     oil_cp_kj_kgk = 2.0
     oil_delta_t_k = 18.0
@@ -1249,21 +1236,25 @@ def calculate_station_process_model(
     altitude_m = site_ambient["altitude_m"]
 
     # 0b. Parse Gas Composition, Molecular Weight, and Selected EOS
+    if not _has_explicit_value(inputs, "therm_eff") and _has_explicit_value(inputs, "thermal_eff"):
+        inputs = {**inputs, "therm_eff": inputs["thermal_eff"]}
+    range_errors = design_range_errors(inputs)
+    if range_errors:
+        raise ValueError("; ".join(error["message"] for error in range_errors))
+
+    input_warnings: List[str] = []
+    defaults_used: List[str] = []
     raw_gas_comp = inputs.get("gas_comp")
-    gas_comp: Dict[str, float] = {}
-    if isinstance(raw_gas_comp, dict) and raw_gas_comp:
-        for k, v in raw_gas_comp.items():
-            try:
-                fv = float(v)
-                if math.isfinite(fv) and fv > 0:
-                    gas_comp[k] = fv
-            except (TypeError, ValueError):
-                continue
-    if not gas_comp:
-        gas_comp = {"METHANE": 95.0, "ETHANE": 3.0, "NITROGEN": 2.0}
+    if raw_gas_comp is None:
+        raw_gas_comp = {"METHANE": 95.0, "ETHANE": 3.0, "NITROGEN": 2.0}
+        defaults_used.append("gaz bileşimi %95 metan, %3 etan, %2 azot")
+    gas_errors = gas_composition_errors(raw_gas_comp)
+    if gas_errors:
+        raise ValueError(" ".join(gas_errors))
+    gas_comp: Dict[str, float] = {k: float(v) for k, v in raw_gas_comp.items() if float(v) > 0}
 
     norm_comp: Dict[str, float] = {}
-    tot_mol = sum(gas_comp.values()) or 1.0
+    tot_mol = sum(gas_comp.values())
     for k, v in gas_comp.items():
         canon_k = normalize_component(k)
         norm_comp[canon_k] = norm_comp.get(canon_k, 0.0) + (v / tot_mol)
@@ -1280,6 +1271,7 @@ def calculate_station_process_model(
     try:
         gas_obj = engine._create_gas_object(gas_comp, eos_key)
     except Exception:
+        input_warnings.append(f"'{eos_key}' modeli bu gazla kurulamadı; hesap Peng-Robinson (pr) ile yapıldı.")
         try:
             eos_key = "pr"
             gas_obj = GasMixtureBuilder.build_thermo_data(
@@ -1289,21 +1281,22 @@ def calculate_station_process_model(
             gas_obj = None
 
     # 1. Parse Baseline Process Inputs & Convert Volumetric/Molar Flow via Real EOS / MW
-    raw_mass_flow = inputs.get("mass_flow")
-    if raw_mass_flow is not None and str(raw_mass_flow).strip() != "":
-        try:
-            mass_flow_kgs = float(raw_mass_flow)
-        except (TypeError, ValueError):
-            mass_flow_kgs = 50.0
-    else:
-        try:
-            raw_flow = float(inputs.get("flow", 50.0) or 50.0)
-        except (TypeError, ValueError):
+    for key, name in (("p_in", "emiş basıncı 25"), ("p_out", "basma basıncı 75"), ("t_in", "emiş sıcaklığı 20")):
+        if not _has_explicit_value(inputs, key):
+            default_unit = "°C" if key == "t_in" else "bar(a)"
+            inputs = {**inputs, f"{key}_unit": default_unit}
+            defaults_used.append(f"{name} {default_unit}")
+    mass_flow_kgs = _read_number(inputs, "mass_flow", None, "Debi")
+    if mass_flow_kgs is None:
+        raw_flow = _read_number(inputs, "flow", None, "Debi")
+        if raw_flow is None:
             raw_flow = 50.0
+            defaults_used.append("debi 50 kg/s")
+            inputs = {**inputs, "flow_unit": "kg/s"}
         canon_unit = _canonical_flow_unit(inputs.get("flow_unit", "kg/s"))
-        if not math.isfinite(raw_flow) or raw_flow <= 0:
-            mass_flow_kgs = 50.0
-        elif canon_unit == "kg/s":
+        if raw_flow <= 0:
+            raise ValueError(f"Debi sıfırdan büyük olmalıdır; girilen: {raw_flow:g}.")
+        if canon_unit == "kg/s":
             mass_flow_kgs = raw_flow
         elif canon_unit == "kg/h":
             mass_flow_kgs = raw_flow / 3600.0
@@ -1313,54 +1306,68 @@ def calculate_station_process_model(
             try:
                 mass_flow_kgs = engine.convert_flow_to_kgs(raw_flow, canon_unit, gas_obj, eos_key)
             except Exception:
+                input_warnings.append("Debi dönüşümü seçilen EOS ile yapılamadı; ideal gaz yoğunluğu kullanıldı.")
                 mass_flow_kgs = _fallback_convert_flow_with_mw(raw_flow, canon_unit, mw)
         else:
             mass_flow_kgs = _fallback_convert_flow_with_mw(raw_flow, canon_unit, mw)
 
     if not math.isfinite(mass_flow_kgs) or mass_flow_kgs <= 0:
-        mass_flow_kgs = 50.0
-    else:
-        mass_flow_kgs = max(0.5, mass_flow_kgs)
+        raise ValueError(f"Debi sıfırdan büyük olmalıdır; girilen: {mass_flow_kgs:g} kg/s.")
 
     # Pressures in bar(a) — gauge units respect site atmospheric pressure from Design Tab
-    p_in_unit = str(inputs.get("p_in_unit", "bar(a)"))
-    p_out_unit = str(inputs.get("p_out_unit", "bar(a)"))
-    try:
-        raw_p_in = float(inputs.get("p_in", 25.0) or 25.0)
-    except (TypeError, ValueError):
-        raw_p_in = 25.0
-    try:
-        raw_p_out = float(inputs.get("p_out", 75.0) or 75.0)
-    except (TypeError, ValueError):
-        raw_p_out = 75.0
-
-    p_in = _pressure_to_bar_a(raw_p_in, p_in_unit, p_atm_bar)
-    p_out = _pressure_to_bar_a(raw_p_out, p_out_unit, p_atm_bar)
-
-    if not math.isfinite(p_in) or p_in < 0.5:
-        p_in = 0.5
-
-    # Ensure pressure ratio >= 1.05
-    if not math.isfinite(p_out) or p_out <= p_in * 1.02:
-        p_out = p_in * 2.5
+    p_in = _pressure_to_bar_a(
+        _read_number(inputs, "p_in", 25.0, "Emiş basıncı"), str(inputs.get("p_in_unit") or "bar(a)"), p_atm_bar
+    )
+    p_out = _pressure_to_bar_a(
+        _read_number(inputs, "p_out", 75.0, "Basma basıncı"), str(inputs.get("p_out_unit") or "bar(a)"), p_atm_bar
+    )
+    if p_in < 0.5:
+        raise ValueError(f"Emiş basıncı en az 0.5 bar(a) olmalıdır; girilen: {p_in:g} bar(a).")
+    if p_out <= p_in:
+        raise ValueError(
+            f"Çıkış basıncı ({p_out:.2f} bar(a)) emiş basıncından ({p_in:.2f} bar(a)) büyük olmalıdır."
+        )
 
     # Temperature in °C (supports °C / K / °F inputs from the UI)
-    try:
-        raw_t_in = float(inputs.get("t_in", 20.0) or 20.0)
-    except (TypeError, ValueError):
-        raw_t_in = 20.0
+    t_in = UnitSystem.convert_temperature(
+        _read_number(inputs, "t_in", 20.0, "Emiş sıcaklığı"), str(inputs.get("t_in_unit") or "°C"), "°C"
+    )
+    if not -100.0 <= t_in <= 250.0:
+        raise ValueError(f"Emiş sıcaklığı -100 ile 250 °C arasında olmalıdır; girilen: {t_in:.1f} °C.")
 
-    try:
-        t_in = UnitSystem.convert_temperature(
-            raw_t_in,
-            str(inputs.get("t_in_unit", "°C")),
-            "°C",
-        )
-    except Exception:
-        t_in = raw_t_in
-    if not math.isfinite(t_in):
-        t_in = 20.0
-    t_in = max(-100.0, min(250.0, t_in))
+    user_comp_op = _read_count(
+        inputs, ("comp_op_count", "operating_trains", "num_units"), "Çalışan kompresör ünitesi sayısı", 8
+    )
+    if design_results:
+        stored_signature = design_results.get("input_signature")
+        if stored_signature:
+            differences = input_signature_differences(
+                stored_signature,
+                build_input_signature(
+                    {**inputs, "gas_comp": gas_comp, "method": inputs.get("calc_method") or inputs.get("method")},
+                    eos=eos_key,
+                    p_in_bar=p_in,
+                    p_out_bar=p_out,
+                    t_in_c=t_in,
+                    mass_flow_kgs=mass_flow_kgs,
+                    num_units=user_comp_op,
+                    ambient_temp_c=ambient_temp_c if site_ambient["ambient_temp_entered"] else None,
+                    ambient_pressure_kpa=ambient_pressure_kpa if site_ambient["p_atm_entered"] else None,
+                ),
+            )
+            reason = f"şu girdiler farklı: {', '.join(differences)}" if differences else ""
+        else:
+            reason = "sonuçta girdi kaydı yok (eski kayıt)"
+        if reason:
+            design_results = None
+            input_warnings.append(
+                f"Tasarım sonuçları kullanılmadı, {reason}. Güç, basma yüksekliği ve çıkış sıcaklığı "
+                "istasyon girdileriyle yeniden hesaplandı."
+            )
+    if not design_results and not _has_explicit_value(inputs, "poly_eff"):
+        defaults_used.append("politropik verim %82.5")
+    if defaults_used:
+        input_warnings.append(f"Girilmeyen alanlar için varsayılan değer kullanıldı: {'; '.join(defaults_used)}.")
 
     R_gas = R_UNIVERSAL_J_MOL_K / (mw * 1e-3)  # J/(kg*K)
     T_in_K = t_in + 273.15
@@ -1390,7 +1397,7 @@ def calculate_station_process_model(
         if (inlet_state is not None and inlet_state.density and math.isfinite(inlet_state.density) and inlet_state.density > 0)
         else max(0.05, (p_in * 1e5) / (R_gas * max(120.0, T_in_K)))
     )
-    user_cyclone_op = inputs.get("cyclone_op_count") or inputs.get("cyclones_count")
+    user_cyclone_op = _read_count(inputs, ("cyclone_op_count", "cyclones_count"), "Çalışan siklon sayısı", 12)
     mfs_sizing = _size_mfs_cyclone_group(mass_flow_kgs, rho_mfs_in, ambient_temp_c, user_cyclone_op)
     cyclone_op_count = mfs_sizing["operating_count"]
     cyclone_total_count = mfs_sizing["installed_count"]
@@ -1400,7 +1407,7 @@ def calculate_station_process_model(
 
     # 3. Dynamic CFS Cartridge Coalescing Filter Sizing (PFD 4000 2+1 %50, Spec 5210 & Özel §4.8.2)
     rho_cfs_in = max(1.0, rho_mfs_in * (p_post_cyclone / max(0.5, p_in)))
-    user_filter_op = inputs.get("filter_op_count") or inputs.get("filters_count")
+    user_filter_op = _read_count(inputs, ("filter_op_count", "filters_count"), "Çalışan filtre sayısı", 12)
     cfs_sizing = _size_cfs_filter_group(mass_flow_kgs, rho_cfs_in, ambient_temp_c, user_filter_op)
     filter_op_count = cfs_sizing["operating_count"]
     filter_total_count = cfs_sizing["installed_count"]
@@ -1462,18 +1469,8 @@ def calculate_station_process_model(
     if design_eff is not None and 0.0 < design_eff <= 1.0:
         design_eff *= 100.0
 
-    design_pr = _first_number(dr.get("compression_ratio"))
-    design_t_in_c = _first_number(dr.get("t_in_c"))
-    current_pr = p_out / p_in if p_in > 0 else 1.0
-    pr_shifted = bool(design_pr and design_pr > 0 and abs(current_pr - design_pr) / design_pr > 0.01)
-    temp_shifted = bool(design_t_in_c is not None and abs(t_in - design_t_in_c) > 0.5)
-    if pr_shifted or temp_shifted:
-        design_power_per_unit = None
-        design_head = None
-        design_t_discharge = None
-
-    dr_rho_in = _first_number(dr.get("rho_in")) if not (pr_shifted or temp_shifted) else None
-    dr_z_in = _first_number(dr.get("z_in")) if not (pr_shifted or temp_shifted) else None
+    dr_rho_in = _first_number(dr.get("rho_in"))
+    dr_z_in = _first_number(dr.get("z_in"))
     if dr_rho_in and dr_rho_in > 0:
         rho_suction = dr_rho_in
         z_in_real = dr_z_in if (dr_z_in and dr_z_in > 0) else ((p_in * 1e5) / (rho_suction * R_gas * max(120.0, T_in_K)))
@@ -1505,15 +1502,8 @@ def calculate_station_process_model(
     est_total_power_kw = design_power_total or ((mass_flow_kgs * est_head_kj) / (0.85 * 0.98))
     aero_unit_cap_kgs = max(45.0, min(95.0, 2.2 * rho_suction))
 
-    user_comp_op = inputs.get("comp_op_count") or inputs.get("operating_trains") or inputs.get("num_units")
     if user_comp_op:
-        try:
-            comp_op_count = max(1, min(8, int(user_comp_op)))
-        except (TypeError, ValueError):
-            comp_op_count = max(
-                1,
-                min(6, max(math.ceil(est_total_power_kw / 12500.0), math.ceil(mass_flow_kgs / aero_unit_cap_kgs))),
-            )
+        comp_op_count = user_comp_op
     elif design_unit_cap and design_unit_cap > 0:
         comp_op_count = max(1, min(6, math.ceil(mass_flow_kgs / design_unit_cap)))
     else:
@@ -1524,35 +1514,20 @@ def calculate_station_process_model(
     comp_total_count = comp_op_count + 1
     flow_per_comp = round(mass_flow_kgs / comp_op_count, 2)
 
-    mech_eff_pct = _first_number(inputs.get("mech_eff"), dr.get("mech_eff"), 98.0) or 98.0
-    if mech_eff_pct <= 1.0:
-        mech_eff_pct *= 100.0
-    mech_eff_pct = max(50.0, min(100.0, mech_eff_pct))
-
+    mech_eff_pct = _first_number(inputs.get("mech_eff"), dr.get("mech_eff"), 98.0)
     therm_eff_pct = _first_number(
         inputs.get("therm_eff"),
-        inputs.get("thermal_eff"),
         dr.get("driver_thermal_efficiency_pct"),
         dr.get("therm_eff"),
         35.0,
-    ) or 35.0
-    if therm_eff_pct <= 1.0:
-        therm_eff_pct *= 100.0
-    therm_eff_pct = max(15.0, min(65.0, therm_eff_pct))
+    )
 
+    num_stages = int(
+        _read_number(inputs, "num_stages", _first_number(dr.get("num_stages"), 1), "Kademe sayısı", 1, 20)
+    )
     thermo_warnings: List[str] = []
     if (design_head is None or design_t_discharge is None or design_power_per_unit is None) and gas_obj is not None:
-        raw_poly_eff = _first_number(inputs.get("poly_eff"), design_eff, 82.5) or 82.5
-        if raw_poly_eff <= 0:
-            raw_poly_eff = 82.5
-        elif raw_poly_eff <= 1.0:
-            raw_poly_eff *= 100.0
-        raw_poly_eff = max(25.0, min(95.0, raw_poly_eff))
-
-        raw_mech_eff = _first_number(inputs.get("mech_eff"), 98.0) or 98.0
-        if raw_mech_eff <= 1.0:
-            raw_mech_eff *= 100.0
-        raw_mech_eff = max(50.0, min(100.0, raw_mech_eff))
+        raw_poly_eff = _first_number(inputs.get("poly_eff"), design_eff, 82.5)
 
         try:
             live_calc_inputs = {
@@ -1573,11 +1548,13 @@ def calculate_station_process_model(
                     or "Metot 6: Schultz 3-Üslü Gerçek Gaz"
                 ),
                 "poly_eff": raw_poly_eff,
-                "mech_eff": raw_mech_eff,
+                "mech_eff": mech_eff_pct,
                 "num_units": comp_op_count,
-                "num_stages": max(1, int(_first_number(inputs.get("num_stages"), dr.get("num_stages"), 1) or 1)),
-                "intercooler_t": float(_first_number(inputs.get("intercooler_t"), 40.0) or 40.0),
-                "intercooler_dp_pct": float(_first_number(inputs.get("intercooler_dp_pct"), 2.0) or 2.0),
+                "num_stages": num_stages,
+                "intercooler_t": _read_number(inputs, "intercooler_t", 40.0, "Ara soğutucu sıcaklığı"),
+                "intercooler_t_unit": inputs.get("intercooler_t_unit") or "°C",
+                "intercooler_dp_pct": _read_number(inputs, "intercooler_dp_pct", 2.0, "Ara soğutucu basınç kaybı"),
+                "custom_kij": inputs.get("custom_kij"),
                 "use_consistency_iteration": False,
             }
             live_thermo_res = engine.calculate_design_performance_with_mode(live_calc_inputs)
@@ -1610,7 +1587,10 @@ def calculate_station_process_model(
                     if w_msg:
                         thermo_warnings.append(str(w_msg))
         except Exception as exc:
-            logger.debug("Station live ThermoEngine fallback triggered: %s", exc)
+            logger.warning("Station live ThermoEngine fallback triggered: %s", exc)
+            thermo_warnings.append(
+                f"Kompresör hesabı seçilen yöntemle yapılamadı; güç ve sıcaklık yaklaşık formülle bulundu ({exc})."
+            )
 
     pr_safe = max(1.001, p_out / max(0.5, p_in))
 
@@ -1618,7 +1598,6 @@ def calculate_station_process_model(
         polytropic_eff = round(design_eff, 2)
     else:
         polytropic_eff = 82.5
-    polytropic_eff = max(10.0, min(95.0, polytropic_eff))
 
     k_in_real = (
         float(inlet_state.k)
@@ -1716,20 +1695,15 @@ def calculate_station_process_model(
         "PCV", station_recycle_capacity_kgs, p_out, max(p_in, p_comp_inlet), t_cooler_inlet_c
     )
 
-    def _user_float(key: str, default: float) -> float:
-        if not _has_explicit_value(inputs, key):
-            return default
-        try:
-            value = float(inputs.get(key))
-        except (TypeError, ValueError):
-            return default
-        return value if math.isfinite(value) else default
-
     # 6. Fin-Fan Gas Air Coolers Sizing (User Air Temp + Max Gas Outlet Temp + Real EOS Enthalpy Δh)
     cooler_air_user_override = _has_explicit_value(inputs, "cooler_air_temp_c")
     cooler_max_out_user_override = _has_explicit_value(inputs, "cooler_max_outlet_temp_c")
-    cooler_air_temp_c = max(-50.0, min(65.0, _user_float("cooler_air_temp_c", ambient_temp_c)))
-    cooler_max_outlet_temp_c = max(-30.0, min(180.0, _user_float("cooler_max_outlet_temp_c", 45.0)))
+    cooler_air_temp_c = _read_number(
+        inputs, "cooler_air_temp_c", max(-50.0, min(65.0, ambient_temp_c)), "Soğutma havası sıcaklığı (°C)", -50.0, 65.0
+    )
+    cooler_max_outlet_temp_c = _read_number(
+        inputs, "cooler_max_outlet_temp_c", 45.0, "Soğutucu maksimum gaz çıkış sıcaklığı (°C)", -30.0, 180.0
+    )
 
     air_cooler_warnings: List[str] = []
     if cooler_max_outlet_temp_c <= cooler_air_temp_c + 3.0:
@@ -1791,9 +1765,9 @@ def calculate_station_process_model(
 
     # Scale standard bay thermal capacity (3.2 MW @ ISO LMTD ~37.86°C) by actual counter-current LMTD
     cooler_bay_capacity_mw = 3.2 * max(0.20, min(1.60, (cooler_lmtd_c / 37.86) if cooler_lmtd_c > 0 else 1.0))
-    user_cooler_bays = inputs.get("cooler_bays_count")
-    if user_cooler_bays not in (None, ""):
-        cooler_bays_count = max(2, min(16, int(float(user_cooler_bays))))
+    user_cooler_bays = _read_count(inputs, ("cooler_bays_count",), "Hava soğutucu bay sayısı", 16, low=2)
+    if user_cooler_bays:
+        cooler_bays_count = user_cooler_bays
     else:
         cooler_bays_count = max(2, min(16, math.ceil(heat_duty_mw / max(0.3, cooler_bay_capacity_mw)))) if heat_duty_mw > 0 else 2
 
@@ -1869,23 +1843,29 @@ def calculate_station_process_model(
     )
 
     # 7. Safety & Depressurization (PSV & Blowdown) coupled to Design Tab Atmospheric P & T
-    def _safety_float(key: str, default: float) -> float:
-        return _user_float(key, default)
-
     p_out_barg = max(0.20, p_out - p_atm_bar)
     default_psv_set_barg = round(max(p_out_barg * 1.10, p_out * 1.02 if p_out > 15.0 else p_out_barg * 1.10), 2)
-    psv_set_pressure_bar = round(_safety_float("psv_set_pressure_bar", default_psv_set_barg), 2)
+    psv_set_pressure_bar = round(
+        _read_number(inputs, "psv_set_pressure_bar", default_psv_set_barg, "PSV ayar basıncı (bar(g))"), 2
+    )
     if psv_set_pressure_bar <= p_out_barg:
-        psv_set_pressure_bar = default_psv_set_barg
-    psv_overpressure_pct = min(25.0, max(1.0, _safety_float("psv_overpressure_pct", 10.0)))
+        raise ValueError(
+            f"PSV ayar basıncı ({psv_set_pressure_bar:.2f} bar(g)) işletme basıncından "
+            f"({p_out_barg:.2f} bar(g)) büyük olmalıdır."
+        )
+    psv_overpressure_pct = _read_number(inputs, "psv_overpressure_pct", 10.0, "PSV aşırı basınç oranı (%)", 1.0, 25.0)
     psv_back_user_override = _has_explicit_value(inputs, "psv_back_pressure_bar")
-    psv_back_pressure_bar = round(max(0.35, _safety_float("psv_back_pressure_bar", p_atm_bar)), 5)
+    psv_back_pressure_bar = round(
+        _read_number(inputs, "psv_back_pressure_bar", p_atm_bar, "PSV karşı basıncı (bar(a))", 0.35), 5
+    )
     psv_valve_type = str(inputs.get("psv_valve_type") or "conventional").strip().lower()
     if psv_valve_type not in ("conventional", "balanced_bellows", "pilot"):
-        psv_valve_type = "conventional"
-    psv_count = max(1, min(4, int(_safety_float("psv_count", 2.0))))
-    psv_duty_count = max(1, min(psv_count, int(_safety_float("psv_duty_count", 1.0))))
-    bdv_depressurization_time_min = max(1.0, _safety_float("bdv_depressurization_time_min", 15.0))
+        raise ValueError(f"Bilinmeyen PSV tipi: {psv_valve_type}")
+    psv_count = _read_count(inputs, ("psv_count",), "PSV adedi", 4, zero_is_auto=False) or 2
+    psv_duty_count = _read_count(inputs, ("psv_duty_count",), "Eşzamanlı PSV adedi", psv_count, zero_is_auto=False) or 1
+    bdv_depressurization_time_min = _read_number(
+        inputs, "bdv_depressurization_time_min", 15.0, "Hedef boşaltma süresi (dk)", 1.0
+    )
 
     psv_input_contract = [
         {"key": "psv_set_pressure_bar", "label": "PSV ayar basıncı (bar(g))", "value": psv_set_pressure_bar, "source": "user" if _has_explicit_value(inputs, "psv_set_pressure_bar") else "derived"},
@@ -2101,9 +2081,9 @@ def calculate_station_process_model(
 
     # 10. Dynamic Pipe Sizing & Natural Gas Flow Network (User Max Velocity + Governing Common Header Rule)
     max_vel_user_override = _has_explicit_value(inputs, "max_velocity_ms")
-    max_velocity_ms = max(2.0, min(60.0, _user_float("max_velocity_ms", 20.0)))
+    max_velocity_ms = _read_number(inputs, "max_velocity_ms", 20.0, "İzin verilen gaz hızı (m/s)", 2.0, 60.0)
     pipe_material_used = str(inputs.get("pipe_material") or "API 5L X70")
-    design_factor_used = float(_user_float("design_factor_F", 0.50))
+    design_factor_used = _read_number(inputs, "design_factor_F", 0.50, "Tasarım faktörü F", 0.1, 1.0)
 
     def _clean_pipe_choice(raw_val: Any) -> Optional[str]:
         if raw_val is None:
@@ -2120,8 +2100,8 @@ def calculate_station_process_model(
     filter_outlet_pipe_choice = _clean_pipe_choice(inputs.get("filter_outlet_pipe_size"))
     suct_len_user_override = _has_explicit_value(inputs, "suction_equiv_length_m")
     disch_len_user_override = _has_explicit_value(inputs, "discharge_equiv_length_m")
-    suction_equiv_length_m = max(1.0, min(50000.0, _user_float("suction_equiv_length_m", 120.0)))
-    discharge_equiv_length_m = max(1.0, min(50000.0, _user_float("discharge_equiv_length_m", 150.0)))
+    suction_equiv_length_m = _read_number(inputs, "suction_equiv_length_m", 120.0, "Emiş eşdeğer boru uzunluğu (m)", 1.0, 50000.0)
+    discharge_equiv_length_m = _read_number(inputs, "discharge_equiv_length_m", 150.0, "Basma eşdeğer boru uzunluğu (m)", 1.0, 50000.0)
 
     station_piping = PipeSizingService.size_station_network(
         mass_flow_kgs=mass_flow_kgs,
@@ -2175,14 +2155,14 @@ def calculate_station_process_model(
 
     esd_hp_user_override = _has_explicit_value(inputs, "esd_hp_volume_m3")
     esd_lp_user_override = _has_explicit_value(inputs, "esd_lp_volume_m3")
-    esd_hp_volume_m3 = max(0.5, _safety_float("esd_hp_volume_m3", 50.0))
-    esd_lp_volume_m3 = max(0.5, _safety_float("esd_lp_volume_m3", 40.0))
-    esd_allowable_dp_bar = max(0.05, _safety_float("esd_allowable_dp_bar", 0.5))
+    esd_hp_volume_m3 = _read_number(inputs, "esd_hp_volume_m3", 50.0, "Yüksek basınç boşaltma hacmi (m³)", 0.5)
+    esd_lp_volume_m3 = _read_number(inputs, "esd_lp_volume_m3", 40.0, "Düşük basınç boşaltma hacmi (m³)", 0.5)
+    esd_allowable_dp_bar = _read_number(inputs, "esd_allowable_dp_bar", 0.5, "ESD izin verilen basınç kaybı (bar)", 0.05)
     esd_valve_type = str(inputs.get("esd_valve_type") or "full_bore_ball").strip().lower()
     if esd_valve_type not in ("full_bore_ball", "ball", "butterfly", "gate"):
-        esd_valve_type = "full_bore_ball"
-    esd_count = max(1, min(6, int(_safety_float("esd_count", 2.0))))
-    esd_duty_count = max(1, min(esd_count, int(_safety_float("esd_duty_count", 1.0))))
+        raise ValueError(f"Bilinmeyen ESD vana tipi: {esd_valve_type}")
+    esd_count = _read_count(inputs, ("esd_count",), "ESD/BDV vana adedi", 6, zero_is_auto=False) or 2
+    esd_duty_count = _read_count(inputs, ("esd_duty_count",), "Eşzamanlı ESD/BDV adedi", esd_count, zero_is_auto=False) or 1
     esd_suction_line_in = _line_size_in("suction_header", float(mainline_nps))
     esd_discharge_line_in = _line_size_in("discharge_header", float(mainline_nps))
 
@@ -2349,6 +2329,7 @@ def calculate_station_process_model(
             if labeled not in station_warnings:
                 station_warnings.append(labeled)
 
+    _add_warnings("Girdi", input_warnings)
     _add_warnings("Termodinamik", thermo_warnings)
     _add_warnings("MFS Siklon", mfs_sizing["design_warnings"])
     _add_warnings("CFS Kartuş Filtre", cfs_sizing["design_warnings"])
@@ -2473,7 +2454,7 @@ def calculate_station_process_model(
     design_f_src = "user_input" if _has_explicit_value(inputs, "design_factor_F") else "fixed_default"
     cooler_air_src = "user_input" if cooler_air_user_override else t_amb_src
     cooler_max_out_src = "user_input" if cooler_max_out_user_override else "fixed_default"
-    cooler_bays_src = "user_input" if user_cooler_bays not in (None, "") else "station_3d_calc"
+    cooler_bays_src = "user_input" if user_cooler_bays else "station_3d_calc"
     cyc_cnt_src = "user_input" if user_cyclone_op else "station_3d_calc"
     flt_cnt_src = "user_input" if user_filter_op else "station_3d_calc"
     comp_cnt_src = (

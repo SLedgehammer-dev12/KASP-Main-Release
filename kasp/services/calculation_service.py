@@ -10,11 +10,13 @@ from __future__ import annotations
 import logging
 import datetime
 import math
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
 from kasp.core.contracts import normalize_design_inputs
+from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
+from kasp.core.units import UnitSystem
 from kasp.data.database import UnitDatabase
 from kasp.services.validation_service import validate_design_inputs
 
@@ -69,6 +71,71 @@ def resolve_supported_method(raw_method: Any) -> str:
     return canonical_design_method_label(
         raw_method, default="Metot 6: Schultz 3-Üslü Gerçek Gaz"
     )
+
+
+# (key, label, relative tolerance, absolute tolerance). The web station tab converts the design inputs to
+# kg/s with ideal gas density and rounds pressure and temperature, hence the non-zero tolerances.
+_SIGNATURE_NUMBERS = (
+    ("p_in_bar", "emiş basıncı", 1e-3, 0.0),
+    ("p_out_bar", "basma basıncı", 1e-3, 0.0),
+    ("t_in_c", "emiş sıcaklığı", 0.0, 0.06),
+    ("mass_flow_kgs", "debi", 0.01, 0.0),
+    ("poly_eff", "politropik verim", 0.0, 1e-6),
+    ("mech_eff", "mekanik verim", 0.0, 1e-6),
+    ("therm_eff", "ısıl verim", 0.0, 1e-6),
+    ("num_units", "ünite sayısı", 0.0, 0.0),
+    ("num_stages", "kademe sayısı", 0.0, 0.0),
+    ("intercooler_t_c", "ara soğutucu sıcaklığı", 0.0, 0.06),
+    ("intercooler_dp_pct", "ara soğutucu basınç kaybı", 0.0, 1e-6),
+    ("ambient_temp_c", "ortam sıcaklığı", 0.0, 1e-6),
+    ("ambient_pressure_kpa", "ortam basıncı", 5e-3, 0.0),
+)
+
+
+def build_input_signature(inputs: Dict[str, Any], *, eos: str, **resolved: Any) -> Dict[str, Any]:
+    """Describe the inputs behind a result in fixed units; an input that was not given is None."""
+
+    def _number(key):
+        value = inputs.get(key)
+        return float(value) if value not in (None, "") else None
+
+    method = inputs.get("method") or inputs.get("calc_method")
+    intercooler_t = _number("intercooler_t")
+    if intercooler_t is not None:
+        intercooler_t = UnitSystem.convert_temperature(
+            intercooler_t, inputs.get("intercooler_t_unit") or "°C", "°C"
+        )
+    return {
+        "gas_comp": GasMixtureBuilder.validate_and_normalize(inputs["gas_comp"]),
+        "eos": eos,
+        "method": resolve_supported_method(method) if method else None,
+        "custom_kij": dict(inputs.get("custom_kij") or {}),
+        "poly_eff": _number("poly_eff"),
+        "mech_eff": _number("mech_eff"),
+        "therm_eff": _number("therm_eff"),
+        "num_stages": _number("num_stages"),
+        "intercooler_t_c": intercooler_t,
+        "intercooler_dp_pct": _number("intercooler_dp_pct"),
+        **resolved,
+    }
+
+
+def input_signature_differences(stored: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
+    """Name the inputs in which `current` differs from `stored`; inputs absent from `current` are skipped."""
+    differences = []
+    old_gas, new_gas = stored.get("gas_comp") or {}, current["gas_comp"]
+    if any(abs(old_gas.get(g, 0.0) - new_gas.get(g, 0.0)) > 1e-5 for g in {*old_gas, *new_gas}):
+        differences.append("gaz bileşimi")
+    for key, label in (("eos", "EOS modeli"), ("method", "hesap yöntemi"), ("custom_kij", "k_ij değerleri")):
+        if current.get(key) is not None and (current[key] or None) != (stored.get(key) or None):
+            differences.append(label)
+    for key, label, rel, abs_tol in _SIGNATURE_NUMBERS:
+        if current.get(key) is None:
+            continue
+        old = _safe_opt_float(stored.get(key))
+        if old is None or not math.isclose(old, current[key], rel_tol=rel, abs_tol=abs_tol):
+            differences.append(label)
+    return differences
 
 
 def _safe_float(val, default=0.0):
@@ -226,6 +293,8 @@ def execute_design_calculation(
     # 2. Normalization
     norm_inputs = normalize_design_inputs(inputs)
     requested_eos, target_eos, eos_aliased = resolve_supported_eos(norm_inputs.get("eos_method"))
+    if target_eos not in SUPPORTED_CORE_EOS:
+        raise ValueError(f"Desteklenmeyen EOS modeli: {requested_eos}")
     norm_inputs["eos_method"] = target_eos
     if "eos_model" in norm_inputs:
         norm_inputs["eos_model"] = target_eos
@@ -348,6 +417,18 @@ def execute_design_calculation(
     results["p_out_bar"] = round(p_out_bar_abs, 3)
     results["t_in_c"] = round(t_in_c_val, 2)
     results["t_out_c"] = round(t_out_val, 2)
+
+    results["input_signature"] = build_input_signature(
+        norm_inputs,
+        eos=target_eos,
+        p_in_bar=p_in_bar_abs,
+        p_out_bar=p_out_bar_abs,
+        t_in_c=t_in_c_val,
+        mass_flow_kgs=results.get("mass_flow_total_kgs"),
+        num_units=num_units,
+        ambient_temp_c=site_conditions["ambient_temp"],
+        ambient_pressure_kpa=ambient_pressure_pa / 1000.0,
+    )
 
     results["z_in"] = round(float(in_props.get("Z", 0.0)), 4) if in_props.get("Z") is not None else 0.0
     results["z_out"] = round(float(out_props.get("Z", 0.0)), 4) if out_props.get("Z") is not None else 0.0

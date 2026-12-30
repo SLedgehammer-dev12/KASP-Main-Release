@@ -60,13 +60,13 @@ function stationFlowToKgs(displayValue, unit, gasComp) {
 function stationPressureDisplay(barA, unit) {
   const value = Number(barA);
   if (!Number.isFinite(value)) return 0;
-  return convertPressureUnit(value, "bar(a)", unit || "bar(a)");
+  return convertPressureUnit(value, "bar(a)", unit || "bar(a)", projectStore.getState().inputs?.ambient_pressure);
 }
 
 function stationPressureToBarA(displayValue, unit) {
   const value = Number(displayValue);
   if (!Number.isFinite(value) || value <= 0) return NaN;
-  return convertPressureToBarA(value, unit || "bar(a)");
+  return convertPressureToBarA(value, unit || "bar(a)", projectStore.getState().inputs?.ambient_pressure);
 }
 
 function roundDisplay(value) {
@@ -428,6 +428,7 @@ export function renderStationTab(container) {
   }
 
   let stationData = null;
+  let fetchError = "";
   let isLoading = false;
   let selectedEquip = null;
   let isPfdModalOpen = false;
@@ -452,8 +453,8 @@ export function renderStationTab(container) {
     projState?.inputs?.flow_unit || "kg/s",
     projState?.inputs?.gas_comp
   );
-  const initPin = convertPressureToBarA(projState?.inputs?.p_in ?? 45.0, projState?.inputs?.p_in_unit || "bar(a)") || 45.0;
-  const initPout = convertPressureToBarA(projState?.inputs?.p_out ?? 75.0, projState?.inputs?.p_out_unit || "bar(a)") || 75.0;
+  const initPin = convertPressureToBarA(projState?.inputs?.p_in ?? 45.0, projState?.inputs?.p_in_unit || "bar(a)", projState?.inputs?.ambient_pressure) || 45.0;
+  const initPout = convertPressureToBarA(projState?.inputs?.p_out ?? 75.0, projState?.inputs?.p_out_unit || "bar(a)", projState?.inputs?.ambient_pressure) || 75.0;
   const initTin = convertTempToC(projState?.inputs?.t_in ?? 25.0, projState?.inputs?.t_in_unit || "°C");
 
   const projectFlowUnit = String(projState?.inputs?.flow_unit || "kg/s");
@@ -541,7 +542,7 @@ export function renderStationTab(container) {
       setStationBusyState(true);
     }
     const proj = projectStore.getState();
-    let didUpdateData = false;
+    fetchError = "";
     try {
       const mergedInputs = {
         ...proj.inputs,
@@ -622,23 +623,23 @@ export function renderStationTab(container) {
 
       stationData = await api.post("/api/v1/calculations/station", {
         inputs: mergedInputs,
-        design_results: proj.results,
+        design_results: proj.isResultsStale ? null : proj.results,
       });
       const cachedAirCooler = projectStore.getState().modules?.air_cooler?.results;
       if (cachedAirCooler && stationData?.equipment_sizing?.air_coolers) {
         stationData.equipment_sizing.air_coolers.detailed_design = cachedAirCooler;
       }
       setStationData(stationData);
-      didUpdateData = true;
     } catch (err) {
       console.error("Station data fetch error:", err);
+      fetchError = err.message || "-";
+      // Reports and saved projects must not carry a station calculated from other inputs.
+      setStationData(null);
       showToast(t("toast_station_fetch_err", uiStore.getState().lang) + err.message, "danger");
     } finally {
       isLoading = false;
       setStationBusyState(false);
-      if (didUpdateData || !stationData) {
-        render();
-      }
+      render();
     }
   }
 
@@ -666,8 +667,8 @@ export function renderStationTab(container) {
     lastProcessSig = stationProcessSignature(inp);
     const rawF = Number(inp.flow ?? inp.mass_flow ?? 0);
     const fKgs = Math.round(toKgs(rawF, inp.flow_unit || "kg/s", inp.gas_comp) * 1e6) / 1e6;
-    const pin = Math.round(convertPressureToBarA(inp.p_in || 0, inp.p_in_unit || "bar(a)") * 10000) / 10000;
-    const pout = Math.round(convertPressureToBarA(inp.p_out || 0, inp.p_out_unit || "bar(a)") * 10000) / 10000;
+    const pin = Math.round(convertPressureToBarA(inp.p_in || 0, inp.p_in_unit || "bar(a)", inp.ambient_pressure) * 10000) / 10000;
+    const pout = Math.round(convertPressureToBarA(inp.p_out || 0, inp.p_out_unit || "bar(a)", inp.ambient_pressure) * 10000) / 10000;
     const tin = Math.round(convertTempToC(inp.t_in ?? 25.0, inp.t_in_unit || "°C") * 10) / 10;
 
     if (fKgs > 0) stationInputs.mass_flow = fKgs;
@@ -1306,9 +1307,16 @@ export function renderStationTab(container) {
       return;
     }
 
+    const errorBanner = fetchError
+      ? `<div id="station-error-banner" role="alert" class="status-banner status-banner-danger" style="margin-bottom: 0; font-size: 12px; font-weight: 600;">
+          ${escapeHtml(t(stationData ? "station_error_old_data" : "station_error_no_data", lang))} ${escapeHtml(fetchError)}
+        </div>`
+      : "";
+
     if (!stationData) {
       container.innerHTML = `
         <div style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 400px;">
+          ${errorBanner}
           <p style="color: var(--color-text-secondary);">${escapeHtml(t("station_loading_init", lang))}</p>
           <button id="btn-refresh-station" class="btn btn-primary">
             ${icon("play", 14)}
@@ -1328,6 +1336,7 @@ export function renderStationTab(container) {
 
     container.innerHTML = `
       <div style="flex: 1; padding: 12px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
+        ${errorBanner}
         ${
           isStationStale
             ? `<div id="station-stale-banner" role="status" class="status-banner status-banner-warning" style="margin-bottom: 0; font-size: 12px; font-weight: 600;">
