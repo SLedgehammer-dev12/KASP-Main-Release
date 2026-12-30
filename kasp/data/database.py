@@ -156,7 +156,16 @@ def validate_sample_data(filepath: str, validator_fn) -> tuple[list[dict], list[
 
 # PRAGMA user_version damgası. Hazır katalog değişip mevcut kurulumlara da
 # eklenmesi gerektiğinde artırılır.
-CATALOG_VERSION = 1
+CATALOG_VERSION = 2
+
+# Eski katalogda türbin diye duran Dresser-Rand kompresörleri: (model, güç, ısı oranı).
+# Yalnızca bu hazır değerleri taşıyan satırlar silinir; kullanıcının düzenlediği satır kalır.
+_COMPRESSORS_SEEDED_AS_TURBINES = (
+    ("DATUM C", 3000, 11500),
+    ("DATUM I", 7000, 10800),
+    ("DATUM M", 15000, 9600),
+    ("RC2B36", 25000, 9200),
+)
 
 _OBSOLETE_SEED_TURBINES = (
     ("Solar Turbines", "SoLoNOx"),
@@ -247,17 +256,23 @@ class UnitDatabase:
     def _sync_catalog_once(self):
         """Hazır kataloğu her sürüm için bir kez yükler; sonraki açılışlar kullanıcı verisine dokunmaz."""
         conn = self.get_connection()
-        if conn.execute("PRAGMA user_version").fetchone()[0] >= CATALOG_VERSION:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= CATALOG_VERSION:
             return
-        if self._needs_sample_data_sync():
+        conn.executemany(
+            "DELETE FROM Turbines WHERE manufacturer='Dresser-Rand' AND model=? "
+            "AND iso_power_kw=? AND iso_heat_rate_kj_kwh=?",
+            _COMPRESSORS_SEEDED_AS_TURBINES,
+        )
+        if version == 0 and self._needs_sample_data_sync():
             self.insert_sample_data()
         else:
             conn.execute(f"PRAGMA user_version = {CATALOG_VERSION}")
             conn.commit()
 
     def _needs_sample_data_sync(self):
-        """Check if an unstamped database is missing curated OEM updates or newer models (< 166)."""
-        if self._get_turbine_count() < 166:
+        """Check if an unstamped database is missing curated OEM updates or newer models (< 162)."""
+        if self._get_turbine_count() < 162:
             return True
         try:
             cursor = self.get_cursor()

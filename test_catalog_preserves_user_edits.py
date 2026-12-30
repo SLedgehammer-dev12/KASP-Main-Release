@@ -19,7 +19,7 @@ def _by_model(db, model):
 
 
 def _make_legacy(db):
-    """Sürüm damgası olmayan, 166'dan az türbinli eski veritabanı."""
+    """Sürüm damgası olmayan, eksik türbinli eski veritabanı."""
     conn = db.get_connection()
     conn.execute("PRAGMA user_version = 0")
     conn.commit()
@@ -27,7 +27,7 @@ def _make_legacy(db):
 
 def test_new_database_gets_the_full_catalog(path):
     db = _open(path)
-    assert len(db.get_all_turbines_full_data()) >= 166
+    assert len(db.get_all_turbines_full_data()) >= 162
     assert len(db.get_all_compressors_full_data()) >= 32
 
 
@@ -86,4 +86,38 @@ def test_failed_load_is_retried_on_next_start(path, monkeypatch):
     monkeypatch.setattr(module, "validate_sample_data", lambda *a: ([], ["bozuk"]))
     assert _open(path).get_all_turbines_full_data() == []
     monkeypatch.setattr(module, "validate_sample_data", real)
-    assert len(_open(path).get_all_turbines_full_data()) >= 166
+    assert len(_open(path).get_all_turbines_full_data()) >= 162
+
+
+COMPRESSORS_LISTED_AS_TURBINES = {"DATUM C", "DATUM I", "DATUM M", "RC2B36"}
+
+
+def _add_old_rows(db):
+    """Eski sürümün katalogda türbin diye tuttuğu satırlar; tarihleri yeniden yüklemede değişmişti."""
+    rows = [("DATUM C", 3000, 11500), ("DATUM I", 7000, 10800), ("DATUM M", 15000, 9600), ("RC2B36", 25000, 9200)]
+    conn = db.get_connection()
+    conn.executemany(
+        "INSERT INTO Turbines(manufacturer, model, type, iso_power_kw, iso_heat_rate_kj_kwh, created_date) "
+        "VALUES('Dresser-Rand', ?, 'Industrial', ?, ?, '2025-01-01 00:00:00')", rows)
+    conn.commit()
+
+
+def test_compressors_are_not_in_the_turbine_catalog(path):
+    models = {t["model"] for t in _open(path).get_all_turbines_full_data()}
+    assert not models & COMPRESSORS_LISTED_AS_TURBINES
+
+
+@pytest.mark.parametrize("version", [0, 1])
+def test_upgrade_removes_compressors_but_keeps_the_users_own_row(path, version):
+    db = _open(path)
+    _add_old_rows(db)
+    deleted = db.get_all_turbines_full_data()[0]
+    conn = db.get_connection()
+    conn.execute("UPDATE Turbines SET iso_power_kw=4321 WHERE model='DATUM M'")
+    if version:
+        conn.execute("DELETE FROM Turbines WHERE id=?", (deleted["id"],))
+    conn.execute(f"PRAGMA user_version = {version}")
+    conn.commit()
+    models = {t["model"] for t in _open(path).get_all_turbines_full_data()}
+    assert models & COMPRESSORS_LISTED_AS_TURBINES == {"DATUM M"}
+    assert (deleted["model"] in models) == (version == 0)

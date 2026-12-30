@@ -28,7 +28,7 @@ def test_turbines_and_compressors_catalog_verified_and_placeholder_free():
 
     assert t_errors == []
     assert c_errors == []
-    assert len(turbines) >= 166
+    assert len(turbines) >= 162
     assert len(compressors) >= 32
 
     for idx, t in enumerate(turbines):
@@ -38,7 +38,7 @@ def test_turbines_and_compressors_catalog_verified_and_placeholder_free():
     try:
         db_turbines = db.get_all_turbines_full_data()
         db_compressors = db.get_all_compressors_full_data()
-        assert len(db_turbines) >= 166
+        assert len(db_turbines) >= 162
         assert len(db_compressors) >= 32
         assert all(
             not (t.get("min_flow_kgs") == 0 and t.get("max_flow_kgs") in (500, 1000, 9999))
