@@ -10,6 +10,7 @@ import logging
 from typing import List, Dict, Any, Optional
 
 # V4.4 Data Models & Settings
+from kasp.core.constants import API_617_DRIVER_MARGIN_PCT
 from kasp.core.models import TurbineRecommendation
 from kasp.core.settings import EngineSettings
 
@@ -23,6 +24,8 @@ class TurbineSelector:
                      all_turbines_data: Optional[List[Dict[str, Any]]], limit: int = 5) -> List[TurbineRecommendation]:
         """
         Kayıtlı türbin listesini filtreler, saha düzeltmelerini yapar ve en uygun olanları sıralar.
+
+        required_power_kw marjsız motor gücüdür; API 617 sürücü marjı burada uygulanır.
         """
         selected_recommendations: List[TurbineRecommendation] = []
         
@@ -64,12 +67,11 @@ class TurbineSelector:
                 iso_power, iso_heat_rate, ambient_temp, ambient_pressure, altitude, turbine
             )
             
-            # 2. Ön Filtre (Sadece -%0 ile %150 aralığındaki türbinleri değerlendir)
+            # 2. Ön Filtre (API 617 sürücü marjını karşılamayan veya aşırı büyük türbinleri ele)
             # Power Margin = (Available - Required) / Required * 100
             power_margin_pct = ((corr_power - req_pwr) / req_pwr) * 100
             
-            # Negatif marjları (Yetersizleri) reddet (V4.3 mantığı) veya çok büyükleri reddet
-            if power_margin_pct < 0.0 or power_margin_pct > EngineSettings.MAX_ALLOWED_OVERSIZE_PCT:
+            if power_margin_pct < API_617_DRIVER_MARGIN_PCT or power_margin_pct > EngineSettings.MAX_ALLOWED_OVERSIZE_PCT:
                 continue
                 
             # 3. Aerodinamik Güvenlik Marjları (Surge / Stonewall)
@@ -195,6 +197,9 @@ class TurbineSelector:
             temp_curve.get("points"), temp_curve.get("hr_factor"), t_amb
         )
         alt_curve = corr_data.get("altitude_correction") or {}
+        if abs(p_amb_safe - 101.325) >= 1e-6:
+            # Acikca verilen ortam basinci rakımın yerine gecer: egriyi esdeger ISA rakımında oku
+            alt = (1.0 - (p_amb_safe / 101.325) ** (1.0 / 5.25588)) / 2.25577e-5
         alt_pf = TurbineSelector._interpolate_curve(
             alt_curve.get("points"), alt_curve.get("power_factor"), alt
         )

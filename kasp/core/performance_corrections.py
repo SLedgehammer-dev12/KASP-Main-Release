@@ -61,6 +61,21 @@ def normalize_correction_inputs(values):
     }
 
 
+def site_ambient_pressure_pa(inputs):
+    """Local atmospheric pressure (Pa) that turns gauge readings into absolute pressure.
+
+    An explicit ambient pressure wins; the sea-level default yields to the altitude.
+    """
+    inputs = inputs or {}
+    if inputs.get("ambient_pressure_pa") is not None:
+        return inputs["ambient_pressure_pa"]
+    pressure_kpa = coerce_float(inputs.get("ambient_pressure"), 0.0)
+    if pressure_kpa > 200:  # entered as mbar/hPa
+        pressure_kpa /= 10.0
+    site = normalize_correction_inputs({**inputs, "ambient_pressure": pressure_kpa})
+    return site["ambient_pressure_kpa"] * 1000.0
+
+
 def calculate_site_correction_factors(values):
     inputs = normalize_correction_inputs(values)
     standard = inputs["standard"] if inputs["standard"] in SUPPORTED_PERFORMANCE_STANDARDS else STANDARD_ASME_PTC22

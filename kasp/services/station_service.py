@@ -176,6 +176,8 @@ def _canonical_flow_unit(raw_unit: Any) -> str:
         return "MMSCMD"
     if u_low in ("kmol/h", "kgmol/h"):
         return "kmol/h"
+    if u_low in ("t/h", "ton/h"):
+        return "t/h"
     return u
 
 
@@ -226,6 +228,8 @@ def _fallback_convert_flow_with_mw(raw_flow: float, flow_unit: str, mw_g_mol: fl
         return raw_flow
     if canon == "kg/h":
         return raw_flow / 3600.0
+    if canon == "t/h":
+        return raw_flow / 3.6
     if canon in ("Sm³/h", "MMSCMD"):
         rho_std = (101325.0 * mw_kg_mol) / (R_UNIVERSAL_J_MOL_K * 288.15)
         if canon == "Sm³/h":
@@ -239,7 +243,7 @@ def _fallback_convert_flow_with_mw(raw_flow: float, flow_unit: str, mw_g_mol: fl
         return (raw_flow * 1e6 * 0.0283168466 / 86400.0) * rho_scfd
     if canon == "kmol/h":
         return (raw_flow * mw_g_mol) / 3600.0
-    return raw_flow
+    raise ValueError(f"Desteklenmeyen debi birimi: {flow_unit}")
 
 
 _STANDARD_DN_MM = [50, 80, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 700, 800, 900, 1000, 1050, 1200]

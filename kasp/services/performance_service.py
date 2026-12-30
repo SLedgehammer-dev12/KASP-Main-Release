@@ -12,6 +12,7 @@ import math
 from typing import Any, Dict, Optional
 
 from kasp.core.constants import MOLAR_MASSES, R_UNIVERSAL_J_MOL_K, normalize_component
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
 from kasp.core.units import UnitSystem
 
@@ -164,8 +165,21 @@ def evaluate_field_performance(
     t_out_u = str(field_data.get("t_out_unit", "°C"))
     flow_u = str(field_data.get("flow_unit", "kg/s")).strip()
 
-    p1_pa = UnitSystem.convert_pressure(float(field_data.get("p_in", 1.0)), p_in_u, "Pa")
-    p2_pa = UnitSystem.convert_pressure(float(field_data.get("p_out", 2.0)), p_out_u, "Pa")
+    amb_press = float(
+        field_data.get(
+            "ambient_pressure",
+            design_reference.get("ambient_pressure", 101.325),
+        )
+    )
+    altitude = float(
+        field_data.get(
+            "altitude",
+            design_reference.get("altitude", 0.0),
+        )
+    )
+    site_pa = site_ambient_pressure_pa({"ambient_pressure": amb_press, "altitude": altitude})
+    p1_pa = UnitSystem.convert_pressure(float(field_data.get("p_in", 1.0)), p_in_u, "Pa", ambient_pressure_pa=site_pa)
+    p2_pa = UnitSystem.convert_pressure(float(field_data.get("p_out", 2.0)), p_out_u, "Pa", ambient_pressure_pa=site_pa)
     p1_bara = p1_pa / 1e5
     p2_bara = p2_pa / 1e5
     t1_k = UnitSystem.convert_temperature(float(field_data.get("t_in", 20.0)), t_in_u, "K")
@@ -208,7 +222,7 @@ def evaluate_field_performance(
     elif std_canon is not None:
         flow_kgs = float(engine.convert_flow_to_kgs(flow_raw, std_canon, gas_obj, eos_method))
     else:
-        flow_kgs = flow_raw
+        raise ValueError(f"Desteklenmeyen debi birimi: {flow_u}")
 
     # Resolve turbine thermal efficiency or measured fuel mass flow (kg/h)
     design_hr = float(design_reference.get("heat_rate", 0.0) or 0.0)
@@ -240,22 +254,10 @@ def evaluate_field_performance(
             field_data.get("t_amb", design_reference.get("ambient_temp", 15.0)),
         )
     )
-    amb_press = float(
-        field_data.get(
-            "ambient_pressure",
-            design_reference.get("ambient_pressure", 101.325),
-        )
-    )
     humidity = float(
         field_data.get(
             "humidity",
             design_reference.get("humidity", 60.0),
-        )
-    )
-    altitude = float(
-        field_data.get(
-            "altitude",
-            design_reference.get("altitude", 0.0),
         )
     )
 
@@ -346,7 +348,7 @@ def evaluate_field_performance(
         design_p_in_bara = float(active_ref["p_in_bar"])
     elif "p_in" in active_ref and active_ref.get("p_in") is not None:
         ref_pin_u = str(active_ref.get("p_in_unit", "bar(a)"))
-        design_p_in_bara = UnitSystem.convert_pressure(float(active_ref["p_in"]), ref_pin_u, "bar(a)")
+        design_p_in_bara = UnitSystem.convert_pressure(float(active_ref["p_in"]), ref_pin_u, "bar(a)", ambient_pressure_pa=site_ambient_pressure_pa(active_ref))
     else:
         design_p_in_bara = p1_bara
 
@@ -354,7 +356,7 @@ def evaluate_field_performance(
         design_p_out_bara = float(active_ref["p_out_bar"])
     elif "p_out" in active_ref and active_ref.get("p_out") is not None:
         ref_pout_u = str(active_ref.get("p_out_unit", "bar(a)"))
-        design_p_out_bara = UnitSystem.convert_pressure(float(active_ref["p_out"]), ref_pout_u, "bar(a)")
+        design_p_out_bara = UnitSystem.convert_pressure(float(active_ref["p_out"]), ref_pout_u, "bar(a)", ambient_pressure_pa=site_ambient_pressure_pa(active_ref))
     else:
         design_p_out_bara = p2_bara
 

@@ -13,6 +13,7 @@ import math
 from typing import Dict, Any, Optional
 
 from kasp.core.contracts import normalize_design_inputs
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
 from kasp.data.database import UnitDatabase
 from kasp.services.validation_service import validate_design_inputs
@@ -209,7 +210,7 @@ def execute_design_calculation(
     1. Validates inputs
     2. Normalizes parameters and units
     3. Executes thermodynamic solver (multi-stage + consistency check)
-    4. Applies API 617 un-margining before ISO derated turbine selection
+    4. Selects ISO derated turbines that cover motor power plus the API 617 driver margin
     5. Returns unified result payload
     """
     start_time = datetime.datetime.now()
@@ -243,7 +244,7 @@ def execute_design_calculation(
         )
 
     # 4. Turbine Selection Orchestration
-    # Pass un-margined motor power so API 617 4% margin is not double-counted
+    # Pass un-margined motor power: TurbineSelector itself enforces the API 617 4% margin
     raw_motor_power = results.get("power_motor_per_unit_kw")
     if raw_motor_power is not None:
         required_power_per_unit_kw = float(raw_motor_power)
@@ -315,15 +316,13 @@ def execute_design_calculation(
     p_out_raw = float(norm_inputs.get("p_out", 60.0))
     t_in_raw = float(norm_inputs.get("t_in", 25.0))
     t_out_val = float(results.get("t_out", 65.0))
-    ambient_pressure_pa = norm_inputs.get("ambient_pressure_pa")
-    altitude_m = norm_inputs.get("altitude_m")
+    ambient_pressure_pa = site_ambient_pressure_pa(norm_inputs)
 
     try:
         p_in_bar_abs = engine.convert_pressure_to_pa(
             p_in_raw,
             str(norm_inputs.get("p_in_unit", "bar(a)")),
             ambient_pressure_pa=ambient_pressure_pa,
-            altitude_m=altitude_m,
         ) / 1e5
     except Exception:
         p_in_bar_abs = p_in_raw
@@ -333,7 +332,6 @@ def execute_design_calculation(
             p_out_raw,
             str(norm_inputs.get("p_out_unit", "bar(a)")),
             ambient_pressure_pa=ambient_pressure_pa,
-            altitude_m=altitude_m,
         ) / 1e5
     except Exception:
         p_out_bar_abs = p_out_raw

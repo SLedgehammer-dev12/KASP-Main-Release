@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from typing import Dict, Any, List, Tuple
 
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.units import UnitSystem
 from kasp.core.exceptions import UnitConversionError
 from kasp.i18n import tr
@@ -209,19 +210,8 @@ def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
     # PR check if p1 and p2 are valid
     pr = 0.0
     if ok_p1 and ok_p2:
-        p_atm_kpa = inputs.get("ambient_pressure")
-        try:
-            p_atm_pa = float(p_atm_kpa) * 1000.0 if p_atm_kpa is not None else None
-        except (ValueError, TypeError):
-            p_atm_pa = None
-        alt_m = inputs.get("altitude")
-        try:
-            alt_m_val = float(alt_m) if alt_m is not None else None
-        except (ValueError, TypeError):
-            alt_m_val = None
-
         ok_pr, pr_val, msg_pr, sev_pr = validate_pressure_ratio(
-            p_in, p_in_u, p_out, p_out_u, num_stages, ambient_pressure_pa=p_atm_pa, altitude_m=alt_m_val
+            p_in, p_in_u, p_out, p_out_u, num_stages, ambient_pressure_pa=site_ambient_pressure_pa(inputs)
         )
         pr = pr_val
         if not ok_pr:

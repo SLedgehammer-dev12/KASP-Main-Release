@@ -214,8 +214,7 @@ class CalculationWorker(QObject):
         self.emit_progress(60, "Yakıt tüketimi analiz ediliyor...")
 
         # --- Unit Selection Phase (70-95%) ---
-        # Pass un-margined driver/motor power so API 617 4% margin is not double-counted
-        # on top of TurbineSelector's own 5-20% oversize margin
+        # Pass un-margined motor power: TurbineSelector itself enforces the API 617 4% margin
         raw_motor_power = results_raw.get('power_motor_per_unit_kw')
         if raw_motor_power is not None:
             required_power_per_unit_kw = float(raw_motor_power)
