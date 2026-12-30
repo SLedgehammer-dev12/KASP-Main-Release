@@ -193,7 +193,8 @@ def test_flange_classes_follow_line_design_pressure():
 def test_flange_class_above_fixed_labels_and_table_top():
     res = station(p_in=110, p_out=250, pipe_material="API 5L X80")
     lines = res["station_piping"]["lines"]
-    assert lines["suction_header"]["flange_class"] == "CL900"  # 126.5 bar, was CL600
+    assert lines["mainline_inlet"]["flange_class"] == "CL900"  # 126.5 bar, was CL600
+    assert lines["suction_header"]["flange_class"] == "CL1500"  # settle-out 187.8 bar
     assert lines["unit_discharge_header"]["flange_class"] == "CL2500"  # 287.5 bar, was CL900
 
     res = station(p_in=200, p_out=420, pipe_material="API 5L X80")
@@ -208,3 +209,39 @@ def test_flange_class_covers_user_psv_set_pressure():
     lines = station(psv_set_pressure_bar=120)["station_piping"]["lines"]
     assert lines["discharge_header"]["flange_class"] == "CL900"
     assert lines["suction_header"]["flange_class"] == "CL600"
+
+
+SUCTION_SIDE = {
+    "suction_header", "cyclone_branch", "cyclone_outlet_branch", "filter_branch",
+    "filter_outlet_branch", "comp_suction_header", "comp_suction_branch",
+}
+
+
+def test_suction_flanges_cover_settle_out_pressure():
+    # 40 -> 75 bar: 50 bar design alone gives CL300 (51.1 bar); settle-out is (75*50 + 40*40)/90 = 59.4 bar.
+    res = station(p_in=40)
+    lines = res["station_piping"]["lines"]
+    assert lines["suction_header"]["design_pressure_bar"] == pytest.approx(50.0)
+    assert {key: lines[key]["flange_class"] for key in SUCTION_SIDE} == dict.fromkeys(SUCTION_SIDE, "CL600")
+    assert res["pid_topology"]["pressure_classes"]["suction"] == "CL600"
+    # Upstream of the station isolation valve the trapped gas cannot reach the line.
+    assert lines["mainline_inlet"]["flange_class"] == "CL300"
+    notes = [w for w in res["warnings"] if w.startswith("Flanş Sınıfı")]
+    assert len(notes) == 1
+    assert "59.4 bar" in notes[0] and "tahmini" in notes[0] and "L-102" in notes[0]
+
+
+def test_settle_out_uses_entered_volumes():
+    # (75*5 + 40*200)/205 = 40.9 bar, below the design pressure: no change, no note.
+    res = station(p_in=40, esd_hp_volume_m3=5, esd_lp_volume_m3=200)
+    assert res["station_piping"]["lines"]["suction_header"]["flange_class"] == "CL300"
+    assert not [w for w in res["warnings"] if "denge" in w]
+
+
+def test_wall_that_cannot_hold_settle_out_is_warned_not_resized():
+    # 45 -> 75 bar: 61.7 bar * 508 / (2 * 6.31) = 248 MPa on L-102, limit 0.5 * 483 = 241.5 MPa.
+    res = station()
+    warning = next(w for w in res["warnings"] if "denge" in w and "et kalınlığı" in w)
+    assert "61.7 bar" in warning and "L-102" in warning
+    assert "L-103" not in warning  # 14" line: 174 MPa
+    assert res["station_piping"]["lines"]["suction_header"]["wall_thickness_mm"] == 6.35

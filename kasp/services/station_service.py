@@ -1050,15 +1050,18 @@ def _assign_flange_classes(
     p_lines: Dict[str, Dict[str, Any]],
     p_in_bar: float,
     psv_set_bar_a: float,
+    settle_out_bar: float,
 ) -> List[str]:
     """Set `flange_class` on every line from its design pressure and temperature (screening).
 
     Lines above suction pressure are protected by the discharge PSV, so its set pressure must be covered too.
+    Suction lines inside the station isolation valves must also hold the settle-out pressure after a trip.
     """
     from kasp.integrations.api5l.vendor.database import is_stainless_grade
     from kasp.integrations.control_valve.vendor.valve_selection import derated_mawp_bar, recommend_pressure_class
 
     warnings: List[str] = []
+    settle_out_tags: List[str] = []
     for line in p_lines.values():
         p_bar, t_c = float(line["design_pressure_bar"]), float(line["temp_c"])
         if float(line["pressure_bar"]) > p_in_bar:
@@ -1066,6 +1069,11 @@ def _assign_flange_classes(
         # Group 2.2 is rated lower than carbon steel, so it is the safe side for every stainless grade.
         material_group = "CF8M" if is_stainless_grade(line["pipe_material"]) else "WCB"
         flange_class = recommend_pressure_class(p_bar, t_c, material_group)
+        if _sees_settle_out(line) and settle_out_bar > p_bar:
+            p_bar, design_class = settle_out_bar, flange_class
+            flange_class = recommend_pressure_class(p_bar, t_c, material_group)
+            if flange_class != design_class:
+                settle_out_tags.append(line["tag"])
         if derated_mawp_bar(flange_class, t_c, material_group) < p_bar:
             warnings.append(
                 f"{line['tag']}: {p_bar:.1f} bar / {t_c:.0f} °C tasarım koşulu en yüksek flanş sınıfı "
@@ -1073,7 +1081,42 @@ def _assign_flange_classes(
             )
             flange_class = None
         line["flange_class"] = flange_class
+    if settle_out_tags:
+        warnings.append(
+            f"{', '.join(settle_out_tags)}: sınıfı tasarım basıncı değil, tahmini denge (settle-out) basıncı "
+            f"{settle_out_bar:.1f} bar(a) belirledi (ESD hacimlerinden)."
+        )
     return warnings
+
+
+def _sees_settle_out(line: Dict[str, Any]) -> bool:
+    return line.get("parent_header") == "station_suction_header"
+
+
+def _check_walls_at_settle_out(p_lines: Dict[str, Dict[str, Any]], settle_out_bar: float) -> List[str]:
+    """Repeat the B31.8 hoop check of the suction-side lines at the settle-out pressure."""
+    from kasp.core.station_piping_compliance import evaluate_b313_b318_stress
+
+    failing = [
+        line["tag"]
+        for line in p_lines.values()
+        if _sees_settle_out(line) and not evaluate_b313_b318_stress(
+            segments=[{
+                "p_design_bar": settle_out_bar,
+                "od_mm": line["od_mm"],
+                "wall_thickness_mm": line["wall_thickness_mm"],
+                "minimum_standard_thickness_mm": line["standard_recommendation"]["minimum_standard_thickness_mm"],
+            }],
+            pipe_material=line["pipe_material"],
+            design_factor_F=line["design_factor_F"],
+        )["b318_compliant"]
+    ]
+    if not failing:
+        return []
+    return [
+        f"{', '.join(failing)}: seçilen et kalınlığı tahmini denge (settle-out) basıncında {settle_out_bar:.1f} bar(a) "
+        "B31.8 çember gerilmesi sınırını aşıyor; boru otomatik kalınlaştırılmadı, et kalınlığını gözden geçirin."
+    ]
 
 
 def _flange_label(flange_class: Optional[str]) -> str:
@@ -2135,12 +2178,6 @@ def calculate_station_process_model(
         discharge_equiv_length_m=discharge_equiv_length_m,
     )
     p_lines = station_piping["lines"]
-    flange_warnings = _assign_flange_classes(p_lines, p_in, psv_set_pressure_bar + p_atm_bar)
-    receiver_class = _flange_label(p_lines["mainline_inlet"]["flange_class"])
-    launcher_class = _flange_label(p_lines["mainline_outlet"]["flange_class"])
-    cooler_nozzle_class = _flange_label(p_lines["cooler_bay_inlet_header"]["flange_class"])
-    pig_receiver_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {receiver_class}"
-    pig_launcher_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {launcher_class}"
 
     # 10b. Emergency Shutdown & Depressurization (ESD / BDV) Sizing:
     # HP blowdown uses user `esd_hp_volume_m3` at Compressor Outlet Pressure (`p_out`)
@@ -2157,6 +2194,14 @@ def calculate_station_process_model(
     esd_lp_user_override = _has_explicit_value(inputs, "esd_lp_volume_m3")
     esd_hp_volume_m3 = _read_number(inputs, "esd_hp_volume_m3", 50.0, "Yüksek basınç boşaltma hacmi (m³)", 0.5)
     esd_lp_volume_m3 = _read_number(inputs, "esd_lp_volume_m3", 40.0, "Düşük basınç boşaltma hacmi (m³)", 0.5)
+    settle_out_bar = (p_out * esd_hp_volume_m3 + p_in * esd_lp_volume_m3) / (esd_hp_volume_m3 + esd_lp_volume_m3)
+    flange_warnings = _assign_flange_classes(p_lines, p_in, psv_set_pressure_bar + p_atm_bar, settle_out_bar)
+    settle_out_wall_warnings = _check_walls_at_settle_out(p_lines, settle_out_bar)
+    receiver_class = _flange_label(p_lines["mainline_inlet"]["flange_class"])
+    launcher_class = _flange_label(p_lines["mainline_outlet"]["flange_class"])
+    cooler_nozzle_class = _flange_label(p_lines["cooler_bay_inlet_header"]["flange_class"])
+    pig_receiver_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {receiver_class}"
+    pig_launcher_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {launcher_class}"
     esd_allowable_dp_bar = _read_number(inputs, "esd_allowable_dp_bar", 0.5, "ESD izin verilen basınç kaybı (bar)", 0.05)
     esd_valve_type = str(inputs.get("esd_valve_type") or "full_bore_ball").strip().lower()
     if esd_valve_type not in ("full_bore_ball", "ball", "butterfly", "gate"):
@@ -2342,6 +2387,7 @@ def calculate_station_process_model(
     _add_warnings("ESD", esd_warnings)
     _add_warnings("Yardımcı Tesisler", station_utilities.get("warnings", []))
     _add_warnings("Boru Ağı", station_piping.get("warnings", []))
+    _add_warnings("Boru Ağı", settle_out_wall_warnings)
     _add_warnings("Flanş Sınıfı", flange_warnings)
 
     # 11. Pipe Flow Vectors (Dynamic speed factors scaled by actual flow velocities)
