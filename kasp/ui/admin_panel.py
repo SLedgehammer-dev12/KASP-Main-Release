@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
 )
+from kasp.core.user_manager import LAST_ADMIN_ERROR
 from kasp.i18n import tr
 from kasp.security import Session
 
@@ -173,8 +174,9 @@ class AdminPanelDialog(QDialog):
                 updates["full_name"] = data["full_name"]
             if "email" in data:
                 updates["email"] = data["email"]
-            if updates:
-                self._user_manager.update_user(user_id, **updates)
+            if updates and not self._user_manager.update_user(user_id, **updates):
+                message = LAST_ADMIN_ERROR if self._user_manager.is_last_admin(user_id) else "Kullanıcı güncellenemedi."
+                QMessageBox.warning(self, tr("Hata"), tr(message))
             if data.get("password"):
                 ok, err = self._user_manager.admin_reset_password(user_id, data["password"])
                 if err:

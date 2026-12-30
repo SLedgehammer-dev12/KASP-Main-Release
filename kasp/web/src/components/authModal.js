@@ -4,7 +4,8 @@
  */
 
 import { icon } from "../../vendor/icons.js";
-import { authStore, loginUser } from "../store/authStore.js";
+import { t } from "../i18n/locales.js";
+import { checkSession, loginUser } from "../store/authStore.js";
 import { uiStore, closeModal, showToast } from "../store/uiStore.js";
 import { api } from "../api/client.js";
 
@@ -20,14 +21,38 @@ function escapeHtml(str) {
 
 export function renderAuthModal(container) {
   const ui = uiStore.getState();
-  let mode = "login"; // login, changePassword, recoveryQuestion, recoveryKey
+  let mode = "login"; // login, setup, changePassword, recoveryQuestion, recoveryKey
   let recoveryUsername = "";
   let recoveryQuestionText = "";
 
   function render() {
     let contentHtml = "";
 
-    if (mode === "login") {
+    if (mode === "setup") {
+      const lang = ui.lang;
+      contentHtml = `
+        <div class="modal-dialog">
+          <div class="modal-header">
+            <div class="modal-title">${icon("lock", 18, "text-primary")} <span>${t("setup_title", lang)}</span></div>
+            <button class="btn btn-sm btn-icon" id="btn-modal-close">${icon("x", 14)}</button>
+          </div>
+          <div class="modal-body">
+            <form id="form-setup" style="display: flex; flex-direction: column; gap: 12px;">
+              <p>${t("setup_intro", lang)}</p>
+              <div class="form-group">
+                <label class="form-label" for="setup-pass">${t("setup_password", lang)}</label>
+                <input type="password" id="setup-pass" class="form-input" autocomplete="new-password" required autofocus />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="setup-pass2">${t("setup_password_again", lang)}</label>
+                <input type="password" id="setup-pass2" class="form-input" autocomplete="new-password" required />
+              </div>
+              <button type="submit" class="btn btn-primary">${t("setup_submit", lang)}</button>
+            </form>
+          </div>
+        </div>
+      `;
+    } else if (mode === "login") {
       contentHtml = `
         <div class="modal-dialog">
           <div class="modal-header">
@@ -151,6 +176,38 @@ export function renderAuthModal(container) {
 
     container.querySelector("#btn-modal-close")?.addEventListener("click", closeModal);
 
+    container.querySelector("#form-setup")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const password = container.querySelector("#setup-pass").value;
+      if (password !== container.querySelector("#setup-pass2").value) {
+        showToast(t("setup_mismatch", ui.lang), "danger");
+        return;
+      }
+      try {
+        const { username } = await api.post("/api/v1/auth/setup", { password });
+        await loginUser(username, password);
+        showToast(t("setup_done", ui.lang));
+        closeModal();
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    });
+
+    container.querySelector("#form-change-pw")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api.post("/api/v1/auth/change-password", {
+          old_password: container.querySelector("#old-pass").value,
+          new_password: container.querySelector("#new-pass").value,
+        });
+        await checkSession();
+        showToast(res.message);
+        closeModal();
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    });
+
     // Login form
     container.querySelector("#form-login")?.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -237,4 +294,11 @@ export function renderAuthModal(container) {
   }
 
   render();
+  api.get("/api/v1/auth/setup").then(({ needed }) => {
+    // Yanıt gelene kadar pencere kapatılmış olabilir.
+    if (needed && mode === "login" && container.querySelector("#form-login")) {
+      mode = "setup";
+      render();
+    }
+  }).catch(() => {});
 }

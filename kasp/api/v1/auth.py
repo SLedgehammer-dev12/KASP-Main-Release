@@ -13,9 +13,10 @@ from kasp.api.auth import (
     get_db,
     get_session_id_from_request,
     get_user_manager,
+    public_user,
     session_store,
 )
-from kasp.core.user_manager import UserManager
+from kasp.core.user_manager import UserManager, create_first_admin
 from kasp.data.database import UnitDatabase
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,33 @@ class SetSecurityQuestionRequest(BaseModel):
     answer: str
 
 
+class SetupRequest(BaseModel):
+    password: str
+
+
+def _is_local(request: Request) -> bool:
+    return request.client is not None and request.client.host in ("127.0.0.1", "::1")
+
+
+@router.get("/setup")
+async def setup_status(request: Request, db: UnitDatabase = Depends(get_db)):
+    """İlk yönetici henüz yoksa ve istek bu bilgisayardan geliyorsa kurulum gerekir."""
+    return {"needed": _is_local(request) and db._is_users_table_empty()}
+
+
+@router.post("/setup")
+async def setup_first_admin(req: SetupRequest, request: Request, db: UnitDatabase = Depends(get_db)):
+    """Boş kurulumda ilk yöneticiyi ('admin') oluşturur."""
+    if not _is_local(request):
+        raise HTTPException(status_code=403, detail="İlk yönetici yalnızca KASP'ın çalıştığı bilgisayardan oluşturulabilir.")
+    if not db._is_users_table_empty():
+        raise HTTPException(status_code=409, detail="Yönetici hesabı zaten var.")
+    err = create_first_admin(db, req.password)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    return {"username": "admin"}
+
+
 @router.post("/login")
 async def login(
     creds: LoginRequest,
@@ -80,20 +108,9 @@ async def login(
     # Başarılı giriş
     db.record_auth_attempt(username, success=True)
 
-    user_dict = {
-        "id": user.id,
-        "username": user.username,
-        "role": user.role,
-        "full_name": user.full_name,
-        "email": user.email,
-        "is_active": user.is_active,
-        "must_change_password": user.must_change_password,
-        "security_question": user.security_question,
-        "has_security_answer": user.has_security_answer,
-        "has_recovery_key": user.has_recovery_key,
-    }
-
-    session_id, csrf_token = session_store.create_session(user_dict)
+    user_dict = public_user(user)
+    password_hash = db.get_user_by_id(user.id)["password_hash"]
+    session_id, csrf_token = session_store.create_session(user.id, password_hash)
 
     # HttpOnly Cookie tanımla
     response.set_cookie(
@@ -145,14 +162,17 @@ async def change_password(
     req: ChangePasswordRequest,
     user: dict = Depends(get_current_user),
     user_mgr: UserManager = Depends(get_user_manager),
+    session_id: Optional[str] = Depends(get_session_id_from_request),
 ):
-    """Oturum açmış kullanıcının şifresini değiştirir."""
+    """Oturum açmış kullanıcının şifresini değiştirir; diğer oturumları kapanır."""
     ok, err = user_mgr.change_password(user["id"], req.old_password, req.new_password)
     if not ok:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err or "Şifre değiştirilemedi.")
     
-    # Kullanıcı durumunu güncelle
-    user["must_change_password"] = False
+    # Bu oturum yeni şifreyle sürer; eski özeti taşıyan diğer oturumlar kapanır.
+    session = session_store.get_session(session_id)
+    if session:
+        session["password_hash"] = user_mgr.db.get_user_by_id(user["id"])["password_hash"]
     return {"message": "Şifreniz başarıyla güncellendi."}
 
 
@@ -206,8 +226,6 @@ async def set_security_question(
     ok, err = user_mgr.set_security_question(user["id"], req.question, req.answer)
     if not ok:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err or "Güvenlik sorusu ayarlanamadı.")
-    user["security_question"] = req.question
-    user["has_security_answer"] = True
     return {"message": "Güvenlik sorusu başarıyla kaydedildi."}
 
 
@@ -220,7 +238,6 @@ async def generate_recovery_key_route(
     raw_key, err = user_mgr.generate_and_save_recovery_key(user["id"])
     if err or not raw_key:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err or "Anahtar üretilemedi.")
-    user["has_recovery_key"] = True
     return {
         "recovery_key": raw_key,
         "message": "Kurtarma anahtarınızı güvenli bir yerde saklayın. Bu anahtar bir daha görüntülenemez."

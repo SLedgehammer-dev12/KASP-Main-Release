@@ -11,6 +11,8 @@ from release_metadata import APP_VERSION, RELEASE_TAG
 ALL_LOGS_LABEL = "ALL LOGS"
 
 _EXACT_TRANSLATIONS = {
+    "Son etkin yönetici silinemez, pasife alınamaz veya rolü değiştirilemez.": "The last active administrator cannot be deleted, deactivated or given another role.",
+    "Kullanıcı güncellenemedi.": "The user could not be updated.",
     f"KASP v{APP_VERSION} - Termodinamik Analiz": f"KASP v{APP_VERSION} - Thermodynamic Analysis",
     f"KASP v{APP_VERSION} Hakkında": f"About KASP v{APP_VERSION}",
     "KASP Güncelleme Notları": "KASP Release Notes",

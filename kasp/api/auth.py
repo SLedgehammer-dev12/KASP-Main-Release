@@ -14,7 +14,7 @@ from typing import Callable, Dict, Optional, Tuple
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from kasp.core.user_manager import UserManager
+from kasp.core.user_manager import User, UserManager, user_from_dict
 from kasp.data.database import UnitDatabase
 from kasp.security import PermissionManager
 
@@ -27,6 +27,22 @@ SESSION_MAX_LIFETIME = 24 * 3600       # Maksimum 24 saat oturum süresi
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def public_user(user: User) -> dict:
+    """İstemciye gönderilen kullanıcı alanları."""
+    return {
+        "id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "full_name": user.full_name,
+        "email": user.email,
+        "is_active": user.is_active,
+        "must_change_password": user.must_change_password,
+        "security_question": user.security_question,
+        "has_security_answer": user.has_security_answer,
+        "has_recovery_key": user.has_recovery_key,
+    }
+
+
 class WebSessionStore:
     """Bellek içi iş parçacığı güvenli (thread-safe) oturum yöneticisi."""
 
@@ -34,7 +50,7 @@ class WebSessionStore:
         self._sessions: Dict[str, dict] = {}
         self._lock = threading.Lock()
 
-    def create_session(self, user_dict: dict) -> Tuple[str, str]:
+    def create_session(self, user_id: int, password_hash: str) -> Tuple[str, str]:
         """Yeni oturum oluşturur. (session_id, csrf_token) döner."""
         session_id = secrets.token_urlsafe(32)
         csrf_token = secrets.token_hex(32)
@@ -47,7 +63,8 @@ class WebSessionStore:
             self._sessions[session_id] = {
                 "session_id": session_id,
                 "csrf_token": csrf_token,
-                "user": user_dict,
+                "user_id": user_id,
+                "password_hash": password_hash,
                 "created_at": now,
                 "last_active": now,
             }
@@ -138,22 +155,36 @@ def get_session_id_from_request(
     return None
 
 
+def _session_user(session_id: str, db: UnitDatabase) -> Optional[dict]:
+    """Oturumun kullanıcısını veritabanından okur; rol ve hesap durumu her istekte günceldir.
+
+    Hesap pasifse veya şifre oturum açıldıktan sonra değiştiyse oturumu kapatır.
+    """
+    session = session_store.get_session(session_id)
+    if not session:
+        return None
+    row = db.get_user_by_id(session["user_id"])
+    if not row:
+        return None
+    if not row["is_active"] or row["password_hash"] != session["password_hash"]:
+        session_store.delete_session(session_id)
+        return None
+    return public_user(user_from_dict(row))
+
+
 async def get_current_user_optional(
-    request: Request,
     session_id: Optional[str] = Depends(get_session_id_from_request),
+    db: UnitDatabase = Depends(get_db),
 ) -> Optional[dict]:
     """Geçerli oturum kullanıcısını döner veya None (zorunlu değil)."""
     if not session_id:
         return None
-    session_data = session_store.get_session(session_id)
-    if not session_data:
-        return None
-    return session_data.get("user")
+    return _session_user(session_id, db)
 
 
 async def get_current_user(
-    request: Request,
     session_id: Optional[str] = Depends(get_session_id_from_request),
+    db: UnitDatabase = Depends(get_db),
 ) -> dict:
     """Geçerli oturum kullanıcısını döner. Oturum yoksa 401 Unauthorized üretir."""
     if not session_id:
@@ -162,14 +193,14 @@ async def get_current_user(
             detail="Oturum açmanız gerekmektedir (kasp_session çerezi veya Bearer token eksik).",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    session_data = session_store.get_session(session_id)
-    if not session_data:
+    user = _session_user(session_id, db)
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Oturum süresi dolmuş veya geçersiz.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return session_data["user"]
+    return user
 
 
 async def require_active_user(user: dict = Depends(get_current_user)) -> dict:
