@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 import logging
 import re
 from kasp.security import (
+    PermissionManager,
     check_lockout,
     generate_initial_admin_password,
     generate_recovery_key,
@@ -16,6 +17,8 @@ from kasp.security import (
 logger = logging.getLogger(__name__)
 
 _DUMMY_HASH = hash_password("kasp-dummy-timing-guard")
+
+LAST_ADMIN_ERROR = "Son etkin yönetici silinemez, pasife alınamaz veya rolü değiştirilemez."
 
 DEFAULT_SECURITY_QUESTIONS = [
     "İlk evcil hayvanınızın adı nedir?",
@@ -89,6 +92,20 @@ def ensure_initial_admin(db) -> str | None:
     return password
 
 
+def create_first_admin(db, password: str) -> str | None:
+    """Boş kurulumda, şifresini kullanıcının seçtiği ilk yöneticiyi oluşturur. Hata mesajı veya None döner."""
+    pw_error = validate_password_policy(password)
+    if pw_error:
+        return pw_error
+    password_hash = hash_password(password)
+    db.create_default_admin(password_hash)
+    admin = db.get_user_by_username("admin")
+    if not admin or admin["password_hash"] != password_hash:
+        return "İlk yönetici oluşturulamadı."
+    db.update_user(admin["id"], must_change_password=0)
+    return None
+
+
 class UserManager:
     def __init__(self, db):
         self.db = db
@@ -129,6 +146,8 @@ class UserManager:
         pw_error = validate_password_policy(password)
         if pw_error:
             return None, pw_error
+        if role not in PermissionManager.ROLES:
+            return None, "Geçersiz kullanıcı rolü."
         if self.db.get_user_by_username(clean_user):
             return None, f"'{clean_user}' kullanici adi zaten kayitli."
         password_hash = hash_password(password)
@@ -151,7 +170,19 @@ class UserManager:
             has_recovery_key=bool(u.get("recovery_key_hash")),
         ) for u in users]
 
+    def is_last_admin(self, user_id) -> bool:
+        """Kullanıcı, sistemde kalan tek etkin yönetici mi?"""
+        admins = [u["id"] for u in self.db.get_all_users()
+                  if u.get("role") == "admin" and u.get("is_active", 1)]
+        return admins == [user_id]
+
     def update_user(self, user_id, **kwargs):
+        if kwargs.get("role", "admin") not in PermissionManager.ROLES:
+            return False
+        loses_admin = kwargs.get("role", "admin") != "admin" or not kwargs.get("is_active", 1)
+        if loses_admin and self.is_last_admin(user_id):
+            logger.warning(LAST_ADMIN_ERROR)
+            return False
         return self.db.update_user(user_id, **kwargs)
 
     def change_password(self, user_id, old_password, new_password):
@@ -165,7 +196,7 @@ class UserManager:
         if pw_error:
             return False, pw_error
         new_hash = hash_password(new_password)
-        ok = self.db.update_user(user_id, password_hash=new_hash)
+        ok = self.db.update_user(user_id, password_hash=new_hash, must_change_password=0)
         if ok:
             self.db.delete_user_remember_tokens(user_id)
         return ok, None
@@ -181,6 +212,9 @@ class UserManager:
         return ok, (None if ok else "Şifre sıfırlanamadı.")
 
     def delete_user(self, user_id):
+        if self.is_last_admin(user_id):
+            logger.warning(LAST_ADMIN_ERROR)
+            return False
         return self.db.delete_user(user_id)
 
     def toggle_user_active(self, user_id):
@@ -189,7 +223,7 @@ class UserManager:
         if not target:
             return False
         new_state = 0 if target.get("is_active", 1) else 1
-        return self.db.update_user(user_id, is_active=new_state)
+        return self.update_user(user_id, is_active=new_state)
 
     def set_security_question(self, user_id: int, question: str, answer: str) -> tuple[bool, str | None]:
         """Kullanıcı için güvenlik sorusu ve hashlenmiş cevabı kaydeder."""

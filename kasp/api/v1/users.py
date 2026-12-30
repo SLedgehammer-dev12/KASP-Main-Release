@@ -8,9 +8,8 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
 
-from kasp.api.auth import get_db, get_user_manager, require_permission
-from kasp.core.user_manager import UserManager
-from kasp.data.database import UnitDatabase
+from kasp.api.auth import get_user_manager, require_permission
+from kasp.core.user_manager import LAST_ADMIN_ERROR, UserManager
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +95,7 @@ async def create_user(
 async def update_user(
     user_id: int,
     req: UserUpdateRequest,
-    db: UnitDatabase = Depends(get_db),
+    user_mgr: UserManager = Depends(get_user_manager),
     current_admin: dict = Depends(require_permission("manage_users")),
 ):
     """Kullanıcı bilgilerini ve rolünü günceller (Yalnızca yöneticiler)."""
@@ -118,9 +117,9 @@ async def update_user(
     if not updates:
         raise HTTPException(status_code=400, detail="Güncellenecek alan belirtilmedi.")
 
-    ok = db.update_user(user_id, **updates)
-    if not ok:
-        raise HTTPException(status_code=400, detail="Kullanıcı güncellenemedi veya bulunamadı.")
+    if not user_mgr.update_user(user_id, **updates):
+        detail = LAST_ADMIN_ERROR if user_mgr.is_last_admin(user_id) else "Kullanıcı güncellenemedi veya bulunamadı."
+        raise HTTPException(status_code=400, detail=detail)
 
     return {"message": "Kullanıcı başarıyla güncellendi."}
 
@@ -135,9 +134,8 @@ async def delete_user(
     if current_admin["id"] == user_id:
         raise HTTPException(status_code=400, detail="Kendi hesabınızı silemezsiniz.")
 
-    ok, err = user_mgr.delete_user(user_id)
-    if not ok:
-        raise HTTPException(status_code=400, detail=err or "Kullanıcı silinemedi.")
+    if not user_mgr.delete_user(user_id):
+        raise HTTPException(status_code=400, detail="Kullanıcı silinemedi veya bulunamadı.")
 
     return {"message": "Kullanıcı başarıyla silindi."}
 
