@@ -729,34 +729,9 @@ export function renderStationTab(container) {
       btn.textContent = t("btn_calculating", uiStore.getState().lang);
       if (detail) detail.innerHTML = `<div style="font-size:11px;color:var(--color-text-secondary);">API 661 detaylı tasarım çalışıyor...</div>`;
       try {
-        const inputs = projectStore.getState().inputs;
-        const dischargeNode = (stationData.nodes || []).find(n => n.id === "N05_COMPRESSOR_DISCHARGE") || stationData.nodes?.[4] || {};
-        const eosLower = String(inputs.eos_model || "pr").toLowerCase();
-        // Same mapping as the station service
-        const acEos = { pr: "PR", srk: "SRK" }[eosLower] || "HEOS";
-        const acObj = stationData.equipment_sizing?.air_coolers || {};
-        const airInC = Number.isFinite(Number(acObj.air_inlet_temp_c))
-          ? Number(acObj.air_inlet_temp_c)
-          : Number(inputs.ambient_temp ?? 15.0);
-        const airOutC = Number.isFinite(Number(acObj.air_outlet_temp_c))
-          ? Number(acObj.air_outlet_temp_c)
-          : airInC + 15.0;
-        const payload = {
-          composition: inputs.gas_comp,
-          eos: acEos,
-          mass_flow_kgs: stationInputs.mass_flow,
-          p_in_bar: stationInputs.p_out,
-          p_out_bar: Math.max(1.0, stationInputs.p_out - (acObj.pressure_drop_bar || 0.4)),
-          t_in_c: acObj.inlet_temp_c ?? dischargeNode.temp_c ?? 80.0,
-          t_out_c: acObj.outlet_temp_c ?? 45.0,
-          air_in_c: airInC,
-          air_out_c: airOutC,
-          bay_count: acObj.bay_count ?? 1,
-          geometry: { n_fans: acObj.fans_per_bay ?? 2, tube_thickness: acObj.tube_bundle?.tube_wall_m ?? 0.00277 },
-          ambient_pressure: inputs.ambient_pressure,
-          altitude: inputs.altitude,
-          auto_size: true,
-        };
+        // The same case and geometry as the station estimate, so both show the same cooler.
+        const payload = stationData.equipment_sizing?.air_coolers?.design_payload;
+        if (!payload) throw new Error(t("cooler_no_payload", uiStore.getState().lang));
         const res = await api.post("/api/v1/modules/air_cooler/calculate", { payload });
         setModuleResult("air_cooler", res);
         // Its gas ΔP and outlet now govern the station; the refresh also redraws this drawer.
@@ -1833,7 +1808,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           <tr><td>Maks. Gaz Çıkış Sınırı / Gerçek Çıkış</td><td>${eq.air_coolers.requested_max_outlet_temp_c ?? eq.air_coolers.outlet_temp_c}°C → <b>${eq.air_coolers.outlet_temp_c}°C</b></td></tr>
           <tr><td>Soğutma Havası Giriş / Çıkış</td><td>${eq.air_coolers.air_inlet_temp_c ?? 15}°C → ${eq.air_coolers.air_outlet_temp_c ?? 30}°C</td></tr>
           <tr><td>Fan Modülü &amp; Tahrik</td><td>${eq.air_coolers.total_fans} Adet Forced-Draft VFD (IEEE 519 · ≥%95 Verim · ≤${eq.air_coolers.max_fan_tip_speed_ms ?? 50} m/s · ≤${eq.air_coolers.fan_motor_max_kw ?? 29.8} kW)</td></tr>
-          <tr><td>Dinamik Tüp Demeti ΔP (${escapeHtml(t(eq.air_coolers.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", lang))})</td><td><b>${eq.air_coolers.pressure_drop_bar} bar</b> (İzin ≤${eq.air_coolers.tube_bundle?.allowable_dp_bar ?? 0.50} bar · v=${eq.air_coolers.tube_bundle?.tube_velocity_ms ?? "-"} m/s · 12 BWG)</td></tr>
+          <tr><td>Dinamik Tüp Demeti ΔP (${escapeHtml(t(eq.air_coolers.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", lang))})</td><td><b>${eq.air_coolers.pressure_drop_bar} bar</b> (İzin ≤${eq.air_coolers.tube_bundle?.allowable_dp_bar ?? 0.50} bar · v=${eq.air_coolers.tube_bundle?.tube_velocity_ms ?? "-"} m/s · ${eq.air_coolers.tube_bundle?.tube_rows ?? 4} sıra × ${eq.air_coolers.tube_bundle?.tubes_per_row ?? "-"} tüp · 12 BWG)</td></tr>
           <tr><td>Güvenlik &amp; Güneşlik</td><td>Murphy Titreşim Stop · 2.0 mm Ekstrüde Alüminyum Panjur · Kilitli Manuel İzolasyon + 1" Vent/Drenaj</td></tr>
           ${eq.air_coolers.cooler_bypass_valve_sizing ? `<tr><td>TCV Boyut</td><td>${escapeHtml(eq.air_coolers.cooler_bypass_valve_sizing.valve_inch)} • Cv ${Number(eq.air_coolers.cooler_bypass_valve_sizing.required_cv).toFixed(1)}</td></tr>` : ''}
         </table>

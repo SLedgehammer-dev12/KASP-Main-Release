@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from kasp.core.constants import normalize_component
 from kasp.core.performance_corrections import site_ambient_pressure_pa
@@ -102,6 +102,9 @@ def _cooler_composition(composition: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     return result
 
 
+MAX_BAY_COUNT = 16  # largest cooler group of the station model
+
+
 class AirCoolerAdapter:
     manifest = ModuleManifest(
         id="air_cooler",
@@ -132,16 +135,20 @@ class AirCoolerAdapter:
             "geometry": "Optional dict overriding DEFAULT_GEOMETRY",
         }
 
-    def _run_once(self, composition, payload, geometry, bay_count, p_atm_pa):
-        cooler_comp = _cooler_composition(composition)
+    @staticmethod
+    def build_cooler(payload: Dict[str, Any]) -> AirFinnedGasCooler:
+        """Gas model of a payload. It caches gas properties, so reuse it (in one thread) to compare geometries."""
+        cooler_comp = _cooler_composition(payload.get("composition") or {})
         if not cooler_comp:
             raise ValueError("Air cooler için geçerli gaz kompozisyonu gerekli.")
-        cooler = AirFinnedGasCooler(
+        return AirFinnedGasCooler(
             cooler_comp,
             engine=str(payload.get("engine", "CoolProp")),
             eos=str(payload.get("eos", "HEOS")),
             raw_p_unit=str(payload.get("p_unit", "bar(a)")),
         )
+
+    def _run_once(self, cooler, payload, geometry, bay_count, p_atm_pa):
         p_in = _f(payload.get("p_in_bar"), 60.0)
         p_out = _f(payload.get("p_out_bar"), max(0.1, p_in - 0.4))
         t_in = _f(payload.get("t_in_c"), 84.4)
@@ -151,6 +158,11 @@ class AirCoolerAdapter:
         if air_out <= air_in:
             raise ValueError(
                 f"Hava çıkış sıcaklığı ({air_out:g} °C) hava giriş sıcaklığından ({air_in:g} °C) yüksek olmalıdır."
+            )
+        if cooler._h_at_pt(p_in * 1e5, t_in + 273.15) <= cooler._h_at_pt(p_out * 1e5, t_out + 273.15):
+            raise ValueError(
+                f"Soğutucuda gazdan ısı çekilmiyor: {p_out:g} bar ve {t_out:g} °C çıkışta gaz entalpisi girişteki "
+                "değerin altına inmiyor. Çıkış basıncını (basınç kaybını, bay sayısını) ve çıkış sıcaklığını kontrol edin."
             )
         result = cooler.hesapla_detayli_dizayn(
             _f(payload.get("mass_flow_kgs"), 12.0) / bay_count,
@@ -166,8 +178,8 @@ class AirCoolerAdapter:
         )
         return result
 
-    def calculate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        composition = payload.get("composition") or {}
+    def calculate(self, payload: Dict[str, Any], cooler: Optional[AirFinnedGasCooler] = None) -> Dict[str, Any]:
+        cooler = cooler or self.build_cooler(payload)
         geometry = dict(DEFAULT_GEOMETRY)
         geometry.update(payload.get("geometry") or {})
         warnings: List[str] = []
@@ -186,7 +198,7 @@ class AirCoolerAdapter:
 
         while True:
             attempts += 1
-            result = self._run_once(composition, payload, geometry, bay_count, p_atm_pa)
+            result = self._run_once(cooler, payload, geometry, bay_count, p_atm_pa)
             result["_geometry"] = dict(geometry)
             best = result
             overdesign = float(result.get("overdesign_pct") or 0.0)
@@ -217,10 +229,15 @@ class AirCoolerAdapter:
 
         design_ok = overdesign >= min_overdesign and gas_dp <= max_dp
         if not design_ok:
+            remedy = (
+                "Bay veya tüp sırası sayısını artırın."
+                if bay_count < MAX_BAY_COUNT
+                else "Paralel ikinci bir soğutucu grubu ekleyin veya izin verilen çıkış sıcaklığını yükseltin."
+            )
             warnings.insert(
                 0,
                 f"Detaylı hava soğutucu tasarımı başarısız: {bay_count} bay ile yüzey alanı veya gaz tarafı ΔP "
-                "koşulu sağlanamadı. Bay sayısını artırın.",
+                f"koşulu sağlanamadı. {remedy}",
             )
 
         def total(key):

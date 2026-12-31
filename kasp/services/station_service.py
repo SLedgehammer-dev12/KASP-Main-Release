@@ -14,6 +14,8 @@ Implements rigorous process engineering sizing for natural gas compressor statio
 
 import logging
 import math
+from bisect import bisect_left
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
 from kasp.core.constants import MOLAR_MASSES, R_UNIVERSAL_J_MOL_K, normalize_component
 from kasp.core.contracts import design_range_errors
@@ -852,6 +854,10 @@ def _size_compressor_auxiliaries(
 _COOLER_TUBE_WALL_M = 0.00277  # 12 BWG, Spec 5234
 _COOLER_MAX_TUBES_PER_ROW = 120
 _COOLER_MAX_BAYS = 16
+# Usual bundles have 4 to 6 rows. More rows see air that is already warm and need more fan pressure (screening limit).
+_COOLER_TUBE_ROWS = (4, 5, 6)
+_COOLER_MIN_OVERDESIGN_PCT = 5.0
+_COOLER_FAN_MOTOR_KW = 29.8
 
 
 def _matching_cooler_design(design: Any, case: Dict[str, float]) -> Optional[Dict[str, Any]]:
@@ -875,6 +881,7 @@ def _estimate_cooler_bundle_and_specs(
     heat_duty_mw: float,
     rho_gas_kgm3: float,
     mu_gas_pas: float,
+    tube_rows: int = _COOLER_TUBE_ROWS[0],
 ) -> Dict[str, Any]:
     """Compute Fin-Fan tube-bundle gas ΔP (Darcy-Haaland) and Spec 5234 / 4500 §5.14 / Özel §4.8.4 data."""
     bays = max(2, int(cooler_bays_count))
@@ -886,7 +893,6 @@ def _estimate_cooler_bundle_and_specs(
     tube_od_m = 0.0254
     tube_wall_m = _COOLER_TUBE_WALL_M
     tube_id_m = tube_od_m - 2.0 * tube_wall_m  # 19.86 mm ID
-    tube_rows = 4
     tube_passes = 2
     tube_length_m = 6.0
     path_length_m = tube_length_m * tube_passes
@@ -936,13 +942,14 @@ def _estimate_cooler_bundle_and_specs(
         "reynolds": round(reynolds, 0),
         "tubes_per_row": tubes_per_row,
         "tubes_per_bay": tubes_per_row * tube_rows,
+        "tube_rows": tube_rows,
         "tube_passes": tube_passes,
         "tube_length_m": tube_length_m,
         "tube_wall_bwg": "12 BWG",
         "draft_type": "Forced-Draft (API 661 / Spec 5234 §1.1.1)",
         "fan_blades_min": 4,
         "max_fan_tip_speed_ms": 50.0,
-        "fan_motor_max_kw": 29.8,
+        "fan_motor_max_kw": _COOLER_FAN_MOTOR_KW,
         "noise_limit_150m_dba": 55.0,
         "design_reference_ambient_c": 40.0,
         "max_design_gas_outlet_c": 45.0,
@@ -1869,6 +1876,85 @@ def calculate_station_process_model(
     )
     cooler_fans_per_bay = 2
 
+    # Fans move a fixed air volume, so the air mass flow falls with the site air pressure and the air gets warmer
+    air_rise_c = min(22.0, max(8.0, 0.45 * max(4.0, t_cooler_inlet_c - cooler_air_temp_c)))
+    air_rise_c /= min(1.0, p_atm_bar / 1.01325)
+    cooler_air_out_c = round(
+        min(max(cooler_air_temp_c + 1.5, t_cooler_inlet_c - 2.0), cooler_air_temp_c + air_rise_c), 1
+    )
+
+    def _cooler_payload(t_out_c: float, bays: int, rows: int, tubes: int) -> Dict[str, Any]:
+        return {
+            "composition": gas_comp,
+            "eos": {"pr": "PR", "srk": "SRK"}.get(eos_key, "HEOS"),
+            "mass_flow_kgs": mass_flow_kgs,
+            "p_in_bar": p_out,
+            "p_out_bar": p_cooler_out,
+            "t_in_c": t_cooler_inlet_c,
+            "t_out_c": t_out_c,
+            "air_in_c": round(cooler_air_temp_c, 1),
+            "air_out_c": cooler_air_out_c,
+            "bay_count": bays,
+            "geometry": {
+                "n_fans": cooler_fans_per_bay,
+                "tube_thickness": _COOLER_TUBE_WALL_M,
+                "tube_rows": rows,
+                "tubes_per_row": tubes,
+            },
+            "min_overdesign_pct": _COOLER_MIN_OVERDESIGN_PCT,
+            "ambient_pressure": site_ambient_pressure_pa(inputs) / 1000.0,
+            "auto_size": False,
+        }
+
+    cooler_gas_model: List[Any] = []
+
+    @lru_cache(maxsize=None)
+    def _rate_cooler(t_out_c: float, bays: int, rows: int, tubes: int = _COOLER_MAX_TUBES_PER_ROW) -> Dict[str, Any]:
+        """Detailed model of one geometry; the shared gas model makes every further geometry fast."""
+        from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
+
+        payload = _cooler_payload(t_out_c, bays, rows, tubes)
+        if not cooler_gas_model:
+            cooler_gas_model.append(AirCoolerAdapter.build_cooler(payload))
+        return AirCoolerAdapter().calculate(payload, cooler_gas_model[0])
+
+    def _fan_motor_kw(rating: Dict[str, Any]) -> float:
+        return float(rating["results"]["fan_power_kw"]) / (rating["results"]["bay_count"] * cooler_fans_per_bay)
+
+    def _cooler_options(t_out_c: float, bay_counts, fan_limit_kw: float = _COOLER_FAN_MOTOR_KW) -> List[tuple]:
+        """(bays x rows, rows, bays) for the fewest bays of each row count that meets area, gas ΔP and fan motor limit."""
+        def fits(bays: int, rows: int) -> bool:
+            rating = _rate_cooler(t_out_c, bays, rows)
+            return rating["results"]["design_ok"] and _fan_motor_kw(rating) <= fan_limit_kw
+
+        options = []
+        for rows in _COOLER_TUBE_ROWS:
+            index = bisect_left(bay_counts, True, key=lambda n: fits(n, rows))
+            if index < len(bay_counts):
+                options.append((bay_counts[index] * rows, rows, bay_counts[index]))
+        return options
+
+    def _area_share(rating: Dict[str, Any]) -> float:
+        """Required area with margin / installed area: up to 1 the outlet temperature is reached."""
+        return (1.0 + _COOLER_MIN_OVERDESIGN_PCT / 100.0) / (1.0 + float(rating["results"]["overdesign_pct"]) / 100.0)
+
+    def _achievable_outlet_c(t_wanted_c: float, bays: int, rows: int) -> float:
+        """Lowest outlet (0.1 °C steps) that the area reaches; stops when 98 % of the area is used."""
+        low, low_share = t_wanted_c, _area_share(_rate_cooler(t_wanted_c, bays, rows))
+        high, high_share, interpolate = t_cooler_inlet_c, 0.0, True
+        while high - low > 0.15:
+            fraction = (low_share - 0.99) / (low_share - high_share) if interpolate else 0.5
+            t_try = round(min(max(math.ceil((low + fraction * (high - low)) * 10.0) / 10.0, low + 0.1), high - 0.05), 1)
+            share = _area_share(_rate_cooler(t_try, bays, rows))
+            interpolate = not interpolate
+            if share > 1.0:
+                low, low_share = t_try, share
+            else:
+                high, high_share = t_try, share
+                if share >= 0.98:
+                    break
+        return high
+
     def _solve_cooler(t_target_pipeline: float) -> Dict[str, Any]:
         cooler_warnings: List[str] = []
         hot_state = _safe_eos_state(p_out, t_cooler_inlet_c)
@@ -1900,9 +1986,6 @@ def calculate_station_process_model(
                 delta_h_kj_kg = cp_real * (t_cooler_inlet_c - t_out_c)
             return max(0.0, (mass_flow_kgs * delta_h_kj_kg) / 1000.0)
 
-        air_rise_c = min(22.0, max(8.0, 0.45 * max(4.0, t_cooler_inlet_c - cooler_air_temp_c)))
-        cooler_air_out_c = min(max(cooler_air_temp_c + 1.5, t_cooler_inlet_c - 2.0), cooler_air_temp_c + air_rise_c)
-
         def _cooler_lmtd(t_out_c: float) -> float:
             dt_hot = max(1.0, t_cooler_inlet_c - cooler_air_out_c)
             dt_cold = max(1.0, t_out_c - cooler_air_temp_c)
@@ -1910,32 +1993,60 @@ def calculate_station_process_model(
                 return dt_hot
             return (dt_hot - dt_cold) / math.log(dt_hot / dt_cold)
 
-        # Fans move a fixed air volume, so the air mass flow and the bay capacity fall with the site air pressure
-        site_air_ratio = min(1.0, p_atm_bar / 1.01325)
-
-        # Scale standard bay thermal capacity (3.2 MW @ ISO LMTD ~37.86°C) by actual counter-current LMTD
-        def _bay_capacity_mw(t_out_c: float) -> float:
-            return 3.2 * site_air_ratio * min(1.60, _cooler_lmtd(t_out_c) / 37.86)
-
         target_duty_mw = _cooler_duty_mw(t_target_pipeline)
-        cooler_bays_count = user_cooler_bays or max(
-            2, min(_COOLER_MAX_BAYS, math.ceil(target_duty_mw / _bay_capacity_mw(t_target_pipeline)))
-        )
-        target_capacity_mw = cooler_bays_count * _bay_capacity_mw(t_target_pipeline)
-        cooler_capacity_limited = target_duty_mw > target_capacity_mw
+        cooler_bays_count, cooler_rows, cooler_tubes = user_cooler_bays or 2, _COOLER_TUBE_ROWS[0], None
+        bays_needed = None
+        cooler_rating = None
+        cooler_capacity_limited = False
+        if target_duty_mw > 0 and t_cooler_inlet_c > t_target_pipeline + 1.0:
+            t_wanted = t_target_pipeline
+            try:
+                options = _cooler_options(t_wanted, range(2, _COOLER_MAX_BAYS + 1))
+                bays_needed = min((bays for _, _, bays in options), default=None)
+                if user_cooler_bays:
+                    options = _cooler_options(t_wanted, [user_cooler_bays]) or _cooler_options(
+                        t_wanted, [user_cooler_bays], math.inf
+                    )
+                _, cooler_rows, cooler_bays_count = min(
+                    options, default=(0, _COOLER_TUBE_ROWS[-1], user_cooler_bays or _COOLER_MAX_BAYS)
+                )
+                cooler_rating = _rate_cooler(t_wanted, cooler_bays_count, cooler_rows)
+                area_share = _area_share(cooler_rating)
+                cooler_capacity_limited = area_share > 1.0
+                if cooler_capacity_limited:
+                    t_target_pipeline = _achievable_outlet_c(t_wanted, cooler_bays_count, cooler_rows)
+                widths = range(24, _COOLER_MAX_TUBES_PER_ROW + 1)
+                index = bisect_left(
+                    widths,
+                    True,
+                    key=lambda n: _rate_cooler(t_target_pipeline, cooler_bays_count, cooler_rows, n)["results"]["design_ok"],
+                )
+                cooler_tubes = widths[min(index, len(widths) - 1)]
+                cooler_rating = _rate_cooler(t_target_pipeline, cooler_bays_count, cooler_rows, cooler_tubes)
+                if _fan_motor_kw(cooler_rating) > _COOLER_FAN_MOTOR_KW:
+                    cooler_warnings.append(
+                        f"Fan başına {_fan_motor_kw(cooler_rating):.1f} kW gerekir (ön kontrol), {_COOLER_FAN_MOTOR_KW} kW "
+                        "motor sınırını aşıyor; paralel bay sayısını artırın"
+                        + (f" (en az {bays_needed} bay)." if bays_needed else ".")
+                    )
+            except Exception as exc:
+                logger.warning("Cooler heat transfer model failed: %s", exc)
+                cooler_rating, cooler_capacity_limited, t_target_pipeline = None, False, t_wanted
+                cooler_warnings.append(
+                    "Soğutucu ısı transfer alanı hesaplanamadı: detaylı model bu gaz ve koşullar için sonuç vermedi. "
+                    f"{t_wanted:.1f} °C çıkış sıcaklığı doğrulanmadı."
+                )
         if cooler_capacity_limited:
-            t_wanted, t_low, t_high = t_target_pipeline, t_target_pipeline, t_cooler_inlet_c
-            while t_high - t_low > 0.05:
-                t_mid = 0.5 * (t_low + t_high)
-                if _cooler_duty_mw(t_mid) > cooler_bays_count * _bay_capacity_mw(t_mid):
-                    t_low = t_mid
-                else:
-                    t_high = t_mid
-            t_target_pipeline = min(math.ceil(t_high * 10.0) / 10.0, t_cooler_inlet_c)
+            remedy = (
+                f"Bu sıcaklık için en az {bays_needed} bay gerekir."
+                if bays_needed
+                else f"Azami {_COOLER_MAX_BAYS} bay ve {_COOLER_TUBE_ROWS[-1]} tüp sırası da yetmez: ikinci bir "
+                "soğutucu grubu ekleyin veya daha yüksek çıkış sıcaklığı kabul edin."
+            )
             cooler_warnings.append(
                 f"Soğutucu kapasitesi yetersiz: {t_wanted:.1f} °C çıkış için {target_duty_mw:.2f} MW gerekir, "
-                f"{cooler_bays_count} bay {target_capacity_mw:.2f} MW sağlar (ön kontrol). Gaz çıkış sıcaklığı "
-                f"ulaşılabilen {t_target_pipeline:.1f} °C olarak hesaplandı."
+                f"{cooler_bays_count} bay ({cooler_rows} tüp sırası) {target_duty_mw / area_share:.2f} MW sağlar "
+                f"(ön kontrol). Gaz çıkış sıcaklığı ulaşılabilen {t_target_pipeline:.1f} °C olarak hesaplandı. {remedy}"
             )
 
         cooled_state = _safe_eos_state(p_cooler_out, t_target_pipeline)
@@ -1944,7 +2055,6 @@ def calculate_station_process_model(
         if heat_duty_mw > 0:
             cooler_lmtd_c = _cooler_lmtd(t_target_pipeline)
         else:
-            cooler_air_out_c = cooler_air_temp_c
             cooler_lmtd_c = max(0.0, t_cooler_inlet_c - cooler_air_temp_c)
 
         rho_cooler_avg = 45.0
@@ -1971,7 +2081,7 @@ def calculate_station_process_model(
         if _mu_vals:
             mu_cooler_avg = sum(_mu_vals) / len(_mu_vals)
 
-        def _bundle(bays: int) -> Dict[str, Any]:
+        def _bundle(bays: int, rows: int = _COOLER_TUBE_ROWS[0]) -> Dict[str, Any]:
             return _estimate_cooler_bundle_and_specs(
                 mass_flow_kgs=mass_flow_kgs,
                 cooler_bays_count=bays,
@@ -1982,28 +2092,40 @@ def calculate_station_process_model(
                 heat_duty_mw=heat_duty_mw,
                 rho_gas_kgm3=rho_cooler_avg,
                 mu_gas_pas=mu_cooler_avg,
+                tube_rows=rows,
             )
 
-        bays_for_dp = next(
-            (
-                bays
-                for bays in range(cooler_bays_count, _COOLER_MAX_BAYS + 1)
-                if _bundle(bays)["dp_cooler_bar"] <= _bundle(bays)["sizing_dp_bar"]
-            ),
-            None,
-        )
-        if not user_cooler_bays:
-            cooler_bays_count = bays_for_dp or _COOLER_MAX_BAYS
-        cooler_bundle_spec = _bundle(cooler_bays_count)
+        if cooler_rating is None:  # no duty or no heat transfer result: only the gas ΔP decides
+            bays_needed = next(
+                (
+                    bays
+                    for bays in range(cooler_bays_count, _COOLER_MAX_BAYS + 1)
+                    if _bundle(bays)["dp_cooler_bar"] <= _bundle(bays)["sizing_dp_bar"]
+                ),
+                None,
+            )
+            if not user_cooler_bays:
+                cooler_bays_count = bays_needed or _COOLER_MAX_BAYS
+        cooler_bundle_spec = _bundle(cooler_bays_count, cooler_rows)
+        if cooler_rating is not None:
+            rated = cooler_rating["results"]
+            cooler_bundle_spec.update(
+                dp_cooler_bar=round(float(rated["gas_pressure_drop_bar"]), 3),
+                tube_velocity_ms=round(float(rated["gas_velocity_ms"]), 2),
+                reynolds=round(float(rated["gas_reynolds"]), 0),
+                tubes_per_row=cooler_tubes,
+                tubes_per_bay=cooler_tubes * cooler_rows,
+            )
         cooled_state = _safe_eos_state(p_out - cooler_bundle_spec["dp_cooler_bar"], t_target_pipeline)
         return {
             "states": (hot_state, cooled_state),
             "t_out_c": t_target_pipeline,
-            "air_out_c": cooler_air_out_c,
+            "air_out_c": cooler_air_out_c if heat_duty_mw > 0 else cooler_air_temp_c,
             "duty_mw": heat_duty_mw,
             "lmtd_c": cooler_lmtd_c,
             "bays": cooler_bays_count,
-            "bays_for_dp": bays_for_dp,
+            "bays_needed": bays_needed,
+            "rating": cooler_rating,
             "capacity_limited": cooler_capacity_limited,
             "bundle": cooler_bundle_spec,
             "warnings": [*cooler_warnings, *cooler_bundle_spec["warnings"]],
@@ -2030,7 +2152,8 @@ def calculate_station_process_model(
     heat_duty_mw = cooler_run["duty_mw"]
     cooler_lmtd_c = cooler_run["lmtd_c"]
     cooler_bays_count = cooler_run["bays"]
-    bays_for_dp = cooler_run["bays_for_dp"]
+    bays_needed = cooler_run["bays_needed"]
+    cooler_rating = cooler_run["rating"]
     cooler_capacity_limited = cooler_run["capacity_limited"]
     cooler_bundle_spec = cooler_run["bundle"]
     air_cooler_warnings.extend(cooler_run["warnings"])
@@ -2046,6 +2169,9 @@ def calculate_station_process_model(
     if cooled_phase_warning:
         air_cooler_warnings.append(cooled_phase_warning)
 
+    cooler_payload = cooler_rating and _cooler_payload(
+        t_target_pipeline, cooler_bays_count, cooler_bundle_spec["tube_rows"], cooler_bundle_spec["tubes_per_row"]
+    )
     dp_basis = "ön kontrol"
     air_cooler_design = _matching_cooler_design(
         inputs.get("air_cooler_design"),
@@ -2060,53 +2186,18 @@ def calculate_station_process_model(
     )
     if air_cooler_design and air_cooler_design.get("design_ok") is False:
         air_cooler_warnings.append("Detaylı hava soğutucu tasarımı başarısız: alan veya gaz ΔP koşulu sağlanmıyor.")
-    include_air_cooler_design = bool(inputs.get("include_air_cooler_design", False))
-    if include_air_cooler_design and air_cooler_design is None and t_cooler_inlet_c > t_target_pipeline + 1.0:
-        try:
-            from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
-
-            cooler_eos_map = {"pr": "PR", "srk": "SRK"}
-            cooler_eos = cooler_eos_map.get(eos_key, "HEOS")
-            design = AirCoolerAdapter().calculate(
-                {
-                    "composition": gas_comp,
-                    "eos": cooler_eos,
-                    "mass_flow_kgs": mass_flow_kgs,
-                    "p_in_bar": p_out,
-                    "p_out_bar": round(max(0.5, p_out - dp_cooler), 2),
-                    "t_in_c": t_cooler_inlet_c,
-                    "t_out_c": t_target_pipeline,
-                    "air_in_c": cooler_air_temp_c,
-                    "air_out_c": round(cooler_air_out_c, 2),
-                    "bay_count": cooler_bays_count,
-                    "geometry": {"n_fans": cooler_fans_per_bay, "tube_thickness": _COOLER_TUBE_WALL_M},
-                    "max_tubes_per_row": _COOLER_MAX_TUBES_PER_ROW,
-                    "ambient_pressure": site_ambient_pressure_pa(inputs) / 1000.0,
-                    "auto_size": True,
-                }
-            )
-            air_cooler_design = design.get("results")
-            air_cooler_warnings.extend(list(design.get("warnings", []) or []))
-        except BaseException as exc:
-            air_cooler_warnings.append(f"Detaylı hava soğutucu tasarımı yapılamadı: {exc}")
+    if inputs.get("include_air_cooler_design") and air_cooler_design is None and cooler_rating is not None:
+        air_cooler_design = cooler_rating["results"]
+        air_cooler_warnings.extend(cooler_rating["warnings"])
 
     if air_cooler_design and air_cooler_design.get("gas_pressure_drop_bar"):
         # The detailed result governs downstream; it was calculated for the outlet temperature used here.
         dp_cooler = round(float(air_cooler_design["gas_pressure_drop_bar"]), 3)
         dp_basis = "detaylı tasarım"
-        geometry = air_cooler_design.get("geometry") or {}
-        shown = {
-            "tube_velocity_ms": _safe_opt_float(air_cooler_design.get("gas_velocity_ms")),
-            "reynolds": _safe_opt_float(air_cooler_design.get("gas_reynolds")),
-            "tubes_per_row": _safe_opt_float(geometry.get("tubes_per_row")),
-        }
-        cooler_bundle_spec.update({key: round(value, 2) for key, value in shown.items() if value is not None})
-        cooler_bundle_spec["tubes_per_row"] = int(cooler_bundle_spec["tubes_per_row"])
-        cooler_bundle_spec["tubes_per_bay"] = cooler_bundle_spec["tubes_per_row"] * 4
     elif dp_cooler > cooler_bundle_spec["allowable_dp_bar"]:
         advice = (
-            f"paralel bay sayısını artırın (en az {bays_for_dp} bay)."
-            if bays_for_dp
+            f"paralel bay sayısını artırın (en az {bays_needed} bay)."
+            if bays_needed
             else f"azami {_COOLER_MAX_BAYS} bay ile de sağlanamıyor, debiyi ikinci bir soğutucu grubuna bölün."
         )
         air_cooler_warnings.append(
@@ -3106,10 +3197,10 @@ def calculate_station_process_model(
                     {"param": "cooler_air_temp_c", "label": "Soğutma Havası Giriş Sıcaklığı", "value": round(cooler_air_temp_c, 1), "unit": "°C", "source": cooler_air_src, "origin_detail": "3D Kullanıcı Girişi (girilmezse Tasarım Sekmesi Ortam Sıcaklığı ambient_temp)"},
                     {"param": "cooler_max_outlet_temp_c", "label": "Maksimum Gaz Çıkış Sıcaklığı Sınırı", "value": round(cooler_max_outlet_temp_c, 1), "unit": "°C", "source": cooler_max_out_src, "origin_detail": "3D Kullanıcı Girişi (girilmezse 45.0 °C default iletim sınırı)"},
                     {"param": "outlet_temp_c", "label": "Gerçekleşen Gaz Çıkış Sıcaklığı", "value": round(t_target_pipeline, 1), "unit": "°C", "source": "station_3d_calc", "origin_detail": "Bay kapasitesi yetersiz: ulaşılabilen çıkış sıcaklığı" if cooler_capacity_limited else "Maks. gaz çıkış sınırı ile hava sıcaklığı yaklaşım (ΔT_min) kontrolü sonucu"},
-                    {"param": "pressure_drop_bar", "label": "Tüp Demeti Basınç Kaybı (ΔP)", "value": dp_cooler, "unit": "bar", "source": "station_3d_calc", "origin_detail": f"API 661 / Spec 5234 Tüp Demeti ΔP, {dp_basis} (v={cooler_bundle_spec['tube_velocity_ms']} m/s · {cooler_bundle_spec['tubes_per_bay']} tüp/bay · 12 BWG)"},
+                    {"param": "pressure_drop_bar", "label": "Tüp Demeti Basınç Kaybı (ΔP)", "value": dp_cooler, "unit": "bar", "source": "station_3d_calc", "origin_detail": f"API 661 / Spec 5234 Tüp Demeti ΔP, {dp_basis} (v={cooler_bundle_spec['tube_velocity_ms']} m/s · {cooler_bundle_spec['tube_rows']} sıra, {cooler_bundle_spec['tubes_per_bay']} tüp/bay · 12 BWG)"},
                     {"param": "total_heat_duty_mw", "label": "Toplam Soğutma Isıl Yükü (Q)", "value": heat_duty_mw, "unit": "MW", "source": "station_3d_calc", "origin_detail": "m_dot × (h_giriş − h_çıkış) gerçek EOS entalpi farkı"},
                     {"param": "lmtd_c", "label": "Logaritmik Ortalama Sıcaklık Farkı (LMTD)", "value": round(cooler_lmtd_c, 2), "unit": "°C", "source": "station_3d_calc", "origin_detail": "Gaz (T_in→T_out) ve Hava (T_air,in→T_air,out) karşıt akış LMTD hesabı"},
-                    {"param": "bay_count", "label": "Fin-Fan Bay Sayısı", "value": cooler_bays_count, "unit": "bay", "source": cooler_bays_src, "origin_detail": "Isıl yük ve gaz ΔP sınırını birlikte sağlayan bay sayısı, ön kontrol (veya 3D kullanıcı seçimi)"},
+                    {"param": "bay_count", "label": "Fin-Fan Bay Sayısı", "value": cooler_bays_count, "unit": "bay", "source": cooler_bays_src, "origin_detail": "Isı transfer alanını (+%5) ve gaz ΔP sınırını birlikte sağlayan bay sayısı, ön kontrol (veya 3D kullanıcı seçimi)"},
                     {"param": "cooler_spec_5234", "label": "Fin-Fan & TCV Tasarım Sınırları", "value": "Forced-Draft · VFD IEEE 519 (≥%95) · 50 m/s", "unit": "Spec 5234 / §5.14", "source": "fixed_default", "origin_detail": "40°C/45°C sınır, Murphy titreşim anahtarı, 2.0 mm alüminyum panjurlu güneşlik, ON/OFF Gas-over-Oil Fail-Open TCV"},
                 ],
             },
@@ -3352,6 +3443,7 @@ def calculate_station_process_model(
                     "allowable_dp_bar": cooler_bundle_spec["allowable_dp_bar"],
                     "tube_velocity_ms": cooler_bundle_spec["tube_velocity_ms"],
                     "reynolds": cooler_bundle_spec["reynolds"],
+                    "tube_rows": cooler_bundle_spec["tube_rows"],
                     "tubes_per_row": cooler_bundle_spec["tubes_per_row"],
                     "tubes_per_bay": cooler_bundle_spec["tubes_per_bay"],
                     "tube_passes": cooler_bundle_spec["tube_passes"],
@@ -3378,6 +3470,7 @@ def calculate_station_process_model(
                 "outlet_riser_pipe_size": p_lines["cooler_bay_outlet_risers"]["nominal_size_in"],
                 "outlet_pipe_size": p_lines["cooler_outlet"]["nominal_size_in"],
                 "detailed_design": air_cooler_design,
+                "design_payload": cooler_payload,
                 "design_warnings": air_cooler_warnings,
                 "cooler_bypass_valve_sizing": tcv_sizing,
                 "cooler_bypass_warnings": tcv_warnings,

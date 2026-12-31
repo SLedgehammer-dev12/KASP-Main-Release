@@ -63,10 +63,6 @@ def cooler(**changes):
     return result, result["equipment_sizing"]["air_coolers"]
 
 
-def bay_capacity_mw(ac):
-    return ac["bay_count"] * 3.2 * min(1.6, ac["lmtd_c"] / 37.86)
-
-
 # --- Finding 33: consistency mode ---------------------------------------------------------
 
 @pytest.mark.parametrize("method, p_in, p_out, gas_power_kw", [
@@ -288,12 +284,10 @@ def test_shipped_presets_do_not_ask_the_intercooler_to_heat(engine, preset):
 # --- Finding 28: air cooler ----------------------------------------------------------------
 
 def test_undersized_cooler_reports_the_achievable_outlet():
-    # 3.md finding 5: 2 bays, 8.87 MW duty at 45 °C against 5.58 MW capacity.
-    result, ac = cooler(cooler_bays_count=2)
+    # 3.md finding 5, in warm air: at 15 °C two bays with 6 tube rows do have the area.
+    result, ac = cooler(cooler_bays_count=2, ambient_temp=35.0)
     assert 45.0 < ac["outlet_temp_c"] < ac["inlet_temp_c"]
     assert ac["capacity_limited"] is True
-    assert ac["total_heat_duty_mw"] == pytest.approx(bay_capacity_mw(ac), rel=0.03)
-    assert ac["total_heat_duty_mw"] <= bay_capacity_mw(ac) * 1.001
     assert any("Hava Soğutucu" in w and "kapasite" in w for w in result["warnings"])
     outlet = {n["id"]: n for n in result["nodes"]}["N07_COOLER_OUTLET"]
     assert outlet["temp_c"] == pytest.approx(ac["outlet_temp_c"], abs=0.05)
@@ -313,11 +307,11 @@ def test_eos_failure_at_a_trial_outlet_restarts_the_whole_cooler(monkeypatch):
         return dispatch
 
     monkeypatch.setattr(ThermodynamicSolver, "_dispatch", breaking_above(0.0))
-    _, first = cooler(cooler_bays_count=2)
+    _, first = cooler(cooler_bays_count=2, ambient_temp=35.0)
     failed.clear()
     # The 45 °C target still works; the first trial outlet above it fails.
     monkeypatch.setattr(ThermodynamicSolver, "_dispatch", breaking_above(45.5 + 273.15))
-    _, trial = cooler(cooler_bays_count=2)
+    _, trial = cooler(cooler_bays_count=2, ambient_temp=35.0)
     assert failed
     for key in ("outlet_temp_c", "total_heat_duty_mw", "pressure_drop_bar", "design_warnings"):
         assert trial[key] == first[key], key
@@ -399,7 +393,8 @@ def test_invalid_bay_count_is_rejected(bays):
 def test_station_detailed_cooler_uses_its_own_bays(monkeypatch):
     from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
     seen = {}
-    monkeypatch.setattr(AirCoolerAdapter, "calculate", lambda self, payload: seen.update(payload) or {"results": {}, "warnings": []})
+    calculate = AirCoolerAdapter.calculate
+    monkeypatch.setattr(AirCoolerAdapter, "calculate", lambda self, payload, *a: seen.update(payload) or calculate(self, payload, *a))
     _, ac = cooler(include_air_cooler_design=True, altitude=1000.0)
     assert seen["bay_count"] == ac["bay_count"] and seen["geometry"]["n_fans"] == ac["fans_per_bay"]
     assert seen["ambient_pressure"] == pytest.approx(89.87, abs=0.1)
@@ -416,8 +411,10 @@ def test_automatic_bays_meet_duty_and_pressure_drop():
     assert bundle["tubes_per_row"] <= 120
     assert ac["pressure_drop_bar"] <= bundle["allowable_dp_bar"] and ac["capacity_limited"] is False
     assert ac["design_warnings"] == []
+    # One bay less fails on ΔP or needs more tubes in total (more rows).
     _, fewer = cooler(**WEB_DEFAULT, cooler_bays_count=ac["bay_count"] - 1)
-    assert fewer["pressure_drop_bar"] > bundle["allowable_dp_bar"]
+    assert (fewer["pressure_drop_bar"] > bundle["allowable_dp_bar"]
+            or fewer["bay_count"] * fewer["tube_bundle"]["tube_rows"] > ac["bay_count"] * bundle["tube_rows"])
 
 
 def test_more_bays_advice_is_true_for_the_shown_pressure_drop():
@@ -431,7 +428,7 @@ def test_more_bays_advice_is_true_for_the_shown_pressure_drop():
 
 
 def test_bay_limit_does_not_advise_more_bays():
-    _, ac = cooler(**{**WEB_DEFAULT, "flow": 1500.0})
+    _, ac = cooler(**{**WEB_DEFAULT, "flow": 2500.0})
     notes = [w for w in ac["design_warnings"] if "basınç kaybı" in w]
     assert ac["bay_count"] == 16 and len(notes) == 1
     assert "artırın" not in notes[0] and "16 bay" in notes[0]
@@ -466,10 +463,104 @@ def test_dense_co2_preset_passes_the_detailed_model():
 
 
 def test_altitude_reduces_the_estimated_bay_capacity():
-    _, sea = cooler(cooler_bays_count=2)
-    _, high = cooler(cooler_bays_count=2, ambient_pressure=80.0)
+    _, sea = cooler(cooler_bays_count=2, ambient_temp=35.0)
+    _, high = cooler(cooler_bays_count=2, ambient_temp=35.0, ambient_pressure=80.0)
     assert high["outlet_temp_c"] > sea["outlet_temp_c"]
-    assert high["total_heat_duty_mw"] == pytest.approx(bay_capacity_mw(high) * 80.0 / 101.325, rel=0.03)
+
+
+# --- Fix round 2: the bay count follows the heat transfer area of the detailed model -------
+
+CASES = {"120 kg/s": STATION, **{p["id"]: p["inputs"] for p in ENGINEERING_PRESETS}}
+
+
+@pytest.mark.parametrize("air_c", [15.0, 25.0, 35.0, 40.0])
+@pytest.mark.parametrize("case", CASES)
+def test_station_cooler_passes_the_detailed_model_or_shows_the_achievable_outlet(case, air_c):
+    result = calculate_station_process_model({**CASES[case], "ambient_temp": air_c, "include_air_cooler_design": True})
+    ac = result["equipment_sizing"]["air_coolers"]
+    detail = ac["detailed_design"]
+    assert detail["design_ok"] is True, (ac["bay_count"], detail["overdesign_pct"], detail["gas_pressure_drop_bar"])
+    assert detail["geometry"]["tube_rows"] == ac["tube_bundle"]["tube_rows"] <= 6
+    assert ac["pressure_drop_bar"] == pytest.approx(detail["gas_pressure_drop_bar"], abs=1e-3)
+    limited = [w for w in ac["design_warnings"] if "kapasitesi yetersiz" in w]
+    assert ac["capacity_limited"] is bool(limited) is (ac["outlet_temp_c"] > 45.0)
+
+
+def test_warm_air_raises_the_tube_rows_and_keeps_45_c():
+    # 8 bays with 4 rows showed 45 °C without a warning while the detailed area was 19 % short.
+    _, ac = cooler(ambient_temp=35.0)
+    assert ac["outlet_temp_c"] == 45.0 and ac["design_warnings"] == []
+    assert ac["tube_bundle"]["tube_rows"] > 4 and ac["bay_count"] <= 16
+
+
+@pytest.mark.parametrize("changes", [
+    {"ambient_temp": 35.0, "cooler_bays_count": 4},
+    {"ambient_temp": 41.0, "flow": 600.0, "num_units": 6},
+])
+def test_achievable_outlet_is_the_limit_of_the_detailed_model(changes):
+    _, ac = cooler(**changes)
+    assert ac["capacity_limited"] is True and ac["outlet_temp_c"] > 45.0
+    assert ac["bay_count"] == changes.get("cooler_bays_count", 16) and ac["tube_bundle"]["tube_rows"] == 6
+    payload = ac["design_payload"]
+    assert calculate_module("air_cooler", payload)["results"]["design_ok"] is True
+    # Half a degree colder is no longer possible: tolerance of the achievable outlet.
+    colder = calculate_module("air_cooler", {**payload, "t_out_c": ac["outlet_temp_c"] - 0.5})["results"]
+    assert colder["overdesign_pct"] < 5.0
+
+
+def test_fan_motor_limit_counts_in_the_selection():
+    # LNG preset at 25 °C air: 4 bays meet area and ΔP but need 38 kW per fan.
+    preset = {**CASES["lng_boiloff"], "ambient_temp": 25.0, "include_air_cooler_design": True}
+
+    def run(**changes):
+        ac = calculate_station_process_model({**preset, **changes})["equipment_sizing"]["air_coolers"]
+        notes = [w for w in ac["design_warnings"] if "motor sınırını" in w]
+        return ac, ac["detailed_design"]["fan_power_kw"] / ac["total_fans"], notes
+
+    ac, motor_kw, notes = run()
+    assert motor_kw <= ac["fan_motor_max_kw"] and not notes
+    _, motor_kw, notes = run(cooler_bays_count=4)
+    assert motor_kw > ac["fan_motor_max_kw"] and len(notes) == 1
+    needed = int(re.search(r"en az (\d+) bay", notes[0]).group(1))
+    enough, motor_kw, notes = run(cooler_bays_count=needed)
+    assert motor_kw <= ac["fan_motor_max_kw"] and not notes and enough["outlet_temp_c"] == 45.0
+
+
+def test_capacity_warning_names_a_bay_count_that_works():
+    _, ac = cooler(ambient_temp=35.0, cooler_bays_count=4)
+    note = next(w for w in ac["design_warnings"] if "kapasitesi yetersiz" in w)
+    needed = int(re.search(r"en az (\d+) bay", note).group(1))
+    assert cooler(ambient_temp=35.0, cooler_bays_count=needed)[1]["outlet_temp_c"] == 45.0
+    assert cooler(ambient_temp=35.0, cooler_bays_count=needed - 1)[1]["outlet_temp_c"] > 45.0
+
+
+@pytest.mark.parametrize("bays, text", [(2, "Bay veya tüp sırası sayısını artırın"), (16, "ikinci bir soğutucu grubu")])
+def test_detailed_cooler_remedy_fits_the_bay_limit(bays, text):
+    failed = calculate_module("air_cooler", {
+        **COOLER, "mass_flow_kgs": 60.0 * bays, "bay_count": bays, "auto_size": False, "geometry": {"tubes_per_row": 120}})
+    assert failed["success"] is False and text in failed["warnings"][0]
+    assert ("artırın" in failed["warnings"][0]) is (bays < 16)
+
+
+def test_cooler_without_heat_duty_gives_a_readable_error():
+    # Expansion to 50 bar cools the gas below 45 °C by itself; the air flow was negative ("ufunc 'i1' not supported").
+    with pytest.raises(ValueError, match="gazdan ısı çekilmiyor"):
+        calculate_module("air_cooler", {**COOLER, "composition": NG, "p_out_bar": 45.0, "t_in_c": 50.5, "air_out_c": 30.0})
+    _, ac = cooler(**WEB_DEFAULT, cooler_bays_count=2, include_air_cooler_design=True)
+    assert ac["detailed_design"]["design_ok"] is False
+    assert not any("ufunc" in w for w in ac["design_warnings"])
+
+
+def test_failed_heat_transfer_model_is_reported(monkeypatch):
+    from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
+
+    def broken(self, *args):
+        raise TypeError("ufunc 'i1' not supported")
+
+    monkeypatch.setattr(AirCoolerAdapter, "calculate", broken)
+    _, ac = cooler(include_air_cooler_design=True)
+    notes = [w for w in ac["design_warnings"] if "ısı transfer alanı hesaplanamadı" in w]
+    assert len(notes) == 1 and "ufunc" not in notes[0] and ac["detailed_design"] is None
 
 
 # --- Web -----------------------------------------------------------------------------------
@@ -490,12 +581,15 @@ def test_web_reads_a_fuel_composition():
     assert out == [{"METHANE": 95, "ETHANE": 5}, {}, None, None, {"METHANE": 90.5, "ETHANE": 9.5}, "METHANE 95; ETHANE 5", ""]
 
 
-def test_web_sends_bays_fans_and_site_pressure_to_the_detailed_cooler():
+def test_web_sends_the_station_payload_to_the_detailed_cooler():
     source = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
-    payload = source[source.index("composition: inputs.gas_comp,"):]
-    payload = payload[:payload.index("auto_size: true")]
-    for field in ("bay_count:", "n_fans:", "tube_thickness:", "ambient_pressure:", "altitude:"):
-        assert field in payload, field
+    assert "const payload = stationData.equipment_sizing?.air_coolers?.design_payload;" in source
+    _, ac = cooler(altitude=1000.0)
+    payload = ac["design_payload"]
+    assert payload["bay_count"] == ac["bay_count"] and payload["ambient_pressure"] == pytest.approx(89.87, abs=0.1)
+    results = calculate_module("air_cooler", payload)["results"]
+    assert results["design_ok"] is True
+    assert results["gas_pressure_drop_bar"] == pytest.approx(ac["pressure_drop_bar"], abs=1e-3)
 
 
 def test_web_preset_clears_the_fuel_of_the_previous_case():

@@ -154,7 +154,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const numCoolerBays = Math.max(2, eq.air_coolers?.bay_count || 2);
   const coolerDesign = eq.air_coolers?.detailed_design || {};
   const coolerGeometry = coolerDesign.geometry || {};
-  const coolerTubeRows = Math.max(1, Number(coolerGeometry.tube_rows || 4));
+  const coolerTubeRows = Math.max(1, Number(coolerGeometry.tube_rows || eq.air_coolers?.tube_bundle?.tube_rows || 4));
   const coolerTubesPerRow = Math.max(1, Number(coolerGeometry.tubes_per_row || 24));
   const coolerTubeLength = Math.max(1.0, Number(coolerGeometry.tube_length || 6.0));
   const coolerFansPerBay = Math.max(1, Math.min(4, Number(coolerGeometry.n_fans || 2)));
@@ -4483,7 +4483,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Kompresör Çıkışı = Soğutucu Girişi:", `${ac.inlet_temp_c ?? 68.0} °C`],
         ["Hava / Maks. Çıkış Sınırı (4500):", `${ac.air_inlet_temp_c ?? 15.0} °C (Ref ≤40 °C) → ≤ ${ac.requested_max_outlet_temp_c ?? 45.0} °C (${ac.outlet_temp_c ?? 38.0} °C)`],
         ["Toplam Isıl Yük / LMTD:", `${ac.total_heat_duty_mw || 14.8} MWth • LMTD ${ac.lmtd_c ?? "-"} °C (Approach ${ac.approach_temp_c ?? 15.0} °C)`],
-        [`Tüp Demeti ΔP (5234, ${t(ac.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", uiStore.getState().lang)}):`, `${ac.pressure_drop_bar || 0.35} bar (İzin ≤${tb.allowable_dp_bar ?? 0.50} bar · v=${tb.tube_velocity_ms ?? "-"} m/s · ${tb.tubes_per_bay ?? "-"} tüp/bay · 12 BWG)`],
+        [`Tüp Demeti ΔP (5234, ${t(ac.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", uiStore.getState().lang)}):`, `${ac.pressure_drop_bar || 0.35} bar (İzin ≤${tb.allowable_dp_bar ?? 0.50} bar · v=${tb.tube_velocity_ms ?? "-"} m/s · ${tb.tube_rows ?? 4} sıra, ${tb.tubes_per_bay ?? "-"} tüp/bay · 12 BWG)`],
         ["Fan & VFD Tahriki (5234 / §5.14):", `${ac.total_fans || (numCoolerBays * 2)} Adet Forced-Draft VFD · IEEE 519 (≥%95) · ≤${ac.max_fan_tip_speed_ms ?? 50} m/s · ≤${ac.fan_motor_max_kw ?? 29.8} kW`],
         ["Titreşim, Güneşlik & İzolasyon:", `Murphy Titreşim Stop · 2.0 mm Alüminyum Panjur Güneşlik · Kilitli Manuel Vana + 1" Vent/Drenaj`],
         ["Kolektör Boru Çapı:", `${ac.inlet_header_pipe_size || '48"'} / Riser: ${ac.riser_pipe_size || '30"'}`],
