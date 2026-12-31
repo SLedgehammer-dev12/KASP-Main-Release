@@ -1270,7 +1270,7 @@ class ReportGenerator:
         if results.get('fallback_used'):
             if not any("fallback" in str(warning).lower() for warning in warning_lines):
                 warning_lines.append(
-                    "Termodinamik kutuphane en az bir noktada ideal gaz fallback kullandi."
+                    "Termodinamik kutuphane en az bir noktada yedek (fallback) hesap yolu kullandi."
                 )
             warning_lines.append(f"Fallback durum sayisi: {results.get('fallback_state_count', 0)}")
             if results.get('fallback_stage_numbers'):
@@ -1457,6 +1457,8 @@ class ReportGenerator:
             'neqsim': 'NeqSim (Equinor)',
             'dwsim': 'DWSIM (Standalone)',
             'ccp': 'CCP (Petrobras)',
+            'gerg2008': 'GERG-2008',
+            'ideal_gas': _L('İdeal Gaz', 'Ideal Gas'),
         }
         return names.get(str(eos_method).lower(), str(eos_method))
 

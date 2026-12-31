@@ -99,6 +99,7 @@ class ShootoutValidationError(ValueError):
 
 
 def _select_reference_row(successful: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    successful = [r for r in successful if r.get("method_converged", True)]
     if not successful:
         return None
 
@@ -185,7 +186,7 @@ def rank_shootout_results(results: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
     sorted_rows = sorted(results, key=_sort_key)
     for idx, row in enumerate(sorted_rows, start=1):
         row["rank"] = idx
-        row["is_best"] = bool(idx == 1 and row.get("status") == "success")
+        row["is_best"] = bool(idx == 1 and row.get("status") == "success" and ref is not None)
 
     ranked_copy = [dict(r) for r in sorted_rows]
     best_row = next((r for r in ranked_copy if r.get("is_best")), None)

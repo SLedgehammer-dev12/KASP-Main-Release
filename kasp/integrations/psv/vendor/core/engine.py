@@ -207,7 +207,8 @@ def _apply_isentropic_area(case: ReliefCase, result: Dict[str, Any], z: float, k
     if "Orifice_Loading_Pct" in result:
         result["Orifice_Loading_Pct"] = area / selected * 100.0 if isinstance(selected, (int, float)) else None
     warnings.append(
-        f"Alanı gerçek gaz izentropik lüle integrali belirledi: {area:.3f} in² (gaz denklemi {formula_area:.3f} in²)."
+        f"Alanı gerçek gaz izentropik lüle integrali belirledi: {area:.3f} in² (gaz denklemi {formula_area:.3f} in²). "
+        "Lüle içindeki yoğuşma modellenmez; yoğuşma bekleniyorsa iki fazlı tahliye (two_phase) hesabı yapın."
     )
 
 

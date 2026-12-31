@@ -6,7 +6,7 @@ import logging
 
 from kasp.core.performance_corrections import calculate_site_correction_factors, optional_speed_rpm
 from kasp.services.performance_service import compare_with_design, design_unit_reference
-from kasp.i18n import tr
+from kasp.i18n import set_tr_text, tr
 from kasp.ui.design_input_binding import eos_method_from_ui_text, lhv_source_from_ui_text, parse_fuel_gas
 
 
@@ -344,13 +344,12 @@ class PerformanceResultsPresenter:
         results = results or {}
         fmt = self._fmt
         if hasattr(self.window, "perf_res_status"):
-            self.window.perf_res_status.setText(tr((results.get("performance_status") or {}).get("status", "—")))
-        self.window.perf_res_poly_eff.setText(fmt(results, "poly_eff", ".2f", "%"))
+            set_tr_text(self.window.perf_res_status, (results.get("performance_status") or {}).get("status", "—"))
+        poly_eff = fmt(results, "poly_eff", ".2f", "%")
         expanded = ((results.get("uncertainty") or {}).get("polytropic_efficiency") or {}).get("expanded_uncertainty")
         if expanded is not None:
-            self.window.perf_res_poly_eff.setText(
-                f"{self.window.perf_res_poly_eff.text()} ± {expanded * 100.0:.1f} {tr('puan (k=2)')}"
-            )
+            poly_eff = f"{poly_eff} ± {expanded * 100.0:.1f} puan (k=2)"
+        set_tr_text(self.window.perf_res_poly_eff, poly_eff)
         self.window.perf_res_isen_eff.setText(fmt(results, "isen_eff", ".2f", "%"))
         self.window.perf_res_head.setText(fmt(results, "poly_head_kj_kg", ".1f"))
         self.window.perf_res_power_gas.setText(fmt(results, "gas_power_kw", ".0f"))
@@ -360,13 +359,14 @@ class PerformanceResultsPresenter:
         if hasattr(self.window, "perf_res_corrected"):
             # Ortam düzeltmesi türbin gücüne uygulanır; PTC 10 seçiliyse yalnızca kompresör mil gücü vardır
             power_label, power_key = (
-                (tr("Turbin Gucu"), "corrected_driver_power_kw")
+                ("Turbin Gucu", "corrected_driver_power_kw")
                 if results.get("corrected_driver_power_kw") is not None
-                else (tr("Kompresor Mil Gucu"), "corrected_power_kw")
+                else ("Kompresor Mil Gucu", "corrected_power_kw")
             )
-            self.window.perf_res_corrected.setText(
+            set_tr_text(
+                self.window.perf_res_corrected,
                 f"{power_label}: {fmt(results, power_key, '.0f')} kW | "
-                f"Isi Orani: {fmt(results, 'corrected_heat_rate', '.0f')} kJ/kWh"
+                f"Isi Orani: {fmt(results, 'corrected_heat_rate', '.0f')} kJ/kWh",
             )
 
         if self.window.radio_turb_eff.isChecked():

@@ -61,17 +61,18 @@ function rankClientSide(rows) {
   const successful = cloned.filter(
     (r) => r.status === "success" && Number.isFinite(Number(r.power_kw)) && Number(r.power_kw) > 0
   );
+  const converged = successful.filter((r) => r.method_converged !== false);
 
   let ref =
-    successful.find(
+    converged.find(
       (r) =>
         r.eos === "coolprop" &&
         !r.fallback_used &&
         (String(r.method).includes("Metot 6") || String(r.method).includes("Metot 5"))
     ) ||
-    successful.find((r) => r.eos === "coolprop" && !r.fallback_used) ||
-    successful.find((r) => !r.fallback_used) ||
-    successful[0] ||
+    converged.find((r) => r.eos === "coolprop" && !r.fallback_used) ||
+    converged.find((r) => !r.fallback_used) ||
+    converged[0] ||
     null;
 
   const refPower = ref ? Number(ref.power_kw) : 0;
@@ -122,7 +123,7 @@ function rankClientSide(rows) {
 
   cloned.forEach((r, idx) => {
     r.rank = idx + 1;
-    r.is_best = idx === 0 && r.status === "success";
+    r.is_best = idx === 0 && r.status === "success" && Boolean(ref);
   });
 
   const best = cloned.find((r) => r.is_best) || null;

@@ -148,6 +148,10 @@ class AirCoolerAdapter:
         t_out = _f(payload.get("t_out_c"), 45.0)
         air_in = _f(payload.get("air_in_c"), 15.0)
         air_out = _f(payload.get("air_out_c"), air_in + 20.0)
+        if air_out <= air_in:
+            raise ValueError(
+                f"Hava çıkış sıcaklığı ({air_out:g} °C) hava giriş sıcaklığından ({air_in:g} °C) yüksek olmalıdır."
+            )
         result = cooler.hesapla_detayli_dizayn(
             _f(payload.get("mass_flow_kgs"), 12.0) / bay_count,
             "kg/s",

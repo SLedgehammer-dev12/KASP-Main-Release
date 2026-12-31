@@ -38,6 +38,13 @@ def _translate_combo(combo: QComboBox) -> None:
         combo.blockSignals(blocked)
 
 
+def _source_text(widget, current: str) -> str:
+    """Untranslated text of a label; text set by the program after the last language change is a new source."""
+    if widget.property("tr_text") is None or widget.property("tr_shown") not in (None, current):
+        widget.setProperty("tr_text", current)
+    return str(widget.property("tr_text"))
+
+
 def _translate_widget(widget: QWidget) -> None:
     if isinstance(widget, QTabWidget):
         for index in range(widget.count()):
@@ -49,19 +56,13 @@ def _translate_widget(widget: QWidget) -> None:
             widget.setTabText(index, tr(str(original)))
 
     if isinstance(widget, QGroupBox):
-        current = widget.title()
-        original = widget.property("tr_text")
-        if original is None:
-            widget.setProperty("tr_text", current)
-            original = current
-        widget.setTitle(tr(str(original)))
+        shown = tr(_source_text(widget, widget.title()))
+        widget.setTitle(shown)
+        widget.setProperty("tr_shown", shown)
     elif isinstance(widget, (QLabel, QAbstractButton)):
-        current = widget.text()
-        original = widget.property("tr_text")
-        if original is None:
-            widget.setProperty("tr_text", current)
-            original = current
-        widget.setText(tr(str(original)))
+        shown = tr(_source_text(widget, widget.text()))
+        widget.setText(shown)
+        widget.setProperty("tr_shown", shown)
 
     if isinstance(widget, (QLineEdit, QTextEdit, QPlainTextEdit)):
         current = widget.placeholderText()

@@ -16,7 +16,7 @@ import datetime
 # Alt Bileşenler (V4.4 Modular Architecture)
 from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.contracts import design_range_errors
-from kasp.core.properties import ThermodynamicSolver
+from kasp.core.properties import ThermodynamicSolver, ignored_kij_warning
 from kasp.core.aerodynamics import CompressorAerodynamics
 from kasp.core.selection import TurbineSelector
 from kasp.core.performance_corrections import (
@@ -1452,6 +1452,9 @@ class ThermoEngine:
                 results.setdefault("warnings", []).append(
                     f"İstenen EOS '{requested_eos}' kullanılamadı; hesaplama '{effective_eos}' ile yapıldı."
                 )
+            kij_warning = ignored_kij_warning(inputs.get("custom_kij"), context["gas_comp"], stage_eos.values())
+            if kij_warning:
+                results.setdefault("warnings", []).append(kij_warning)
             return results
 
         except (CalculationCancelled, InputValidationError, UnitConversionError):

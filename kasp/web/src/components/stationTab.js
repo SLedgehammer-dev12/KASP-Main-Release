@@ -788,7 +788,8 @@ export function renderStationTab(container) {
         const inputs = projectStore.getState().inputs;
         const dischargeNode = (stationData.nodes || []).find(n => n.id === "N05_COMPRESSOR_DISCHARGE") || stationData.nodes?.[4] || {};
         const eosLower = String(inputs.eos_model || "pr").toLowerCase();
-        const acEos = eosLower === "srk" ? "SRK" : (eosLower === "coolprop" || eosLower === "gerg2008" ? "HEOS" : "PR");
+        // Same mapping as the station service
+        const acEos = { pr: "PR", srk: "SRK" }[eosLower] || "HEOS";
         const acObj = stationData.equipment_sizing?.air_coolers || {};
         const airInC = Number.isFinite(Number(acObj.air_inlet_temp_c))
           ? Number(acObj.air_inlet_temp_c)

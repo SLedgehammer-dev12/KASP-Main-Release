@@ -94,6 +94,8 @@ class GasMixtureBuilder:
     @staticmethod
     def _normalize_percentages(canonical_composition: dict[str, float]) -> dict[str, float]:
         total = sum(canonical_composition.values())
+        if not math.isfinite(total):
+            raise FluidPropertyError("Gaz bileseni oranlari sonlu sayi olmalidir")
         if total <= 0:
             raise FluidPropertyError("Gaz kompozisyonu toplami pozitif olmalidir")
         # Hem mol fraksiyonu (toplam ~ 1.0) hem yüzde (toplam ~ 100.0) geçerli fiziksel formattır

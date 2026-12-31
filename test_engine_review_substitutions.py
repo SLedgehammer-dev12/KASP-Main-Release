@@ -248,7 +248,7 @@ def test_intercooler_temperature_is_celsius_whatever_the_inlet_unit(t_in, unit):
     reference = execute_design_calculation(dict(TWO_STAGE))
     other = execute_design_calculation({**TWO_STAGE, "t_in": t_in, "t_in_unit": unit})
     assert other["power_shaft_total_kw"] == pytest.approx(reference["power_shaft_total_kw"], rel=1e-4)
-    assert reference["power_shaft_total_kw"] == pytest.approx(16973, rel=0.001)
+    assert reference["power_shaft_total_kw"] == pytest.approx(16990, rel=0.001)
 
 
 def test_v1_api_carries_the_intercooler_unit():

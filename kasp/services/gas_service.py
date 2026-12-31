@@ -11,6 +11,7 @@ import logging
 from typing import Dict, List, Tuple, Any, Optional
 
 from kasp.core.constants import SUPPORTED_GASES, DEFAULT_COMPOSITION, ALIAS_MAP
+from kasp.core.properties import _HIGH_ERROR_COMPONENTS, _PR_SRK_KIJ, _parse_custom_kij_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -51,39 +52,7 @@ GAS_CATALOG = [
     {"id": "AIR", "formula": "Air", "name_tr": "Hava (Air)", "name_en": "Air (Air)", "mw": 28.97, "category": "inert_other"},
 ]
 
-# Literature kij parameters for PR/SRK
 _KEY = lambda a: str(a).replace(" ", "").upper()
-_PR_SRK_KIJ = {
-    ("CARBONDIOXIDE", "METHANE"): 0.100,
-    ("CARBONDIOXIDE", "ETHANE"): 0.130,
-    ("CARBONDIOXIDE", "PROPANE"): 0.125,
-    ("CARBONDIOXIDE", "BUTANE"): 0.120,
-    ("CARBONDIOXIDE", "ISOBUTANE"): 0.120,
-    ("CARBONDIOXIDE", "NITROGEN"): -0.017,
-    ("CARBONDIOXIDE", "HYDROGENSULFIDE"): 0.100,
-    ("CARBONDIOXIDE", "HYDROGEN"): 0.060,
-    ("METHANE", "HYDROGENSULFIDE"): 0.080,
-    ("ETHANE", "HYDROGENSULFIDE"): 0.080,
-    ("PROPANE", "HYDROGENSULFIDE"): 0.070,
-    ("BUTANE", "HYDROGENSULFIDE"): 0.060,
-    ("ISOBUTANE", "HYDROGENSULFIDE"): 0.060,
-    ("NITROGEN", "METHANE"): 0.031,
-    ("NITROGEN", "ETHANE"): 0.050,
-    ("NITROGEN", "PROPANE"): 0.080,
-    ("NITROGEN", "BUTANE"): 0.100,
-    ("NITROGEN", "ISOBUTANE"): 0.100,
-    ("NITROGEN", "HYDROGENSULFIDE"): 0.170,
-    ("HYDROGEN", "METHANE"): 0.030,
-    ("HYDROGEN", "ETHANE"): 0.045,
-    ("HYDROGEN", "PROPANE"): 0.060,
-    ("HYDROGEN", "NITROGEN"): 0.100,
-    ("WATER", "METHANE"): 0.450,
-    ("WATER", "ETHANE"): 0.400,
-    ("WATER", "CARBONDIOXIDE"): 0.120,
-    ("WATER", "HYDROGENSULFIDE"): 0.100,
-}
-
-_HIGH_ERROR_COMPONENTS = {"CARBONDIOXIDE", "HYDROGENSULFIDE", "HYDROGEN", "WATER", "H2S", "CO2"}
 
 
 def standard_composition_for_gas(gas_name: str) -> Dict[str, float]:
@@ -204,10 +173,18 @@ def get_smart_eos_recommendation(gas_comp: Dict[str, float], p_out_bar: float | 
         }
     if co2_pct > 5.0:
         return {
-            "recommended_eos": "thermopack",
+            "recommended_eos": "gerg2008",
             "title": f"Yüksek CO₂ (%{co2_pct:.1f})",
-            "message": "Asit gazı faz dengesi için SINTEF thermopack veya NeqSim (CPA) önerilir.",
+            "message": "Yüksek CO₂ içeren gazda en düşük Z sapmasını GERG-2008 verir.",
             "category": "acid"
+        }
+    h2_pct = norm_comp.get("HYDROGEN", 0.0) + norm_comp.get("H2", 0.0)
+    if h2_pct > 5.0:
+        return {
+            "recommended_eos": "gerg2008",
+            "title": f"Hidrojen Karışımı (%{h2_pct:.1f} H₂)",
+            "message": "Hidrojen karışımlarında en düşük Z sapmasını GERG-2008 verir; kübik denklemler %4'e kadar sapar.",
+            "category": "hydrogen"
         }
 
     # 3. Zengin Hidrokarbon kontrolü
@@ -219,9 +196,9 @@ def get_smart_eos_recommendation(gas_comp: Dict[str, float], p_out_bar: float | 
 
     if heavy_c6 > 0.25 or c3_plus > 10.0 or methane_pct < 85.0:
         return {
-            "recommended_eos": "pr",
+            "recommended_eos": "gerg2008",
             "title": "Zengin Gaz (C1–C6+)",
-            "message": "VLE kararlılığı ve hesaplama hızı için SINTEF thermopack veya Peng-Robinson önerilir.",
+            "message": "Tek fazlı zengin gazda en düşük Z sapmasını GERG-2008 verir.",
             "category": "rich"
         }
 
@@ -322,7 +299,7 @@ def get_kij_matrix_for_composition(
     custom_overrides: {"METHANE:CARBONDIOXIDE": 0.12, ...} şeklinde kullanıcı düzenlemelerini kabul eder.
     """
     comp_safe = gas_comp if (gas_comp and isinstance(gas_comp, dict)) else {}
-    custom_overrides = custom_overrides or {}
+    overrides = _parse_custom_kij_overrides(custom_overrides)
 
     # Aktif bileşenleri sıralı olarak seç (mol % > 0)
     active_components = []
@@ -364,35 +341,15 @@ def get_kij_matrix_for_composition(
                 sources[i][j] = "diagonal"
                 continue
 
-            pair_key_1 = f"{ci}:{cj}"
-            pair_key_2 = f"{cj}:{ci}"
-            
-            # 1. Kullanıcı override kontrolü
-            val = None
-            src = "user_override"
-            if pair_key_1 in custom_overrides:
-                try:
-                    val = float(custom_overrides[pair_key_1])
-                except (TypeError, ValueError):
-                    val = None
-            elif pair_key_2 in custom_overrides:
-                try:
-                    val = float(custom_overrides[pair_key_2])
-                except (TypeError, ValueError):
-                    val = None
-
-            if val is None:
-                # 2. Literatür tablosu kontrolü
-                lit_key = tuple(sorted((ci, cj)))
-                lit_val = _PR_SRK_KIJ.get(lit_key)
-                if lit_val is not None:
-                    val = float(lit_val)
-                    src = "literature_pr_srk"
-                else:
-                    val = 0.0
-                    src = "default_zero"
-                    if ci in _HIGH_ERROR_COMPONENTS or cj in _HIGH_ERROR_COMPONENTS:
-                        risky_missing.append(f"{ci}-{cj}")
+            pair = tuple(sorted((ci, cj)))
+            if pair in overrides:
+                val, src = overrides[pair], "user_override"
+            elif pair in _PR_SRK_KIJ:
+                val, src = _PR_SRK_KIJ[pair], "literature_pr_srk"
+            else:
+                val, src = 0.0, "default_zero"
+                if ci in _HIGH_ERROR_COMPONENTS or cj in _HIGH_ERROR_COMPONENTS:
+                    risky_missing.append(f"{ci}-{cj}")
 
             matrix[i][j] = val
             matrix[j][i] = val
@@ -405,7 +362,7 @@ def get_kij_matrix_for_composition(
         "matrix": matrix,
         "sources": sources,
         "risky_missing_pairs": risky_missing,
-        "has_overrides": bool(custom_overrides),
+        "has_overrides": bool(overrides),
     }
 
 

@@ -773,11 +773,13 @@ class ThermoMethodSuite:
             v = 1.0 / max(1e-6, st.density)  # m3/kg
             cp = max(100.0, float(st.Cp))  # J/(kg.K)
             
-            # (dv/dT)_P via central/forward difference
+            # (dv/dT)_P, central difference: a one-sided one is 1.4 % off in work near the critical point
             dt = 0.5
-            st_plus = self.thermo_solver.get_properties(p_pa, t_k + dt, gas_obj, eos)
-            v_plus = 1.0 / max(1e-6, st_plus.density)
-            dv_dt = (v_plus - v) / dt
+            v_plus, v_minus = (
+                1.0 / max(1e-6, self.thermo_solver.get_properties(p_pa, t, gas_obj, eos).density)
+                for t in (t_k + dt, t_k - dt)
+            )
+            dv_dt = (v_plus - v_minus) / (2.0 * dt)
             
             # 1st Law ODE: dT/dP
             dt_dp = (v * (1.0 / poly_eff - 1.0) + t_k * dv_dt) / cp
@@ -1082,8 +1084,7 @@ class ThermoMethodSuite:
                 t_mid = math.sqrt(max(1.0, t_in * t2_guess))
                 _, x_mid, y_mid, m_t_mid, k_mid = _eval_schultz_point(p_mid, t_mid)
             except Exception as error:
-                self.logger.warning(f"Metot 6 iterasyon hatası: {error}")
-                break
+                raise RuntimeError(f"Çıkış özellikleri hesaplanamadı (Metot 6, iter {iteration}): {error}")
 
             X_eff = (x1 + 4.0 * x_mid + x2) / 6.0
             Y_eff = (y1 + 4.0 * y_mid + y2) / 6.0

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, is_dataclass
 
-from kasp.i18n import tr
+from kasp.i18n import set_tr_text, tr
 
 
 GRAPH_KEY_BY_LABEL = {
@@ -27,6 +27,16 @@ GRAPH_KEY_BY_LABEL = {
     "Cache Performansı": "cache_performance",
     "Cache Performance": "cache_performance",
 }
+
+
+def _fallback_sentence(results):
+    """What replaced the chosen EOS; the ideal gas is only the last resort."""
+    used = results.get("effective_eos")
+    if used == "ideal_gas":
+        return "Hiçbir hal denklemi çalışmadığı için ideal gaz yaklaşımı kullanıldı."
+    if used and used != results.get("requested_eos"):
+        return f"İstenen hal denklemi kullanılamadı; hesaplamada kullanılan: {used}."
+    return "Termodinamik kütüphane bazı noktalarda yedek hesap yolu kullandı."
 
 
 def build_consistency_info_html(results):
@@ -52,7 +62,7 @@ def build_consistency_info_html(results):
     if not results.get("consistency_converged", False):
         info_text += "<br><span style='color:orange;'>⚠️ Yakınsamadı; sonuç hedef verimi karşılamıyor!</span>"
     if results.get("fallback_used", False):
-        info_text += "<br><span style='color:#b45309;'><b>Fallback:</b> Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı.</span>"
+        info_text += "<br><span style='color:#b45309;'><b>Fallback:</b> " + _fallback_sentence(results) + "</span>"
     return info_text
 
 
@@ -60,7 +70,7 @@ def build_fallback_summary_lines(results):
     if not results.get("fallback_used", False):
         return []
 
-    lines = ["Fallback Uyarısı: Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı."]
+    lines = ["Fallback Uyarısı: " + _fallback_sentence(results)]
     if results.get("fallback_stage_numbers"):
         stage_text = ", ".join(str(stage) for stage in results["fallback_stage_numbers"])
         lines.append(f"Etkilenen Kademeler: {stage_text}")
@@ -94,7 +104,7 @@ def build_fallback_info_html(results):
         return None
 
     html_lines = [
-        "<b>Fallback Uyarısı:</b> Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı."
+        "<b>Fallback Uyarısı:</b> " + _fallback_sentence(results)
     ]
     if results.get("fallback_stage_numbers"):
         stage_text = ", ".join(str(stage) for stage in results["fallback_stage_numbers"])
@@ -248,7 +258,7 @@ class DesignResultsPresenter:
         consistency_html = build_consistency_info_html(results)
         if consistency_html:
             self.window.consistency_info_group.setVisible(True)
-            self.window.consistency_info_label.setText(consistency_html)
+            set_tr_text(self.window.consistency_info_label, consistency_html)
         else:
             self.window.consistency_info_group.setVisible(False)
 
@@ -258,7 +268,7 @@ class DesignResultsPresenter:
         if fallback_group is not None and fallback_label is not None:
             if fallback_html:
                 fallback_group.setVisible(True)
-                fallback_label.setText(fallback_html)
+                set_tr_text(fallback_label, fallback_html)
             else:
                 fallback_group.setVisible(False)
 

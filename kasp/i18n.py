@@ -19,11 +19,8 @@ _EXACT_TRANSLATIONS = {
     "Yük ve gücün karara katılması için iki devir de girilmelidir; boşsa karar yalnızca verime dayanır.": "Enter both speeds to judge head and power; if blank, the verdict uses efficiency only.",
     "Debi (Tek Ünite):": "Flow (One Unit):",
     "Düzeltilmiş Güç / Isı Oranı:": "Corrected Power / Heat Rate:",
-    "Turbin Gucu": "Turbine Power",
-    "Kompresor Mil Gucu": "Compressor Shaft Power",
     "Performans Durumu": "Performance Status",
     "Performans Durumu:": "Performance Status:",
-    "puan (k=2)": "points (k=2)",
     "ψ (Basınç katsayısı, varsayım)": "ψ (Head coefficient, assumed)",
     "φ (Debi katsayısı, varsayım)": "φ (Flow coefficient, assumed)",
     "Çark sayısı (tahmin)": "Impeller count (estimate)",
@@ -70,6 +67,20 @@ _EXACT_TRANSLATIONS = {
 }
 
 _SUBSTRING_TRANSLATIONS = {
+    "Turbin Gucu": "Turbine Power",
+    "Kompresor Mil Gucu": "Compressor Shaft Power",
+    "puan (k=2)": "points (k=2)",
+    "Fallback Uyarısı:": "Fallback Warning:",
+    "Hiçbir hal denklemi çalışmadığı için ideal gaz yaklaşımı kullanıldı.": "No equation of state worked, so the ideal gas approximation was used.",
+    "İstenen hal denklemi kullanılamadı; hesaplamada kullanılan: ": "The selected equation of state could not be used; the calculation used: ",
+    "Termodinamik kütüphane bazı noktalarda yedek hesap yolu kullandı.": "The thermodynamic library used a backup calculation path at some points.",
+    "Girilen k_ij değerleri": "The entered k_ij values",
+    "hesabında kullanılmadı; yalnızca PR, SRK ve CCP bu değerleri kullanır.": "do not apply to this calculation; only PR, SRK and CCP use them.",
+    "Yüksek CO₂": "High CO₂",
+    "Hidrojen Karışımı": "Hydrogen Mixture",
+    "Zengin Gaz": "Rich Gas",
+    "En düşük Z sapmasını <b>GERG-2008</b> verir.": "<b>GERG-2008</b> gives the lowest Z deviation.",
+    "Tek fazlı gazda en düşük Z sapmasını <b>GERG-2008</b> verir.": "<b>GERG-2008</b> gives the lowest Z deviation for single-phase gas.",
     "Kompresör Analiz ve Seçim Platformu": "Compressor Analysis and Selection Platform",
     "Gelişmiş termodinamik, akışkan dinamiği ve turbomakine hesaplamaları için Python tabanlı platform.": "Python-based platform for advanced thermodynamic, fluid dynamics, and turbomachinery calculations.",
     "V4.6 Yenilikleri: Responsive UI, QScrollArea sol panel, DPI ölçeklendirme.": "V4.6 updates: responsive UI, left-side QScrollArea panel, DPI scaling.",
@@ -270,6 +281,15 @@ def apply_window_language(widget: QWidget) -> None:
         _apply(widget)
     except ImportError:
         pass
+
+
+def set_tr_text(label, text: str) -> None:
+    """Show `text` translated and keep it as the source for the next language change."""
+    shown = tr(text)
+    label.setText(shown)
+    if hasattr(label, "setProperty"):
+        label.setProperty("tr_text", text)
+        label.setProperty("tr_shown", shown)
 
 
 def tr(text: str) -> str:

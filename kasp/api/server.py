@@ -31,7 +31,8 @@ from kasp.core.thermo import ThermoEngine
 from kasp.core.properties import COOLPROP_LOADED
 from kasp.core.constants import SUPPORTED_GASES, UNIT_OPTIONS, DEFAULT_COMPOSITION
 from kasp.api.v1 import api_v1
-from kasp.services.validation_service import fuel_gas_errors
+from kasp.services.calculation_service import SUPPORTED_CORE_EOS
+from kasp.services.validation_service import fuel_gas_errors, gas_composition_errors
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -172,7 +173,8 @@ class DesignInputs(BaseModel):
 
 def _checked_design_inputs(inputs: DesignInputs) -> Dict[str, Any]:
     data = inputs.model_dump() if hasattr(inputs, "model_dump") else inputs.dict()
-    messages = [error["message"] for error in design_range_errors(data)] + fuel_gas_errors(data)
+    messages = [error["message"] for error in design_range_errors(data)]
+    messages += gas_composition_errors(data["gas_comp"]) + fuel_gas_errors(data)
     if messages:
         raise HTTPException(status_code=422, detail="; ".join(messages))
     return data
@@ -181,6 +183,11 @@ def _checked_design_inputs(inputs: DesignInputs) -> Dict[str, Any]:
 @app.post("/api/calculate/design", dependencies=_PROTECTED)
 async def calculate_design(inputs: DesignInputs):
     input_data = _checked_design_inputs(inputs)
+    if inputs.eos_method not in SUPPORTED_CORE_EOS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Desteklenmeyen EOS modeli: {inputs.eos_method}. Geçerli modeller: {', '.join(SUPPORTED_CORE_EOS)}",
+        )
     try:
         # Tutarlilik modu secimi calculate_design_performance_with_mode ile uygulanir (P1)
         input_data["use_consistency_iteration"] = bool(inputs.consistency_check)

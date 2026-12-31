@@ -6,7 +6,7 @@ and ASME PTC-10 Off-Design Performance Evaluation.
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -65,6 +65,8 @@ class DesignCalculationRequest(BaseModel):
     use_consistency_iteration: bool = False
     max_consistency_iter: int = Field(default=20, ge=1, le=50)
     consistency_tolerance: float = Field(default=0.1, gt=0)
+    lhv_source: Literal["kasp", "thermo", "iso6976"] = "kasp"
+    solver_method: Literal["auto", "aj_nr", "fd_nr", "brent", "benchmark"] = "aj_nr"
 
 
 class PerformanceCalculationRequest(BaseModel):
