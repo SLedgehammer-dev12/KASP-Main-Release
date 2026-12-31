@@ -505,6 +505,8 @@ class AirFinnedGasCooler:
         self.saturation_note = ""
         self._cache = {}
         self._cache_max = 4096
+        self._saturation = {}  # by pressure
+        self._gas_path = None  # (P, coldest T, state): a full flash found gas here, so every warmer point is gas
         self.kompozisyon_raw = akiskan_kompozisyon.copy()
         raw_total = sum(v["yuzde"] for v in self.kompozisyon_raw.values()) if self.kompozisyon_raw else 0.0
         self.mol_kompozisyon_coolprop = self._kutlesel_mol_cevir(self.kompozisyon_raw)
@@ -668,6 +670,16 @@ class AirFinnedGasCooler:
         return faz_isim
 
     def _get_saturation_properties(self, P_Pa):
+        if P_Pa not in self._saturation:
+            self._saturation[P_Pa] = self._solve_saturation_properties(P_Pa)
+        sat = self._saturation[P_Pa]
+        if sat:
+            self.saturation_backend = sat["backend"]
+            self.saturation_fallback_applied = sat["fallback_applied"]
+            self.saturation_note = sat["note"]
+        return sat
+
+    def _solve_saturation_properties(self, P_Pa):
         first = "GERG-2008" if self.engine == "neqsim" else self.eos
         resolved_keys = [resolve_fluid_name(k) for k in self.bilesen_keys]
         try:
@@ -989,12 +1001,49 @@ class AirFinnedGasCooler:
                     pass
             raise
 
+    def _start_gas_path(self, P_Pa, T_coldest_K):
+        """Confirm single-phase gas at the cold end; the slow stability test of a mixture flash is then not repeated.
+
+        At constant pressure the two-phase region is one temperature interval, so nothing condenses above a gas point.
+        """
+        if self.engine != "CoolProp" or self.eos != "HEOS" or len(self.bilesen_keys) < 2:
+            return
+        if self._gas_path and self._gas_path[0] == P_Pa and self._gas_path[1] <= T_coldest_K:
+            return
+        self._gas_path = None
+        try:
+            if self._get_saturation_properties(P_Pa) or self._phase_at_pt(P_Pa, T_coldest_K) not in (
+                "Gaz", "Süperkritik Gaz"
+            ):
+                return
+            state = self._init_abstract_state()
+            state.specify_phase(CP.iphase_gas)
+        except Exception:
+            return
+        self._gas_path = (P_Pa, T_coldest_K, state)
+
+    def _gas_path_state(self, P_Pa, T_K):
+        """State on the confirmed gas path (valid until the next call), or None: use a full flash."""
+        if not self._gas_path or self._gas_path[0] != P_Pa or T_K < self._gas_path[1]:
+            return None
+        try:
+            self._gas_path[2].update(CP.PT_INPUTS, P_Pa, T_K)
+            return self._gas_path[2]
+        except Exception:
+            return None
+
+    def _phase_at_pt(self, P_Pa, T_K):
+        key = ("F", P_Pa, T_K)
+        if key not in self._cache:
+            self._cache[key] = self._gercek_faz_belirle(self._build_state_from_pt(P_Pa, T_K))
+        return self._cache[key]
+
     def _h_at_pt(self, P_Pa, T_K):
         key = (round(P_Pa, 0), round(T_K, 3))
         cached = self._cache.get(("H", key))
         if cached is not None:
             return cached
-        val = self._build_state_from_pt(P_Pa, T_K).hmass()
+        val = (self._gas_path_state(P_Pa, T_K) or self._build_state_from_pt(P_Pa, T_K)).hmass()
         if len(self._cache) >= self._cache_max:
             self._cache.clear()
         self._cache[("H", key)] = val
@@ -1241,10 +1290,12 @@ class AirFinnedGasCooler:
         mw_list = []
         visc_list = []
         cond_list = []
-        state = self._init_abstract_state()
         is_liquid = False
         try:
-            state.update(CP.PT_INPUTS, P_Pa, T_K)
+            state = self._gas_path_state(P_Pa, T_K)
+            if state is None:
+                state = self._init_abstract_state()
+                state.update(CP.PT_INPUTS, P_Pa, T_K)
             rho = state.rhomass()
             cp = state.cpmass()
             # A HEOS mixture flash also reports "liquid" for gas; same density limit as _gercek_faz_belirle
@@ -1383,9 +1434,8 @@ class AirFinnedGasCooler:
         T_avg_SI = (T_in_SI + T_out_SI) / 2.0
         P_avg_SI = (P_in_SI + P_out_SI) / 2.0
         
-        props_in = self.get_mixture_transport_properties(P_in_SI, T_in_SI)
-        props_out = self.get_mixture_transport_properties(P_out_SI, T_out_SI)
-        
+        self._start_gas_path(P_avg_SI, T_out_SI)
+
         H_in = self._h_at_pt(P_in_SI, T_in_SI)
         H_out = self._h_at_pt(P_out_SI, T_out_SI)
         Q_total_W = m_dot_SI * (H_in - H_out)
@@ -1420,7 +1470,7 @@ class AirFinnedGasCooler:
                 "conductivity": x_avg * props_vap["conductivity"] + (1 - x_avg) * k_l,
                 "density": rho_tp,
                 "cp": x_avg * props_vap["cp"] + (1 - x_avg) * cp_l,
-                "mw": props_in["mw"]
+                "mw": props_vap["mw"]
             }
         else:
             props_avg = self.get_mixture_transport_properties(P_avg_SI, T_avg_SI)
@@ -1620,8 +1670,8 @@ class AirFinnedGasCooler:
             "gas_dP_bar": dP_process_total_Pa / 1e5,
             "gas_dP_friction_bar": dP_process_friction / 1e5,
             "gas_dP_minor_bar": dP_process_minor / 1e5,
-            "gas_in_phase": self._gercek_faz_belirle(self._build_state_from_pt(P_in_SI, T_in_SI)),
-            "gas_out_phase": self._gercek_faz_belirle(self._build_state_from_pt(P_out_SI, T_out_SI)),
+            "gas_in_phase": self._phase_at_pt(P_in_SI, T_in_SI),
+            "gas_out_phase": self._phase_at_pt(P_out_SI, T_out_SI),
             "condensation_applied": is_condensing,
             "dP_dynamic_Pa": dP_dynamic,
             "dP_plenum_Pa": dP_plenum,

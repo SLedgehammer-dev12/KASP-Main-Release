@@ -536,6 +536,43 @@ def test_gas_viscosity_does_not_use_the_liquid_mixing_rule():
         assert heos[key] == pytest.approx(pr[key], rel=1e-6), key
 
 
+def test_cooler_selection_needs_few_full_flashes(monkeypatch):
+    # The station page recalculates on every input change. One mixture flash takes about 30 ms; there were 171 here.
+    from kasp.integrations.air_cooler.adapter import AirCoolerAdapter, AirFinnedGasCooler
+    calls = {"flash": 0, "rating": 0}
+
+    def count(cls, name, key):
+        original = getattr(cls, name)
+
+        def counted(*args):
+            calls[key] += 1
+            return original(*args)
+
+        monkeypatch.setattr(cls, name, counted)
+
+    count(AirFinnedGasCooler, "_update_state_at_pt", "flash")
+    count(AirCoolerAdapter, "calculate", "rating")
+    result = calculate_station_process_model({**CASES["natural_gas"], "ambient_temp": 40.0})
+    assert result["equipment_sizing"]["air_coolers"]["capacity_limited"] is True
+    assert 0 < calls["flash"] <= 25 and 0 < calls["rating"] <= 35, calls
+
+
+@pytest.mark.parametrize("gas, p_bar, t_out_c, fast", [(NG, 75.0, 45.0, True), (CO2, 65.0, 45.0, True), (CO2, 150.0, 45.0, False)])
+def test_gas_path_gives_the_results_of_the_full_flash(monkeypatch, gas, p_bar, t_out_c, fast):
+    # Dense CO2 is not confirmed as gas, so it keeps the full flash.
+    from kasp.integrations.air_cooler.adapter import AirCoolerAdapter, AirFinnedGasCooler
+    payload = {**COOLER, "composition": gas, "p_in_bar": p_bar, "p_out_bar": p_bar - 0.4, "t_out_c": t_out_c, "auto_size": False}
+    model = AirCoolerAdapter.build_cooler(payload)
+    quick = AirCoolerAdapter().calculate(payload, model)["results"]
+    assert (model._gas_path is not None) is fast
+    monkeypatch.setattr(AirFinnedGasCooler, "_start_gas_path", lambda *args: None)
+    model = AirCoolerAdapter.build_cooler(payload)
+    full = AirCoolerAdapter().calculate(payload, model)["results"]
+    assert model._gas_path is None
+    for key in ("overdesign_pct", "gas_pressure_drop_bar", "required_area_m2", "heat_duty_kw"):
+        assert quick[key] == pytest.approx(full[key], rel=1e-9), key
+
+
 def test_capacity_warning_names_a_bay_count_that_works():
     _, ac = cooler(ambient_temp=35.0, cooler_bays_count=4)
     note = next(w for w in ac["design_warnings"] if "kapasitesi yetersiz" in w)
