@@ -44,7 +44,7 @@ ENGINEERING_PRESETS = [
         "id": "lng_boiloff",
         "icon": "❄️",
         "title": "LNG Boil-Off / Besleme",
-        "subtitle": "30→80 bar, -20°C Kriyojenik",
+        "subtitle": "30→80 bar, -20°C Kriyojenik, tek kademe",
         "inputs": {
             "p_in": 30.0,
             "p_in_unit": "bar(g)",

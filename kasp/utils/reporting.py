@@ -1059,7 +1059,7 @@ class ReportGenerator:
             """Eksik referans '—' olarak yazılır; sıfır sapma gibi gösterilmez."""
             return [
                 Paragraph(label, styles['Normal']),
-                f"{actual:.{digits}f}",
+                f"{actual:.{digits}f}" if actual is not None else "Hesaplanamadı",
                 f"{_safe_float(expected):.{digits}f}" if expected is not None else "—",
                 f"{_safe_float(deviation):.2f}" if deviation is not None else "—",
                 self._get_status_icon(_safe_float(deviation)) if judged and deviation is not None else "Bilgi",
@@ -1086,9 +1086,9 @@ class ReportGenerator:
                      judged=item['status'] != 'INFO')
                 for item in (results.get('verdict_rows') or [])[1:]
             ],
-            _row('Isıl Verim (%)', _eff_pct(results.get('actual_therm_eff', results.get('turb_eff', 0.0))) or 0.0,
+            _row('Isıl Verim (%)', _eff_pct(results.get('actual_therm_eff', results.get('turb_eff', 0.0))),
                  _eff_pct(results.get('expected_therm_eff')), dev_therm, 2, judged=False),
-            _row('Isı Oranı (kJ/kWh)', _safe_float(results.get('actual_heat_rate'), 0.0),
+            _row('Isı Oranı (kJ/kWh)', _safe_float(results.get('actual_heat_rate'), None),
                  results.get('expected_heat_rate'), dev_hr, 0, judged=False),
             _row('Mil Gücü, ölçülen koşulda (kW)', _safe_float(results.get('actual_power', results.get('shaft_power_kw')), 0.0),
                  results.get('expected_power'), dev_pwr, 0, judged=False),
@@ -1211,7 +1211,7 @@ class ReportGenerator:
                 [['Türbin Gücü (ISO)', f"{_safe_float(results['corrected_driver_power_kw']):.0f} kW", 'ISO/PTC']]
                 if results.get('corrected_driver_power_kw') is not None else []
             ),
-            ['Düzeltilmiş Isı Oranı', f"{results.get('corrected_heat_rate', 0.0):.0f} kJ/kWh", 'ISO/PTC'],
+            ['Düzeltilmiş Isı Oranı', "Hesaplanamadı" if results.get('corrected_heat_rate') is None else f"{results['corrected_heat_rate']:.0f} kJ/kWh", 'ISO/PTC'],
         ]
         
         correction_table = Table(correction_data, colWidths=[120, 80, 100])

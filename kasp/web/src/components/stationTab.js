@@ -619,20 +619,16 @@ export function renderStationTab(container) {
       if (stationInputs.filter_outlet_pipe_size) mergedInputs.filter_outlet_pipe_size = stationInputs.filter_outlet_pipe_size;
       else delete mergedInputs.filter_outlet_pipe_size;
 
+      // The station uses this detailed result (gas ΔP, outlet) only if it was calculated for the same cooler.
+      const cachedAirCooler = projectStore.getState().modules?.air_cooler?.results;
+      if (cachedAirCooler) mergedInputs.air_cooler_design = cachedAirCooler;
+
       stationData = await api.post("/api/v1/calculations/station", {
         inputs: mergedInputs,
         design_results: proj.isResultsStale ? null : proj.results,
       });
-      const cachedAirCooler = projectStore.getState().modules?.air_cooler?.results;
-      const stationCooler = stationData?.equipment_sizing?.air_coolers;
-      if (cachedAirCooler && stationCooler) {
-        const sameCase =
-          cachedAirCooler.bay_count === stationCooler.bay_count &&
-          cachedAirCooler.gas_inlet_temp_c === stationCooler.inlet_temp_c &&
-          cachedAirCooler.gas_outlet_temp_c === stationCooler.outlet_temp_c &&
-          cachedAirCooler.air_inlet_temp_c === stationCooler.air_inlet_temp_c;
-        if (sameCase) stationCooler.detailed_design = cachedAirCooler;
-        else invalidateAirCoolerCache(); // sized for another cooler, must not reach reports either
+      if (cachedAirCooler && !stationData?.equipment_sizing?.air_coolers?.detailed_design) {
+        invalidateAirCoolerCache(); // sized for another cooler, must not reach reports either
       }
       setStationData(stationData);
     } catch (err) {
@@ -779,7 +775,7 @@ export function renderStationTab(container) {
     });
     inspMount.querySelector("#btn-detailed-air-cooler")?.addEventListener("click", async (event) => {
       const btn = event.currentTarget;
-      const detail = inspMount.querySelector("#air-cooler-detail");
+      let detail = inspMount.querySelector("#air-cooler-detail");
       const originalText = btn.textContent;
       btn.disabled = true;
       btn.textContent = t("btn_calculating", uiStore.getState().lang);
@@ -808,18 +804,16 @@ export function renderStationTab(container) {
           air_in_c: airInC,
           air_out_c: airOutC,
           bay_count: acObj.bay_count ?? 1,
-          geometry: { n_fans: acObj.fans_per_bay ?? 2 },
+          geometry: { n_fans: acObj.fans_per_bay ?? 2, tube_thickness: acObj.tube_bundle?.tube_wall_m ?? 0.00277 },
           ambient_pressure: inputs.ambient_pressure,
           altitude: inputs.altitude,
           auto_size: true,
         };
         const res = await api.post("/api/v1/modules/air_cooler/calculate", { payload });
         setModuleResult("air_cooler", res);
-        if (stationData?.equipment_sizing?.air_coolers) {
-          stationData.equipment_sizing.air_coolers.detailed_design = res.results || null;
-          setStationData(stationData);
-          mount3dView();
-        }
+        // Its gas ΔP and outlet now govern the station; the refresh also redraws this drawer.
+        await fetchStationData();
+        detail = container.querySelector("#air-cooler-detail");
         const r = res.results || {};
         if (detail) {
           detail.innerHTML = `
@@ -1879,7 +1873,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           <tr><td>Maks. Gaz Çıkış Sınırı / Gerçek Çıkış</td><td>${eq.air_coolers.requested_max_outlet_temp_c ?? eq.air_coolers.outlet_temp_c}°C → <b>${eq.air_coolers.outlet_temp_c}°C</b></td></tr>
           <tr><td>Soğutma Havası Giriş / Çıkış</td><td>${eq.air_coolers.air_inlet_temp_c ?? 15}°C → ${eq.air_coolers.air_outlet_temp_c ?? 30}°C</td></tr>
           <tr><td>Fan Modülü &amp; Tahrik</td><td>${eq.air_coolers.total_fans} Adet Forced-Draft VFD (IEEE 519 · ≥%95 Verim · ≤${eq.air_coolers.max_fan_tip_speed_ms ?? 50} m/s · ≤${eq.air_coolers.fan_motor_max_kw ?? 29.8} kW)</td></tr>
-          <tr><td>Dinamik Tüp Demeti ΔP</td><td><b>${eq.air_coolers.pressure_drop_bar} bar</b> (İzin ≤${eq.air_coolers.tube_bundle?.allowable_dp_bar ?? 0.50} bar · v=${eq.air_coolers.tube_bundle?.tube_velocity_ms ?? "-"} m/s · 12 BWG)</td></tr>
+          <tr><td>Dinamik Tüp Demeti ΔP (${escapeHtml(t(eq.air_coolers.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", lang))})</td><td><b>${eq.air_coolers.pressure_drop_bar} bar</b> (İzin ≤${eq.air_coolers.tube_bundle?.allowable_dp_bar ?? 0.50} bar · v=${eq.air_coolers.tube_bundle?.tube_velocity_ms ?? "-"} m/s · 12 BWG)</td></tr>
           <tr><td>Güvenlik &amp; Güneşlik</td><td>Murphy Titreşim Stop · 2.0 mm Ekstrüde Alüminyum Panjur · Kilitli Manuel İzolasyon + 1" Vent/Drenaj</td></tr>
           ${eq.air_coolers.cooler_bypass_valve_sizing ? `<tr><td>TCV Boyut</td><td>${escapeHtml(eq.air_coolers.cooler_bypass_valve_sizing.valve_inch)} • Cv ${Number(eq.air_coolers.cooler_bypass_valve_sizing.required_cv).toFixed(1)}</td></tr>` : ''}
         </table>

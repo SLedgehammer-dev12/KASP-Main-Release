@@ -26,7 +26,7 @@ def performance_eff_to_decimal(value, default=0.0):
 
 
 def performance_pct_deviation(actual, expected):
-    if expected in (None, 0):
+    if actual is None or expected in (None, 0):
         return None
     return ((actual - expected) / expected) * 100.0
 
@@ -98,7 +98,7 @@ def build_performance_report_payload(
 
     actual_poly_eff = performance_eff_to_decimal(raw_results.get("poly_eff", 0.0))
     actual_therm_eff = performance_eff_to_decimal(
-        raw_results.get("actual_therm_eff", raw_results.get("turb_eff", 0.0))
+        raw_results.get("actual_therm_eff", raw_results.get("turb_eff", 0.0)), None
     )
     actual_heat_rate = raw_results.get("actual_heat_rate", 0.0)
     actual_power = raw_results.get("shaft_power_kw", 0.0)

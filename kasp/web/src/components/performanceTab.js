@@ -362,7 +362,7 @@ export function renderPerformanceTab(container) {
                   <span class="metric-unit">kg/h</span>
                 </div>
                 <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
-                  Isı Oranı: <strong>${Math.round(Number(evalResults.actual_heat_rate || 0)).toLocaleString("tr-TR")} kJ/kWh</strong> • η_th: %${Number(evalResults.turb_eff || 0).toFixed(1)}
+                  Isı Oranı: <strong>${evalResults.actual_heat_rate == null ? "—" : `${Math.round(Number(evalResults.actual_heat_rate)).toLocaleString("tr-TR")} kJ/kWh`}</strong> • η_th: ${evalResults.turb_eff == null ? "—" : `%${Number(evalResults.turb_eff).toFixed(1)}`}
                 </div>
               </div>
             </div>

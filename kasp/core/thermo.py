@@ -710,7 +710,13 @@ class ThermoEngine:
                     perf_warnings.append(
                         "Proses gazı yakıt olarak kullanılamaz; dış yakıt gazı alt ısıl değeri 50000 kJ/kg varsayıldı."
                     )
-                if not fuel_warning:
+                if lhv_kj_kg > 0:
+                    if fuel_warning:
+                        perf_warnings.append(
+                            f"Yakıt gazının alt ısıl değeri {lhv_kj_kg:.0f} kJ/kg, ön kontrol sınırının "
+                            f"({EngineSettings.MIN_FUEL_LHV_KJ_KG:.0f} kJ/kg) altında; türbin verimi ölçülen yakıt "
+                            "debisinden hesaplandı, yakıt bileşimini kontrol edin."
+                        )
                     fuel_kw = (fuel_cons_kg_h * lhv_kj_kg) / 3600.0
                     raw_turb_eff = motor_power_kw / fuel_kw if fuel_kw > 0 else 0.0
                     if raw_turb_eff > 1.0 or raw_turb_eff < 0.0:
@@ -719,6 +725,7 @@ class ThermoEngine:
                         )
                     turb_eff = max(0.0, min(1.0, raw_turb_eff))
                 else:
+                    turb_eff = None
                     perf_warnings.append(
                         f"Türbin verimi hesaplanamadı: girilen yakıt gazının alt ısıl değeri {lhv_kj_kg:.0f} kJ/kg."
                     )
@@ -743,12 +750,12 @@ class ThermoEngine:
             'test_speed_rpm': test_speed_rpm,
             'design_speed_rpm': design_speed_rpm,
             'motor_power_kw': motor_power_kw,
-            'turb_eff': turb_eff * 100.0,
+            'turb_eff': turb_eff * 100.0 if turb_eff is not None else None,
             'fuel_cons_kg_h': fuel_cons_kg_h,
-            'actual_heat_rate': actual_heat_rate,
+            'actual_heat_rate': actual_heat_rate if turb_eff is not None else None,
             'corrected_power_kw': corrected_shaft["corrected_power_kw"],
             'corrected_driver_power_kw': corrected["corrected_power_kw"] if turbine_corrected else None,
-            'corrected_heat_rate': corrected["corrected_heat_rate_kj_kwh"],
+            'corrected_heat_rate': corrected["corrected_heat_rate_kj_kwh"] if turb_eff is not None else None,
             'correction_factors': corrected["correction_factors"],
             'fuel_gas_properties': self.calculate_fuel_gas_properties(fuel_composition),
             'warnings': perf_warnings,

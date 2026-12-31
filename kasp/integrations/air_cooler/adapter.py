@@ -231,6 +231,7 @@ class AirCoolerAdapter:
             "design_ok": design_ok,
             "bay_count": bay_count,
             "mass_flow_per_bay_kgs": _f(payload.get("mass_flow_kgs"), 12.0) / bay_count,
+            "gas_inlet_pressure_bar": _f(payload.get("p_in_bar"), 60.0),
             "gas_inlet_temp_c": _f(payload.get("t_in_c")),
             "gas_outlet_temp_c": _f(payload.get("t_out_c")),
             "air_inlet_temp_c": _f(payload.get("air_in_c")),

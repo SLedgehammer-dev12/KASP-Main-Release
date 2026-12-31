@@ -313,6 +313,7 @@ export const DEFAULT_DESIGN_INPUTS = {
   max_consistency_iter: 20,
   consistency_tolerance: 0.1,
   custom_kij: {},
+  fuel_gas_comp: {},
 };
 
 const LEGACY_EOS_MAP = {
@@ -727,6 +728,7 @@ export function applyPreset(presetId) {
     projectStore.setState((s) => {
       const nextInputs = {
         ...s.inputs,
+        fuel_gas_comp: {}, // the previous fuel does not belong to the new case
         ...preset.inputs,
         ...(cleanGasComp ? { gas_comp: cleanGasComp } : {}),
       };

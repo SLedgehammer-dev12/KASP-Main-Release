@@ -106,8 +106,11 @@ def build_input_signature(inputs: Dict[str, Any], *, eos: str, **resolved: Any) 
             intercooler_t, inputs.get("intercooler_t_unit") or "°C", "°C"
         )
     consistency = inputs.get("use_consistency_iteration", inputs.get("consistency_check"))
+    fuel_gas = inputs.get("fuel_gas_comp")
     return {
         "gas_comp": GasMixtureBuilder.validate_and_normalize(inputs["gas_comp"]),
+        # An empty fuel gas means that the process gas is burned
+        "fuel_gas_comp": GasMixtureBuilder.validate_and_normalize(fuel_gas) if fuel_gas else {},
         "eos": eos,
         "method": resolve_supported_method(method) if method else None,
         "custom_kij": dict(inputs.get("custom_kij") or {}),
@@ -125,9 +128,10 @@ def build_input_signature(inputs: Dict[str, Any], *, eos: str, **resolved: Any) 
 def input_signature_differences(stored: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
     """Name the inputs in which `current` differs from `stored`; inputs absent from `current` are skipped."""
     differences = []
-    old_gas, new_gas = stored.get("gas_comp") or {}, current["gas_comp"]
-    if any(abs(old_gas.get(g, 0.0) - new_gas.get(g, 0.0)) > 1e-5 for g in {*old_gas, *new_gas}):
-        differences.append("gaz bileşimi")
+    for key, label in (("gas_comp", "gaz bileşimi"), ("fuel_gas_comp", "yakıt gazı bileşimi")):
+        old_gas, new_gas = stored.get(key) or {}, current.get(key) or {}
+        if any(abs(old_gas.get(g, 0.0) - new_gas.get(g, 0.0)) > 1e-5 for g in {*old_gas, *new_gas}):
+            differences.append(label)
     for key, label in (
         ("eos", "EOS modeli"),
         ("method", "hesap yöntemi"),

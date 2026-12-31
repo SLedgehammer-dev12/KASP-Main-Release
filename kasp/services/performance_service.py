@@ -555,16 +555,17 @@ def evaluate_field_performance(
     design_poly_eff = reference.get("poly_eff")
     dev_poly_eff = round(_pct_dev(actual_poly_eff, design_poly_eff), 2) if design_poly_eff is not None else None
 
-    actual_therm_eff = float(raw_results.get("turb_eff", expected_therm_eff))
-    dev_therm_eff = round(_pct_dev(actual_therm_eff, expected_therm_eff), 2)
+    # None: the entered fuel has no heating value, so the efficiency and heat rate are unknown
+    actual_therm_eff = raw_results["turb_eff"]
+    dev_therm_eff = round(_pct_dev(actual_therm_eff, expected_therm_eff), 2) if actual_therm_eff is not None else None
 
-    actual_hr = float(raw_results.get("actual_heat_rate", 0.0))
+    actual_hr = raw_results["actual_heat_rate"]
     expected_hr = (
         design_hr
         if design_hr > 0
-        else ((3600.0 / (expected_therm_eff / 100.0)) if expected_therm_eff > 0 else actual_hr)
+        else ((3600.0 / (expected_therm_eff / 100.0)) if expected_therm_eff > 0 else actual_hr or 0.0)
     )
-    dev_hr = round(_pct_dev(actual_hr, expected_hr), 2)
+    dev_hr = round(_pct_dev(actual_hr, expected_hr), 2) if actual_hr is not None else None
     dev_pwr = round(_pct_dev(actual_pwr, design_pwr), 2) if design_pwr else None
     if driver_mode == "turb_eff" and not design_reference:
         # Efficiency was entered, not measured: comparing it with itself says nothing
@@ -586,7 +587,7 @@ def evaluate_field_performance(
     raw_results["actual_poly_eff"] = round(actual_poly_eff, 2)
     raw_results["design_poly_eff"] = round(design_poly_eff, 2) if design_poly_eff is not None else None
     raw_results["deviation_poly_eff"] = dev_poly_eff
-    raw_results["actual_therm_eff"] = round(actual_therm_eff, 2)
+    raw_results["actual_therm_eff"] = round(actual_therm_eff, 2) if actual_therm_eff is not None else None
     raw_results["expected_therm_eff"] = round(expected_therm_eff, 2)
     raw_results["deviation_therm_eff"] = dev_therm_eff
     raw_results["expected_heat_rate"] = round(expected_hr, 1)

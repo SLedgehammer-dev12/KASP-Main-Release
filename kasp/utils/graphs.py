@@ -825,12 +825,13 @@ class GraphGenerator:
             gas_kw = float(results.get("power_gas_per_unit_kw", shaft_kw * 0.92))
             fuel_is_estimated = fuel_kw <= 0
             if fuel_is_estimated:
-                fuel_kw = motor_kw / 0.35
+                heat_rate = float(results.get("heat_rate") or 0) or 3600.0 / 0.35
+                fuel_kw = motor_kw * heat_rate / 3600.0
 
             fuel_loss = max(0.0, fuel_kw - motor_kw)
             drive_loss = max(0.0, motor_kw - shaft_kw)
             mech_loss = max(0.0, shaft_kw - gas_kw)
-            fuel_label = "Tahmini Yakıt Girişi (η=35%)" if fuel_is_estimated else "Yakıt Girişi"
+            fuel_label = f"Tahmini Yakıt Girişi (η={motor_kw / max(fuel_kw, 1e-9):.0%})" if fuel_is_estimated else "Yakıt Girişi"
 
             sankey = Sankey(ax=ax, scale=0.6 / max(fuel_kw, 1), format="%.0f", unit=" kW")
             s0 = sankey.add(flows=[fuel_kw, -fuel_loss, -motor_kw],

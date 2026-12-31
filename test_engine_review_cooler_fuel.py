@@ -1,6 +1,7 @@
 """Regression tests for engine review findings 28, 33, 34 and 50 (air cooler, fuel, consistency mode, intercooler)."""
 import json
 import math
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,7 +11,11 @@ from fastapi.testclient import TestClient
 from kasp.api.server import app, require_auth
 from kasp.core.thermo import ThermoEngine
 from kasp.integrations.registry import calculate_module
-from kasp.services.calculation_service import execute_design_calculation
+from kasp.services.calculation_service import (
+    build_input_signature,
+    execute_design_calculation,
+    input_signature_differences,
+)
 from kasp.services.design_input_service import ENGINEERING_PRESETS
 from kasp.services.performance_service import evaluate_ptc10_performance
 from kasp.services.station_service import calculate_station_process_model
@@ -155,8 +160,82 @@ def test_station_fuel(engine):
     assert any("Yakıt tüketimi hesaplanmadı" in w for w in result["warnings"])
     own = calculate_station_process_model({**inputs, "fuel_gas_comp": {"METHANE": 100.0}})
     assert own["equipment_sizing"]["fuel_gas"]["total_fuel_kgh"] > 0
+    assert not any("Yakıt tüketimi" in w for w in own["warnings"])
     with pytest.raises(ValueError, match="Yakıt gazı"):
         calculate_station_process_model({**inputs, "fuel_gas_comp": {"METHANE": -1.0}})
+
+
+def test_station_does_not_reuse_a_design_made_with_another_fuel():
+    inputs = {**STATION, "eos_model": "pr", "gas_comp": CO2, "p_in": 16.0, "p_out": 40.0}
+    design = execute_design_calculation({**inputs, "fuel_gas_comp": {"CH4": 50.0}})
+
+    def reused(**changes):
+        warnings = calculate_station_process_model({**inputs, **changes}, design_results=design)["warnings"]
+        return not any("yakıt gazı bileşimi" in w for w in warnings)
+
+    assert reused(fuel_gas_comp={"METHANE": 100.0})
+    assert not reused(fuel_gas_comp={"METHANE": 60.0, "NITROGEN": 40.0})
+    assert not reused()
+
+
+def test_signature_without_fuel_matches_an_old_project():
+    current = build_input_signature({"gas_comp": NG, "fuel_gas_comp": {}}, eos="pr")
+    missing = build_input_signature({"gas_comp": NG}, eos="pr")
+    old = {k: v for k, v in current.items() if k != "fuel_gas_comp"}
+    assert input_signature_differences(old, current) == input_signature_differences(old, missing) == []
+    assert input_signature_differences(current, missing) == input_signature_differences(missing, current) == []
+
+
+def test_measured_flow_of_a_lean_fuel_gives_an_efficiency():
+    field = {"p1_pa": 16e5, "t1_k": 293.15, "p2_pa": 40e5, "t2_k": 383.15, "flow_kgs": 50.0, "gas_comp": CO2,
+             "eos_method": "pr", "mech_eff": 98.0, "driver_mode": "fuel_flow", "driver_val": 9000.0}
+    lean = ThermoEngine().evaluate_performance({**field, "fuel_gas_comp": {"NITROGEN": 85.0, "METHANE": 15.0}})
+    lhv = 0.15 * 16.043 * 50035.0 / (0.15 * 16.043 + 0.85 * 28.014)
+    expected = lean["motor_power_kw"] / (9000.0 * lhv / 3600.0) * 100.0
+    assert lean["turb_eff"] == pytest.approx(expected, rel=5e-3) and lean["actual_heat_rate"] > 0
+    assert any("ön kontrol" in w for w in lean["warnings"])
+    assert not any("hesaplanmadı" in w or "hesaplanamadı" in w for w in lean["warnings"])
+
+
+def test_measured_flow_of_an_inert_fuel_gives_none_not_zero(tmp_path):
+    from pypdf import PdfReader
+    from kasp.ui.performance_workflow import build_performance_report_payload
+    from kasp.utils.reporting import ReportGenerator
+
+    field = {"p_in": 16.0, "p_in_unit": "bar(a)", "p_out": 40.0, "p_out_unit": "bar(a)", "t_in": 20.0, "t_out": 110.0,
+             "flow": 50.0, "flow_unit": "kg/s", "gas_comp": CO2, "eos_method": "pr", "therm_eff": 35.0,
+             "fuel_flow_kgh": 2000.0, "fuel_gas_comp": {"NITROGEN": 100.0}}
+    result = evaluate_ptc10_performance(field)
+    for key in ("turb_eff", "actual_therm_eff", "actual_heat_rate", "corrected_heat_rate",
+                "deviation_therm_eff", "deviation_heat_rate"):
+        assert result[key] is None, key
+    assert any("Türbin verimi hesaplanamadı" in w for w in result["warnings"])
+    _, desktop = build_performance_report_payload({}, result, design_inputs={"therm_eff": 35.0}, design_results={"heat_rate": 10000.0})
+    for key in ("actual_therm_eff", "deviation_therm_eff", "deviation_heat_rate", "deviation_corrected_heat_rate"):
+        assert desktop[key] is None, key
+    for name, results in (("web", result), ("desktop", desktop)):
+        path = tmp_path / f"{name}.pdf"
+        ReportGenerator(str(path), ThermoEngine()).generate_performance_report(field, results)
+        text = " ".join(" ".join(page.extract_text() for page in PdfReader(str(path)).pages).split())
+        assert "Hesaplanamadı" in text and "0 kJ/kWh" not in text
+
+
+def test_sankey_uses_the_heat_rate_when_fuel_is_missing():
+    from kasp.utils.graphs import GraphGenerator
+    canvas = GraphGenerator(ThermoEngine()).create_power_sankey({
+        "fuel_unit_kgh": None, "lhv": 0.0, "heat_rate": 12000.0, "power_motor_per_unit_kw": 3000.0,
+        "power_shaft_per_unit_kw": 2900.0, "power_gas_per_unit_kw": 2800.0})
+    texts = " ".join(t.get_text() for t in canvas.fig.axes[0].texts)
+    assert "10000 kW" in texts and "35%" not in texts
+
+
+def test_excel_names_a_missing_fuel_figure():
+    from openpyxl import load_workbook
+    from kasp.services.module_report_service import build_module_workbook
+    book = load_workbook(build_module_workbook({}, {"fuel_unit_kgh": None, "fuel_total_kgh": None}, {}, {}))
+    rows = [row for ws in book for row in ws.iter_rows(max_col=2, values_only=True) if "Yakıt" in str(row[0])]
+    fuel = [value for label, value in rows if "kg/h" in label]
+    assert fuel == ["Hesaplanamadı"] * 3
 
 
 def test_performance_evaluation_gives_no_absurd_fuel():
@@ -300,6 +379,73 @@ def test_station_detailed_cooler_uses_its_own_bays(monkeypatch):
     assert seen["ambient_pressure"] == pytest.approx(89.87, abs=0.1)
 
 
+# Startup form of the web sidebar (DEFAULT_DESIGN_INPUTS): 443 kg/s, short duty, dP decides the bays.
+WEB_DEFAULT = {**STATION, "p_in": 50.66, "t_in": 19.0, "flow": 443.0, "gas_comp": NG, "eos_model": "coolprop",
+               "poly_eff": 90.0, "num_units": 1}
+
+
+def test_automatic_bays_meet_duty_and_pressure_drop():
+    _, ac = cooler(**WEB_DEFAULT)
+    bundle = ac["tube_bundle"]
+    assert bundle["tubes_per_row"] <= 120
+    assert ac["pressure_drop_bar"] <= bundle["allowable_dp_bar"] and ac["capacity_limited"] is False
+    assert ac["design_warnings"] == []
+    _, fewer = cooler(**WEB_DEFAULT, cooler_bays_count=ac["bay_count"] - 1)
+    assert fewer["pressure_drop_bar"] > bundle["allowable_dp_bar"]
+
+
+def test_more_bays_advice_is_true_for_the_shown_pressure_drop():
+    _, ac = cooler(**WEB_DEFAULT, cooler_bays_count=4)
+    notes = [w for w in ac["design_warnings"] if "basınç kaybı" in w]
+    assert len(notes) == 1 and "ön kontrol" in notes[0]
+    assert ac["pressure_drop_bar"] > 0.85 and f"{ac['pressure_drop_bar']:.3f} bar" in notes[0]
+    needed = int(re.search(r"en az (\d+) bay", notes[0]).group(1))
+    assert cooler(**WEB_DEFAULT, cooler_bays_count=needed)[1]["pressure_drop_bar"] <= 0.50
+    assert cooler(**WEB_DEFAULT, cooler_bays_count=needed - 1)[1]["pressure_drop_bar"] > 0.50
+
+
+def test_bay_limit_does_not_advise_more_bays():
+    _, ac = cooler(**{**WEB_DEFAULT, "flow": 1500.0})
+    notes = [w for w in ac["design_warnings"] if "basınç kaybı" in w]
+    assert ac["bay_count"] == 16 and len(notes) == 1
+    assert "artırın" not in notes[0] and "16 bay" in notes[0]
+
+
+@pytest.mark.parametrize("bays", [None, 6])
+def test_cooler_estimate_agrees_with_the_detailed_model(bays):
+    changes = {**WEB_DEFAULT, **({"cooler_bays_count": bays} if bays else {})}
+    _, quick = cooler(**changes)
+    result, ac = cooler(**changes, include_air_cooler_design=True)
+    detail = ac["detailed_design"]
+    assert detail["design_ok"] is (bays is None)
+    assert quick["pressure_drop_bar"] == pytest.approx(detail["gas_pressure_drop_bar"], rel=0.1)
+    # The detailed result governs downstream.
+    assert ac["pressure_drop_bar"] == pytest.approx(detail["gas_pressure_drop_bar"], abs=1e-3)
+    outlet = {n["id"]: n for n in result["nodes"]}["N07_COOLER_OUTLET"]
+    assert outlet["pressure_bar"] == pytest.approx(75.0 - ac["pressure_drop_bar"], abs=0.01)
+    assert outlet["temp_c"] == pytest.approx(detail["gas_outlet_temp_c"], abs=0.05)
+    # The web sends its stored detailed result back: same case is used, another case is not.
+    resent, again = cooler(**changes, air_cooler_design=detail)
+    assert again["pressure_drop_bar"] == ac["pressure_drop_bar"] and again["detailed_design"] == detail
+    _, other = cooler(**{**changes, "flow": 300.0}, air_cooler_design=detail)
+    assert other["detailed_design"] is None
+
+
+def test_dense_co2_preset_passes_the_detailed_model():
+    # The mean density hid the lower density at the hot end: estimate 0.496 bar, detailed model 0.511 bar (failed).
+    preset = next(p for p in ENGINEERING_PRESETS if p["id"] == "co2_injection")["inputs"]
+    result = calculate_station_process_model({**preset, "ambient_temp": 15.0, "include_air_cooler_design": True})
+    ac = result["equipment_sizing"]["air_coolers"]
+    assert ac["detailed_design"]["design_ok"] is True and ac["design_warnings"] == []
+
+
+def test_altitude_reduces_the_estimated_bay_capacity():
+    _, sea = cooler(cooler_bays_count=2)
+    _, high = cooler(cooler_bays_count=2, ambient_pressure=80.0)
+    assert high["outlet_temp_c"] > sea["outlet_temp_c"]
+    assert high["total_heat_duty_mw"] == pytest.approx(bay_capacity_mw(high) * 80.0 / 101.325, rel=0.03)
+
+
 # --- Web -----------------------------------------------------------------------------------
 
 def run_js(script):
@@ -322,8 +468,27 @@ def test_web_sends_bays_fans_and_site_pressure_to_the_detailed_cooler():
     source = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
     payload = source[source.index("composition: inputs.gas_comp,"):]
     payload = payload[:payload.index("auto_size: true")]
-    for field in ("bay_count:", "n_fans:", "ambient_pressure:", "altitude:"):
+    for field in ("bay_count:", "n_fans:", "tube_thickness:", "ambient_pressure:", "altitude:"):
         assert field in payload, field
+
+
+def test_web_preset_clears_the_fuel_of_the_previous_case():
+    out = run_js("""
+      const store = await import('./kasp/web/src/store/projectStore.js');
+      globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}', headers: { get: () => 'application/json' } });
+      const s = store.projectStore;
+      s.setState({ presets: [{ id: 'x', title: 'x', inputs: { p_in: 10, gas_comp: { METHANE: 100 } } }] });
+      s.setState((p) => ({ inputs: { ...p.inputs, fuel_gas_comp: { ETHANE: 100 } } }));
+      try { store.applyPreset('x'); } catch (_) {}
+      console.log(JSON.stringify([store.DEFAULT_DESIGN_INPUTS.fuel_gas_comp, s.getState().inputs.fuel_gas_comp, s.getState().inputs.p_in]));
+      process.exit(0);
+    """)
+    assert out == [{}, {}, 10]
+
+
+def test_lng_preset_says_single_stage():
+    preset = next(p for p in ENGINEERING_PRESETS if p["id"] == "lng_boiloff")
+    assert preset["inputs"]["num_stages"] == 1 and "tek kademe" in preset["subtitle"]
 
 
 def test_web_does_not_invent_heating_values_or_fuel():

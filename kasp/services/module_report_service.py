@@ -27,6 +27,11 @@ def _safe(value: Any) -> Any:
     return str(value)
 
 
+def _fuel(results: Dict[str, Any], key: str) -> Any:
+    value = results.get(key)
+    return "Hesaplanamadı" if value is None else value
+
+
 def _module_results(modules: Dict[str, Any], module_id: str) -> Dict[str, Any]:
     module = (modules or {}).get(module_id) or {}
     if isinstance(module, dict):
@@ -112,7 +117,7 @@ def build_module_workbook(
         summary_rows.extend([
             ("Mil Gücü / Ünite (kW)", results.get("power_shaft_per_unit_kw")),
             ("Sürücü Gücü API 617 / Ünite (kW)", results.get("power_unit_kw")),
-            ("Yakıt Tüketimi / Ünite (kg/h)", results.get("fuel_unit_kgh")),
+            ("Yakıt Tüketimi / Ünite (kg/h)", _fuel(results, "fuel_unit_kgh")),
             ("Isı Tüketim Oranı - Heat Rate (kJ/kWh)", results.get("heat_rate")),
         ])
     _write_kv(ws, "KASP Entegrasyon Raporu", summary_rows)
@@ -139,8 +144,8 @@ def build_module_workbook(
             ("Sürücü Isıl Verimi (%)", results.get("driver_thermal_efficiency_pct") or inputs.get("therm_eff")),
             ("Heat Rate (kJ/kWh)", results.get("heat_rate")),
             ("Alt Isıl Değer - LHV (kJ/kg)", results.get("lhv")),
-            ("Yakıt Tüketimi / Ünite (kg/h)", results.get("fuel_unit_kgh")),
-            ("İstasyon Toplam Yakıt (kg/h)", results.get("fuel_total_kgh")),
+            ("Yakıt Tüketimi / Ünite (kg/h)", _fuel(results, "fuel_unit_kgh")),
+            ("İstasyon Toplam Yakıt (kg/h)", _fuel(results, "fuel_total_kgh")),
         ]
         _write_kv(ws, "Kompresör Tasarım ve Yakıt Özeti", design_kv)
 

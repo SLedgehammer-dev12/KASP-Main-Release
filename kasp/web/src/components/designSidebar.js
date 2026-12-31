@@ -291,7 +291,7 @@ export function renderDesignSidebar(container) {
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0;">
           <span style="font-size: 11px; font-weight: 600; color: var(--color-text-secondary); white-space: nowrap;">${escapeHtml(t("presets_label", ui.lang))}</span>
           <button type="button" class="btn btn-sm btn-preset" data-preset="natural_gas" title="Doğalgaz Boru Hattı">${uiIcon("flame", 12)} <span>${escapeHtml(t("preset_natural_gas", ui.lang))}</span></button>
-          <button type="button" class="btn btn-sm btn-preset" data-preset="lng_boiloff" title="LNG Boil-Off Kriyojenik">${uiIcon("snowflake", 12)} <span>${escapeHtml(t("preset_lng_boiloff", ui.lang))}</span></button>
+          <button type="button" class="btn btn-sm btn-preset" data-preset="lng_boiloff" title="LNG Boil-Off Kriyojenik, tek kademe">${uiIcon("snowflake", 12)} <span>${escapeHtml(t("preset_lng_boiloff", ui.lang))}</span></button>
           <button type="button" class="btn btn-sm btn-preset" data-preset="co2_injection" title="CO2 Enjeksiyon">${uiIcon("leaf", 12)} <span>${escapeHtml(t("preset_co2_injection", ui.lang))}</span></button>
           <button type="button" class="btn btn-sm btn-preset" data-preset="hydrogen_blend" title="Hidrojen Karışımı">${uiIcon("zap", 12)} <span>${escapeHtml(t("preset_hydrogen_blend", ui.lang))}</span></button>
         </div>
