@@ -127,6 +127,7 @@ class PipeHydraulicsAdapter:
             "wall_thickness_mm": result.get("wall_thickness_mm"),
             "required_thickness_mm": result.get("min_required_thickness_mm"),
             "velocity_ms": result.get("actual_velocity_ms"),
+            "outlet_velocity_ms": result.get("outlet_velocity_ms"),
             "erosion_ratio_pct": result.get("erosion_ratio_pct"),
             "pressure_drop_bar_total": result.get("pressure_drop_bar_total"),
             "outlet_pressure_bar": result.get("outlet_pressure_bar"),
@@ -134,7 +135,8 @@ class PipeHydraulicsAdapter:
             "standard": result.get("design_standard"),
         }
         if result.get("velocity_status") and not str(result["velocity_status"]).startswith("Optimum"):
-            warnings.append(str(result["velocity_status"]))
+            where = f" (hat sonunda {v_out} m/s)" if (v_out := result.get("outlet_velocity_ms")) else ""
+            warnings.append(f"{result['velocity_status']}{where}")
 
         return module_response(
             self,

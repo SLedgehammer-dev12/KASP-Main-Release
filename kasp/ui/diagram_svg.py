@@ -26,16 +26,16 @@ def generate_3layer_diagram_svg(theme: dict) -> str:
     l1_y, l2_y, l3_y = 60, 240, 420
     layer_w = w - 2 * mx
 
-    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" class="kasp-layers" viewBox="0 0 {w} {h}" width="{w}" height="{h}">
 <defs>
   <marker id="arrow" markerWidth="8" markerHeight="5" refX="7" refY="2.5" orient="auto">
     <polygon points="0 0, 8 2.5, 0 5" fill="{primary}" />
   </marker>
 </defs>
 <style>
-  text {{ font-family: 'Segoe UI', Inter, sans-serif; font-size: 11px; fill: {fg}; }}
-  text.title {{ font-size: 12px; font-weight: 600; fill: {text_sec}; }}
-  text.big {{ font-size: 13px; font-weight: 500; fill: {fg}; }}
+  .kasp-layers text {{ font-family: 'Segoe UI', Inter, sans-serif; font-size: 11px; fill: {fg}; }}
+  .kasp-layers text.title {{ font-size: 12px; font-weight: 600; fill: {text_sec}; }}
+  .kasp-layers text.big {{ font-size: 13px; font-weight: 500; fill: {fg}; }}
 </style>
 <rect x="0" y="0" width="{w}" height="{h}" fill="{bg}" rx="4" />
 

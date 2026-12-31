@@ -303,6 +303,8 @@ def size_single_pipe(
     enforce_preferred_nominal: bool = False,
     wall_ok: Optional[Callable[[float, str, float, float], bool]] = None,
     eos_state_fn: Optional[Callable[[float, float], Dict[str, Optional[float]]]] = None,
+    wall_standard: str = "ASME B31.8",
+    line_tag: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Finds the optimum commercial pipe (ASME B36.10M / API 5L) for a given natural gas flow condition.
@@ -314,7 +316,9 @@ def size_single_pipe(
     4. Pressure gradient & weight minimization
     """
     flow_kgs = max(0.1, float(flow_kgs))
-    p_bar = max(1.0, float(p_bar))
+    p_bar = float(p_bar)
+    if p_bar <= 0.0:
+        raise ValueError(f"Hat basıncı ({p_bar:g} bar(a)) sıfırdan büyük olmalıdır.")
     p_pa = p_bar * 1e5
     try:
         max_velocity_ms = max(0.5, float(max_velocity_ms if max_velocity_ms is not None else 20.0))
@@ -442,9 +446,18 @@ def size_single_pipe(
         t_needed = p_design_pa * ASME_B36_10M_DATA[pref_key]["OD_mm"] / (
             2e6 * SMYS_mpa * design_factor_F * temp_factor_T
         )
+        tolerance_note = " (imalat toleransı hariç)"
+        if wall_ok is not None:
+            # The selected standard adds tolerance and its own stress limit: find the nominal wall it accepts.
+            low, high = t_needed, 5.0 * t_needed
+            while high - low > 0.01:
+                middle = 0.5 * (low + high)
+                low, high = (low, middle) if wall_ok(p_design_bar, pref_key, middle, t_needed) else (middle, high)
+            t_needed, tolerance_note = high, " (imalat toleransı dahil)"
         raise ValueError(
-            f'İstenen {pref_key}" çap uygulanamaz: {material}, {p_design_bar:.1f} bar(a) tasarım basıncı için en az '
-            f"{t_needed:.2f} mm (imalat toleransı hariç) et gerekir, katalogdaki en kalın et "
+            f'{f"{line_tag}: " if line_tag else ""}İstenen {pref_key}" çap uygulanamaz: {material}, '
+            f"{p_design_bar:.1f} bar(a) tasarım basıncı için {wall_standard} en az "
+            f"{t_needed:.2f} mm{tolerance_note} et ister, katalogdaki en kalın et "
             f"{max(_wall_schedules(pref_key).values()):.2f} mm. Daha küçük çap veya daha yüksek dayanımlı malzeme seçin."
         )
 
@@ -473,6 +486,8 @@ def size_single_pipe(
     area_m2 = math.pi * (d_inner_m ** 2) / 4.0
     v_actual = round(flow_kgs / (rho * area_m2), 2)
     evr_pct = round((v_actual / v_erosion) * 100.0, 1) if v_erosion > 0 else 0.0
+    v_outlet = None
+    v_worst, v_erosion_worst = v_actual, v_erosion
 
     reynolds = round((rho * v_actual * d_inner_m) / viscosity, 0) if viscosity > 0 else 0
     rel_rough = roughness / d_inner_m
@@ -492,8 +507,8 @@ def size_single_pipe(
     total_dp_pa = friction_dp_pa + fittings_dp_pa + elevation_dp_pa
     total_dp_bar = round(total_dp_pa / 1e5, 4)
     if length_m is not None and float(length_m) > 0:
-        # The gas expands along the line, so the loss of an entered length is integrated over 20 segments.
-        # shortcut: fittings and elevation use the inlet density, split them over the segments if they get large
+        # The gas expands along the line, so the loss of an entered length is integrated along it.
+        # shortcut: fittings and elevation use the inlet density, integrate them with the friction if they get large
         from kasp.core.station_piping_compliance import calculate_compressible_pipe_dp
 
         def _state_along_line(p_segment_bar: float, _t_c: float) -> Dict[str, Optional[float]]:
@@ -509,19 +524,25 @@ def size_single_pipe(
         )
         friction_dp_pa = line["dp_total_bar"] * 1e5
         total_dp_bar = round((friction_dp_pa + fittings_dp_pa + elevation_dp_pa) / 1e5, 4)
-        if line["choked"] or p_bar - total_dp_bar <= 1.01325:
+        if line["choked"] or p_bar - total_dp_bar <= min(1.01325, 0.5 * p_bar):
             raise ValueError(
                 f"Bu debi hatta taşınamaz: {flow_kgs:g} kg/s için {p_bar:g} bar(a) giriş basıncı, {hydraulic_length_m:g} m "
                 f"hat sonuna yetmiyor ({nominal}\"). Çapı büyütün, debiyi veya uzunluğu azaltın."
             )
+        # The gas is fastest where its density is lowest, normally at the outlet.
+        rho_out = _state_along_line(p_bar - total_dp_bar, t_val).get("density_kgm3") or line["rho_outlet_kgm3"]
+        v_outlet = round(flow_kgs / (rho_out * area_m2), 2)
+        if v_outlet > v_actual:
+            v_worst, v_erosion_worst = v_outlet, calculate_erosion_velocity(rho_out, c_erosion)
+            evr_pct = round(v_worst / v_erosion_worst * 100.0, 1)
     outlet_pressure_bar = round(max(0.0, p_bar - total_dp_bar), 3)
 
     weight_kgm = selected_pipe["weight_kg_m"]
 
     # Status check
-    if v_actual > v_erosion:
+    if v_worst > v_erosion_worst:
         vel_status = "Erozyon Limiti Aşıldı (Kritik)"
-    elif v_actual > max_velocity_ms:
+    elif v_worst > max_velocity_ms:
         vel_status = "Tasarım Hızı Üzerinde"
     elif v_actual < 3.0:
         vel_status = "Düşük Hız (Geniş Çap)"
@@ -533,8 +554,8 @@ def size_single_pipe(
     vel_min_d_m = velocity_min_pipe["D_inner_mm"] / 1000.0
     vel_min_v = round(flow_kgs / (rho * (math.pi * (vel_min_d_m ** 2) / 4.0)), 2)
     meets_min_vel_diam = bool(
-        v_actual <= max_velocity_ms
-        and v_actual <= v_erosion
+        v_worst <= max_velocity_ms
+        and v_worst <= v_erosion_worst
         and nd_sort_key(nominal) >= nd_sort_key(vel_min_key)
     )
     preview_list = optimum_nominals[:5] if optimum_nominals else acceptable_nominals[:5]
@@ -564,6 +585,7 @@ def size_single_pipe(
         "wall_thickness_mm": t_mm,
         "min_required_thickness_mm": t_req_mm,
         "actual_velocity_ms": v_actual,
+        "outlet_velocity_ms": v_outlet,
         "max_design_velocity_ms": max_velocity_ms,
         "erosion_velocity_ms": v_erosion,
         "erosion_ratio_pct": evr_pct,

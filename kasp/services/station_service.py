@@ -2460,6 +2460,7 @@ def calculate_station_process_model(
         bdv_flow_kgs=_blowdown_flow_kgs(
             esd_hp_volume_m3, p_out, p_atm_bar, bdv_depressurization_time_min, rho_hp_discharge
         ) / esd_duty_count,
+        recycle_flow_kgs=station_recycle_capacity_kgs,
     )
     p_lines = station_piping["lines"]
     station_piping["design_pressures"] = design_pressures

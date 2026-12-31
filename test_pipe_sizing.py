@@ -265,7 +265,10 @@ def test_spec_4500_piping_compliance_checks_dp_stress_and_acoustics():
     assert comp["stress_b313_b318"]["recommended_support_span_m"] > 0.0
     assert comp["acoustic_pulsation"]["compliant"] is True
     assert comp["acoustic_pulsation"]["max_mach"] < 0.30
-    assert comp["overall_compliant"] is True
+    # Full-flow recycle through PCV-101 is above the 165 dB AIV limit at 120 kg/s, 75 -> 45 bar, and nothing else fails
+    assert comp["aiv_screening"]["governing_tag"] == "PCV-101"
+    assert comp["aiv_screening"]["compliant"] is False
+    assert comp["overall_compliant"] is False
 
     # Extreme equivalent pipe lengths must trigger Spec 4500 §5.1 ΔP non-compliance + warnings
     res_fail = PipeSizingService.size_station_network(

@@ -101,6 +101,7 @@ class PipeSizingService:
         suction_design_bar: Optional[float] = None,
         discharge_design_bar: Optional[float] = None,
         bdv_flow_kgs: Optional[float] = None,
+        recycle_flow_kgs: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Calculates exact ASME B36.10M commercial pipe sizes, schedules, wall thicknesses,
@@ -121,7 +122,7 @@ class PipeSizingService:
         except (TypeError, ValueError):
             p_in_bar = 25.0
         try:
-            p_out_bar = max(p_in_bar * 1.05, float(p_out_bar))
+            p_out_bar = max(p_in_bar, float(p_out_bar))
         except (TypeError, ValueError):
             p_out_bar = p_in_bar * 2.5
         try:
@@ -249,6 +250,7 @@ class PipeSizingService:
             preferred_nominal: Optional[str] = None,
             enforce_preferred_nominal: bool = False,
             p_design_bar: Optional[float] = None,
+            line_tag: Optional[str] = None,
         ) -> Dict[str, Any]:
             props = _eos_props_at(p_bar, t_c)
             return size_single_pipe(
@@ -265,6 +267,8 @@ class PipeSizingService:
                 viscosity_pa_s=props["viscosity_pa_s"],
                 z_factor=props["z_factor"],
                 wall_ok=_wall_ok,
+                wall_standard=standard_code,
+                line_tag=line_tag,
                 p_design_bar=p_design_bar,
             )
 
@@ -339,6 +343,7 @@ class PipeSizingService:
                 t_in_c,
                 v_limit_ms,
                 preferred_nominal=cyc_in_nom,
+                line_tag="L-103",
                 enforce_preferred_nominal=bool(cyc_in_nom),
                 p_design_bar=suction_design_bar,
             ),
@@ -367,6 +372,7 @@ class PipeSizingService:
                 t_in_c,
                 v_limit_ms,
                 preferred_nominal=cyc_out_nom,
+                line_tag="L-103A",
                 enforce_preferred_nominal=bool(cyc_out_nom),
                 p_design_bar=suction_design_bar,
             ),
@@ -394,6 +400,7 @@ class PipeSizingService:
                 t_in_c,
                 v_limit_ms,
                 preferred_nominal=flt_in_nom,
+                line_tag="L-104",
                 enforce_preferred_nominal=bool(flt_in_nom),
                 p_design_bar=suction_design_bar,
             ),
@@ -422,6 +429,7 @@ class PipeSizingService:
                 t_in_c,
                 v_limit_ms,
                 preferred_nominal=flt_out_nom,
+                line_tag="L-104A",
                 enforce_preferred_nominal=bool(flt_out_nom),
                 p_design_bar=suction_design_bar,
             ),
@@ -788,6 +796,7 @@ class PipeSizingService:
                         preferred_nominal=common_hdr_nom,
                         enforce_preferred_nominal=True,
                         p_design_bar=float(current["design_pressure_bar"]),
+                        line_tag=current["tag"],
                     ),
                 }
                 if applied_header_nominal is None:
@@ -948,6 +957,7 @@ class PipeSizingService:
             eos_state_fn=_eos_props_at if gas_obj is not None else None,
             asv_flow_kgs=surge_flow,
             bdv_flow_kgs=bdv_flow_kgs,
+            recycle_flow_kgs=recycle_flow_kgs,
         )
         piping_warnings.extend(compliance_warnings)
 

@@ -1,6 +1,7 @@
 """Regression tests for the engine review: remaining station and piping findings (55-63 and carried items)."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -187,7 +188,8 @@ def test_default_design_pressures_cover_relief_and_settle_out(base):
         assert lines[key]["design_pressure_bar"] == pytest.approx(61.67, abs=0.01)
     assert lines["mainline_inlet"]["design_pressure_bar"] == pytest.approx(55.0)  # outside the isolation valve
     assert not [w for w in base["warnings"] if "sınırını aşıyor" in w]
-    assert base["station_piping"]["spec_4500_compliance"]["overall_compliant"] is True
+    # 60 kg/s keeps the recycle valve below the AIV limit, so only the walls decide here.
+    assert station(flow=60.0)["station_piping"]["spec_4500_compliance"]["overall_compliant"] is True
 
 
 def test_discharge_walls_follow_the_psv_set_pressure():
@@ -209,7 +211,8 @@ def test_entered_design_pressures_are_used_and_checked():
     low = station(suction_design_pressure_bar=50.0, discharge_design_pressure_bar=78.0)
     assert any("PSV ayar basıncı" in w and "78.0" in w for w in low["warnings"])
     assert any("settle-out" in w and "50.0" in w for w in low["warnings"])
-    assert low["station_piping"]["spec_4500_compliance"]["overall_compliant"] is False
+    low_flow = station(flow=60.0, suction_design_pressure_bar=54.0)["station_piping"]["spec_4500_compliance"]
+    assert low_flow["overall_compliant"] is False
 
     for field, value in (("suction_design_pressure_bar", 40), ("discharge_design_pressure_bar", 70),
                          ("discharge_design_pressure_bar", "abc")):
@@ -231,14 +234,36 @@ LONG_LINE = {
 }
 
 
-@pytest.mark.parametrize("length_m, dp_bar", [(100, 0.0256), (50_000, 14.32), (100_000, 33.96)])
+@pytest.mark.parametrize("length_m, dp_bar", [(100, 0.0264), (50_000, 14.83), (100_000, 35.60)])
 def test_long_line_pressure_drop_follows_the_falling_density(length_m, dp_bar):
-    # Constant inlet density gave 12.83 and 25.65 bar.
+    # References from a 4000-step integration (PR). Constant inlet density gave 12.83 and 25.65 bar.
     detail = calculate_module("pipe_hydraulics", {**LONG_LINE, "length_m": length_m})["results"]["detail"]
-    assert detail["id_mm"] == pytest.approx(875.9, abs=6.0)
-    # The reference pipe has ID 875.9 mm; the loss follows ID^-5.
-    assert detail["pressure_drop_bar_total"] == pytest.approx(dp_bar * (875.9 / detail["id_mm"]) ** 5, rel=0.06)
+    assert detail["id_mm"] == pytest.approx(875.9, abs=0.1)
+    assert detail["pressure_drop_bar_total"] == pytest.approx(dp_bar, rel=0.01)
     assert detail["outlet_pressure_bar"] == pytest.approx(75 - detail["pressure_drop_bar_total"], abs=0.01)
+
+
+def test_line_near_choking_is_judged_at_its_outlet():
+    # Inlet density per segment kept 130 km "Optimum" without a warning.
+    result = calculate_module("pipe_hydraulics", {**LONG_LINE, "length_m": 130_000})
+    detail = result["results"]["detail"]
+    assert detail["actual_velocity_ms"] == pytest.approx(8.65, abs=0.05)
+    assert detail["outlet_velocity_ms"] > 40 and detail["erosion_ratio_pct"] > 100
+    assert "Erozyon" in detail["velocity_status"] and detail["meets_min_velocity_diameter"] is False
+    assert any("hat sonunda" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("length_m", [136_000, 140_000, 145_000])
+def test_length_without_a_physical_solution_is_an_error(length_m):
+    with pytest.raises(ValueError, match="yetmiyor"):
+        calculate_module("pipe_hydraulics", {**LONG_LINE, "length_m": length_m})
+
+
+@pytest.mark.parametrize("pressure_bar", [0.9, 1.0, 1.01325, 1.02])
+def test_low_pressure_line_with_a_trivial_loss_is_calculated(pressure_bar):
+    detail = calculate_module("pipe_hydraulics", {
+        "flow_kgs": 0.1, "pressure_bar": pressure_bar, "temp_c": 20, "length_m": 10})["results"]["detail"]
+    assert 0.0 < pressure_bar - detail["outlet_pressure_bar"] < 0.05
 
 
 def test_line_that_runs_out_of_pressure_is_an_error():
@@ -257,7 +282,23 @@ def test_aiv_uses_the_calculated_valve_flows(base):
     assert cases["BDV-HP"]["mass_flow_kgs"] == pytest.approx(esd["flow_per_valve_kgs"], abs=0.01)  # was 24 kg/s
     assert cases["BDV-HP"]["pwl_db"] == pytest.approx(161.6, abs=0.2)  # 168.3 dB with 24 kg/s
     assert cases["ASV-RECYCLE"]["mass_flow_kgs"] == pytest.approx(0.68 * 60.0, abs=0.01)
-    assert not [w for w in base["warnings"] if "AIV" in w]
+    assert [w for w in base["warnings"] if "AIV" in w and "BDV-HP" in w] == []
+
+
+@pytest.mark.parametrize("changes", [{}, {"p_out": 68.0}])
+def test_full_flow_recycle_valve_is_part_of_the_aiv_screening(changes):
+    result = station(t_in=15.0, **changes)
+    spec = result["station_piping"]["spec_4500_compliance"]
+    aiv = spec["aiv_screening"]
+    recycle = next(case for case in aiv["cases"] if case["tag"] == "PCV-101")
+    assert recycle["mass_flow_kgs"] == 120.0
+    if not changes:
+        assert recycle["pwl_db"] == pytest.approx(169.2, abs=0.3)
+    # One limit for the card, the warning, the AIV result and the overall badge (165-170 dB used to pass).
+    assert aiv["limit_db"] == 165.0 and 165.0 <= aiv["max_pwl_db"] < 170.0
+    assert aiv["compliant"] is False and spec["overall_compliant"] is False
+    warning = next(w for w in result["warnings"] if "PCV-101" in w and "AIV" in w)
+    assert "Tam debi" in warning and "ön kontrol" in warning
 
 
 def test_high_aiv_level_reaches_the_warnings_and_the_result():
@@ -394,3 +435,142 @@ def test_derate_factors_do_not_claim_iso_2314():
                  "kasp/services/chart_data_builder.py", "kasp/services/module_report_service.py"):
         assert "ISO 2314" not in (ROOT / name).read_text(encoding="utf-8"), name
     assert "ISO 2314 /" not in (ROOT / "kasp/ui/tab_builders.py").read_text(encoding="utf-8")
+
+
+# --- Fix round 1 ---------------------------------------------------------------------------------------
+
+def test_rejected_size_quotes_the_wall_of_the_selected_standard():
+    # The text quoted 27.82 mm (plain B31.8) as needed and 31.75 mm as available, and still refused.
+    with pytest.raises(ValueError) as error:
+        PipeSizingService.size_station_network(
+            comp_op_count=2, cyclone_op_count=2, filter_op_count=2, cooler_bays_count=4,
+            mass_flow_kgs=120, p_in_bar=45, p_out_bar=91, t_in_c=15, t_discharge_c=82, t_cooled_c=45,
+            pipe_material="API 5L X52", pipe_standard="ASME B31.3", common_header_nominal="48")
+    text = str(error.value)
+    needed, thickest = (float(v) for v in re.findall(r"([\d.]+) mm", text))
+    assert needed > thickest
+    assert "L-109A" in text and "ASME B31.3" in text and '48"' in text
+
+
+def test_discharge_pressure_is_not_raised_to_five_percent_over_suction():
+    lines = station(p_in=60.0, p_out=61.1)["station_piping"]["lines"]
+    assert lines["comp_discharge_branch"]["pressure_bar"] == pytest.approx(61.1)
+
+
+def test_layer_diagram_style_stays_inside_the_diagram():
+    from kasp.ui.diagram_svg import generate_3layer_diagram_svg
+
+    style = generate_3layer_diagram_svg({}).split("<style>")[1].split("</style>")[0]
+    assert all(rule.strip().startswith(".kasp-layers ") for rule in style.strip().splitlines())
+
+
+STATION_STORE = """
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  const s = await import('./kasp/web/src/store/projectStore.js');
+  const st = await import('./kasp/web/src/store/stationInputs.js');
+  const state = () => s.projectStore.getState();
+"""
+
+
+def test_station_inputs_are_saved_and_restored_with_the_project():
+    out = run_node(STATION_STORE + """
+      s.hydrateProjectSnapshot({ inputs: { ...state().inputs }, results: { a: 1 } });
+      const tab = st.restoreStationInputs(state().inputs);
+      st.saveStationInputs(tab);
+      const cleanAfterOpen = state().hasUnsavedChanges;
+      Object.assign(tab, { discharge_design_pressure_bar: 120, psv_set_pressure_bar: 115, p_out: 80, pipe_material: 'API 5L X60' });
+      st.saveStationInputs(tab);
+      const dirty = state().hasUnsavedChanges, stale = state().isResultsStale;
+      const signature = s.computeInputsSignature(state().inputs) === state().lastCalculatedSignature;
+      const savedA = JSON.parse(JSON.stringify({ inputs: state().inputs, results: state().results }));
+      const epoch = state().projectEpoch;
+
+      const { station_inputs, ...plain } = savedA.inputs;
+      s.hydrateProjectSnapshot({ inputs: { ...plain, p_out: 90 }, results: null });       // project B, saved before this key
+      const b = st.restoreStationInputs(state().inputs);
+
+      s.hydrateProjectSnapshot(savedA);
+      const a = st.restoreStationInputs(state().inputs);
+      st.saveStationInputs(a);
+      const reopened = [state().hasUnsavedChanges, state().isResultsStale];
+
+      s.hydrateProjectSnapshot({ ...savedA, inputs: { ...savedA.inputs, p_out: 95 } });   // p_out edited in the desktop app
+      const edited = st.restoreStationInputs(state().inputs);
+      s.resetDesignInputs();
+      const fresh = st.restoreStationInputs(state().inputs);
+      console.log(JSON.stringify({ cleanAfterOpen, dirty, stale, signature, a, b, edited, fresh, reopened,
+                                   epochs: state().projectEpoch - epoch, same: JSON.stringify(a) === JSON.stringify(tab) }));
+      process.exit(0);
+    """)
+    assert out["cleanAfterOpen"] is False and out["dirty"] is True
+    assert out["stale"] is False and out["signature"] is True
+    assert out["same"] and out["a"]["discharge_design_pressure_bar"] == 120 and out["a"]["p_out"] == 80
+    assert out["reopened"] == [False, False]
+    assert out["b"]["discharge_design_pressure_bar"] == "" and out["b"]["pipe_material"] == "API 5L X70"
+    assert out["b"]["p_out"] == 90
+    assert out["edited"]["p_out"] == 95 and out["edited"]["psv_set_pressure_bar"] == 115
+    assert out["fresh"]["psv_set_pressure_bar"] == ""
+    assert out["epochs"] == 4
+
+
+def test_restored_station_inputs_reject_markup_and_wrong_types():
+    out = run_node(STATION_STORE + """
+      console.log(JSON.stringify(st.restoreStationInputs({ ...state().inputs, station_inputs: {
+        psv_set_pressure_bar: '"><img src=x onerror=alert(1)>', psv_count: 'two', common_header_pipe_size: '24', extra: 1 } })));
+      process.exit(0);
+    """)
+    assert out["psv_set_pressure_bar"] == "" and out["psv_count"] == 2
+    assert out["common_header_pipe_size"] == "24" and "extra" not in out
+
+
+def test_station_tab_follows_project_switches():
+    source = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
+    assert "s.projectEpoch !== lastEpoch" in source and "if (projectChanged()) return;" in source
+    assert "delete mergedInputs.station_inputs;" in source
+
+
+STATION_INPUTS = {"discharge_design_pressure_bar": 120, "psv_set_pressure_bar": 115, "design_signature": "x"}
+
+
+def test_station_inputs_survive_api_export_import_and_desktop_save(tmp_path, monkeypatch):
+    from kasp.api.v1.projects import _hydrate_project_record
+    from kasp.ui.document_workflows import DocumentWorkflowController
+    from kasp.utils.project_manager import ProjectManager
+
+    record = _hydrate_project_record({"inputs_json": json.dumps({"p_in": 45, "station_inputs": STATION_INPUTS})})
+    assert record["inputs"]["station_inputs"] == STATION_INPUTS
+
+    from kasp.api.auth import require_active_user
+
+    monkeypatch.setitem(app.dependency_overrides, require_active_user, lambda: {"id": 1, "role": "admin"})
+    exported = client.post("/api/v1/projects/export-kasp", json={"inputs": {"p_in": 45, "station_inputs": STATION_INPUTS}})
+    imported = client.post("/api/v1/projects/import-kasp", files={"file": ("a.kasp", exported.content)})
+    assert imported.json()["inputs"]["station_inputs"] == STATION_INPUTS
+
+    manager = ProjectManager()
+    web_file, desktop_file = tmp_path / "web.kasp", tmp_path / "desktop.kasp"
+    assert manager.save_project(web_file, {"p_in": 45, "station_inputs": STATION_INPUTS})[0]
+
+    class Window:
+        last_design_results_raw = {}
+        def _populate_ui_from_inputs(self, inputs): pass
+        def _get_design_inputs(self): return {"p_in": 50}  # the desktop form has no station fields
+
+    class Files:
+        getOpenFileName = staticmethod(lambda *args: (str(web_file), ""))
+        getSaveFileName = staticmethod(lambda *args: (str(desktop_file), ""))
+
+    class Box:
+        Yes = No = 1
+        question = information = critical = staticmethod(lambda *args: 1)
+
+    controller = DocumentWorkflowController(Window(), engine=None, project_manager=manager, reportlab_loaded=False)
+    monkeypatch.setattr(controller, "_authorize", lambda *args: True)
+    monkeypatch.setattr(controller, "_qt_widgets", lambda: (Files, Box))
+    controller.load_project()
+    controller.save_project()
+    saved = json.loads(desktop_file.read_text(encoding="utf-8"))["inputs"]
+    assert saved["station_inputs"] == STATION_INPUTS and saved["p_in"] == 50
+    controller.new_project()
+    controller.save_project()
+    assert "station_inputs" not in json.loads(desktop_file.read_text(encoding="utf-8"))["inputs"]

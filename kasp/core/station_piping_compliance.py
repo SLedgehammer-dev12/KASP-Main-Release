@@ -135,8 +135,8 @@ def calculate_compressible_pipe_dp(
     Multi-segment compressible steady-state Darcy-Weisbach pressure drop solver
     (adapted from Natural Gas Flow Calc `calculate_pressure_drop`).
 
-    Splits `equiv_length_m` into `num_segments` steps and updates real EOS gas density,
-    viscosity, velocity, Mach number, and Churchill friction factor per segment.
+    Midpoint integration of friction and acceleration over at least `num_segments` steps, with real EOS
+    gas density, viscosity, velocity, Mach number, and Churchill friction factor at each point.
     """
     d_m = max(1e-3, float(id_mm) / 1000.0)
     area_m2 = math.pi * (d_m ** 2) / 4.0
@@ -171,57 +171,54 @@ def calculate_compressible_pipe_dp(
         except Exception:
             return fb
 
-    p_curr = max(1.01325, float(p_in_bar))
+    p_in_val = max(1e-3, float(p_in_bar))
+    # A line cannot blow out below the atmosphere; one that starts near it may.
+    p_floor = min(1.01325, 0.5 * p_in_val)
+    flow = max(0.0, float(mass_flow_kgs))
+    p_curr = p_in_val
     choked = False
-    v_in = 0.0
-    v_out = 0.0
-    v_max = 0.0
-    mach_in = 0.0
-    mach_out = 0.0
-    mach_max = 0.0
-    rho_in = 0.0
-    rho_out = 0.0
-    c_sound_ref = 400.0
-    re_last = 1.0e5
-    f_last = 0.012
-    z_sum = 0.0
-    segs_done = 0
+    slope = None  # local d(rho)/dp from the previous half step
 
-    for idx in range(n_seg):
-        st = _query_state(p_curr)
+    def _flow_state(p_b: float, d_rho_dp: Optional[float]) -> Dict[str, float]:
+        """Local velocity and dp/dx [bar/m] with the acceleration term; `margin` reaches 0 at isothermal choking."""
+        st = _query_state(p_b)
         rho = st["density_kgm3"]
-        mu = st["viscosity_pa_s"]
-        c_s = st["speed_of_sound_ms"]
-        z_v = st["z_factor"]
-        vel = max(0.0, float(mass_flow_kgs)) / (rho * area_m2) if area_m2 > 0 else 0.0
-        mach = vel / max(50.0, c_s)
-        re = (rho * vel * d_m) / max(1e-7, mu)
+        vel = flow / (rho * area_m2) if area_m2 > 0 else 0.0
+        re = (rho * vel * d_m) / max(1e-7, st["viscosity_pa_s"])
         f_d = churchill_friction_factor(re, rel_roughness)
-        dp_seg = single_phase_segment_loss(rho, vel, f_d, dl, d_m)
+        margin = 1.0 - vel ** 2 * (rho / p_b if d_rho_dp is None else d_rho_dp) / 1e5
+        return {
+            **st, "vel": vel, "re": re, "f": f_d, "margin": margin,
+            "mach": vel / max(50.0, st["speed_of_sound_ms"]),
+            "grad": single_phase_segment_loss(rho, vel, f_d, 1.0, d_m) / max(1e-6, margin),
+        }
 
-        if idx == 0:
-            v_in = vel
-            mach_in = mach
-            rho_in = rho
-            c_sound_ref = c_s
-        v_out = vel
-        mach_out = mach
-        rho_out = rho
-        v_max = max(v_max, vel)
-        mach_max = max(mach_max, mach)
-        re_last = re
-        f_last = f_d
-        z_sum += z_v
-        segs_done += 1
-
-        if mach >= 1.0 or (p_curr - dp_seg) <= 1.01325:
-            p_curr = max(1.01325, p_curr - dp_seg)
+    first = here = _flow_state(p_curr, None)
+    z_length = 0.0
+    x_done = 0.0
+    while x_done < l_eq * (1.0 - 1e-9):
+        if here["margin"] <= 0.0 or here["mach"] >= 1.0:
             choked = True
             break
-        p_curr -= dp_seg
+        # The step shrinks where the pressure falls fast, so the error stays small up to choking.
+        step = min(dl, l_eq - x_done)
+        if here["grad"] > 0.0:
+            step = min(step, 0.02 * p_curr / here["grad"])
+        p_mid = p_curr - 0.5 * step * here["grad"]
+        if here["density_kgm3"] > 0.0 and p_curr - p_mid > 1e-4 * p_curr:
+            slope = (here["density_kgm3"] - _query_state(p_mid)["density_kgm3"]) / (p_curr - p_mid)
+        mid = _flow_state(p_mid, slope)
+        p_next = p_curr - step * mid["grad"]
+        if mid["margin"] <= 0.0 or p_next <= p_floor:
+            choked = True
+            break
+        p_curr = p_next
+        z_length += mid["z_factor"] * step
+        x_done += step
+        here = _flow_state(p_curr, slope)
 
-    dp_total = max(0.0, float(p_in_bar) - p_curr)
-    z_avg = z_sum / max(1, segs_done)
+    dp_total = max(0.0, p_in_val - p_curr)
+    z_avg = z_length / x_done if x_done > 0.0 else first["z_factor"]
     empirical = compute_empirical_dp_crosscheck(
         mass_flow_kgs=mass_flow_kgs,
         p_in_bar=p_in_bar,
@@ -230,7 +227,7 @@ def calculate_compressible_pipe_dp(
         equiv_length_m=l_eq,
         gas_mw=gas_mw,
         z_avg=z_avg,
-        reynolds=re_last,
+        reynolds=here["re"],
     )
 
     return {
@@ -239,17 +236,17 @@ def calculate_compressible_pipe_dp(
         "p_inlet_bar": round(float(p_in_bar), 3),
         "p_outlet_bar": round(p_curr, 3),
         "dp_total_bar": round(dp_total, 4),
-        "velocity_in_ms": round(v_in, 2),
-        "velocity_out_ms": round(v_out, 2),
-        "velocity_max_ms": round(v_max, 2),
-        "mach_inlet": round(mach_in, 4),
-        "mach_outlet": round(mach_out, 4),
-        "mach_max": round(mach_max, 4),
-        "sonic_velocity_ms": round(c_sound_ref, 1),
-        "rho_inlet_kgm3": round(rho_in, 2),
-        "rho_outlet_kgm3": round(rho_out, 2),
-        "reynolds": round(re_last, 0),
-        "friction_factor": round(f_last, 5),
+        "velocity_in_ms": round(first["vel"], 2),
+        "velocity_out_ms": round(here["vel"], 2),
+        "velocity_max_ms": round(max(first["vel"], here["vel"]), 2),
+        "mach_inlet": round(first["mach"], 4),
+        "mach_outlet": round(here["mach"], 4),
+        "mach_max": round(max(first["mach"], here["mach"]), 4),
+        "sonic_velocity_ms": round(first["speed_of_sound_ms"], 1),
+        "rho_inlet_kgm3": round(first["density_kgm3"], 2),
+        "rho_outlet_kgm3": round(here["density_kgm3"], 2),
+        "reynolds": round(here["re"], 0),
+        "friction_factor": round(here["f"], 5),
         "choked": choked,
         "empirical_dp_bar": empirical,
     }
@@ -505,6 +502,10 @@ def evaluate_acoustic_pulsation(
     }
 
 
+# One screening limit for the risk card, the warning and the compliance result
+AIV_LIMIT_DB = 165.0
+
+
 def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Carucci-Mueller (1982) Akustik Kaynaklı Titreşim (AIV) taraması:
@@ -535,7 +536,7 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
             pwl_db = 10.0 * math.log10(max(1e-30, term)) + 126.1
             if pwl_db >= 170.0:
                 risk = "Kritik (Severe)"
-            elif pwl_db >= 165.0:
+            elif pwl_db >= AIV_LIMIT_DB:
                 risk = "Yüksek (High)"
             elif pwl_db >= 155.0:
                 risk = "Orta (Moderate)"
@@ -547,10 +548,11 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
             max_pwl_db = pwl_db
             governing_tag = tag
 
-        if pwl_db >= 165.0:
+        if pwl_db >= AIV_LIMIT_DB:
             flags.append(
-                f"AIV riski yüksek ({tag}: PWL = {pwl_db:.1f} dB >= 165 dB): "
-                "Energy Institute / Carucci-Mueller uyarınca kalın et, kademeli kısma veya akustik susturucu değerlendirilmelidir."
+                f"AIV riski yüksek ({tag}: PWL = {pwl_db:.1f} dB >= {AIV_LIMIT_DB:.0f} dB): "
+                f"{case.get('note') or ''}Carucci-Mueller ön kontrolüdür; daha kalın et, kademeli kısma (düşük gürültülü trim), "
+                "debiyi paralel vanalara bölme veya akustik susturucu değerlendirilmelidir."
             )
 
         results.append({
@@ -565,7 +567,7 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     if max_pwl_db >= 170.0:
         overall_risk = "Kritik (Severe)"
-    elif max_pwl_db >= 165.0:
+    elif max_pwl_db >= AIV_LIMIT_DB:
         overall_risk = "Yüksek (High)"
     elif max_pwl_db >= 155.0:
         overall_risk = "Orta (Moderate)"
@@ -577,7 +579,8 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         "governing_tag": governing_tag,
         "max_pwl_db": round(max_pwl_db, 1),
         "risk_level": overall_risk,
-        "compliant": max_pwl_db < 170.0,
+        "limit_db": AIV_LIMIT_DB,
+        "compliant": max_pwl_db < AIV_LIMIT_DB,
         "mitigation_notes": flags,
         "cases": results,
     }
@@ -603,11 +606,13 @@ def evaluate_station_piping_compliance(
     eos_state_fn: Optional[Callable[[float, float], Dict[str, Optional[float]]]] = None,
     asv_flow_kgs: Optional[float] = None,
     bdv_flow_kgs: Optional[float] = None,
+    recycle_flow_kgs: Optional[float] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """
     Evaluate full Technical Spec 4-NGTL 0-CS-M-002-4500 §5.1 piping compliance across the station network.
     `asv_flow_kgs` and `bdv_flow_kgs` are the calculated flows per valve for the AIV screening; without them
-    35 % and 20 % of the station flow are assumed and the report says so.
+    35 % and 20 % of the station flow are assumed and the report says so. `recycle_flow_kgs` is the capacity of
+    the station recycle valve PCV-101, the full station flow when it is not given.
     Returns `(compliance_report_dict, warnings_list)`.
     """
     suct_hdr = lines.get("suction_header") or {}
@@ -766,6 +771,15 @@ def evaluate_station_piping_compliance(
             "mw_g_mol": gas_mw,
         })
         aiv_cases.append({
+            "tag": "PCV-101",
+            "note": "Tam debi geri dönüş (recycle) hâlidir. ",
+            "mass_flow_kgs": mass_flow_kgs if recycle_flow_kgs is None else recycle_flow_kgs,
+            "p_in_bar": p_out_bar,
+            "p_out_bar": p_in_bar,
+            "t_in_c": t_discharge_c,
+            "mw_g_mol": gas_mw,
+        })
+        aiv_cases.append({
             "tag": "BDV-HP",
             "mass_flow_kgs": (
                 min(mass_flow_kgs, max(5.0, mass_flow_kgs * 0.20)) if bdv_flow_kgs is None else bdv_flow_kgs
@@ -814,7 +828,7 @@ def evaluate_station_piping_compliance(
 
     report = {
         "spec_ref": SPEC_4500_REF,
-        "engine_source": "Natural Gas Flow Calc Compressible 20-Seg Darcy-Weisbach + Churchill + Weymouth/Panhandle",
+        "engine_source": "Natural Gas Flow Calc Compressible Midpoint Darcy-Weisbach + Churchill + Weymouth/Panhandle",
         "overall_compliant": overall_compliant,
         "suction_piping": {
             "equiv_length_m": round(suct_len, 1),

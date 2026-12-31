@@ -31,6 +31,10 @@ def network(**overrides):
     })
 
 
+# Valve flows below the AIV limit (finding 62): the overall result then depends on the walls only
+QUIET_VALVES = {"recycle_flow_kgs": 60.0, "bdv_flow_kgs": 11.2}
+
+
 def station(**overrides):
     return calculate_station_process_model({
         "flow": 120, "flow_unit": "kg/s", "p_in": 45, "p_in_unit": "bar(a)",
@@ -66,7 +70,7 @@ def test_every_offered_material_is_accepted_by_both_engines():
 
 def test_grade_b_discharge_header_wall():
     # Base case: 20" at 86.25 bar needs 17.88 mm (S = 245) / 18.18 mm (S = 241); it was sized 9.52 mm.
-    res = network(pipe_material="API 5L Gr. B")
+    res = network(pipe_material="API 5L Gr. B", **QUIET_VALVES)
     header = res["lines"]["unit_discharge_header"]
     assert header["nominal_key"] == "20"
     assert header["design_pressure_bar"] == pytest.approx(86.25)
@@ -112,7 +116,7 @@ def test_b313_allowable_limited_by_tensile_strength():
 @pytest.mark.parametrize("material", ["API 5L X70", "API 5L X52", "API 5L Gr. B"])
 @pytest.mark.parametrize("standard, tolerance", [("BOTAŞ", 0.0), (B318, 0.0), ("ASME B31.3", 0.125)])
 def test_selected_walls_satisfy_the_selected_standard(material, standard, tolerance):
-    res = network(pipe_material=material, pipe_standard=standard)
+    res = network(pipe_material=material, pipe_standard=standard, **QUIET_VALVES)
     stress = res["spec_4500_compliance"]["stress_b313_b318"]
     assert {s["key"] for s in stress["segments"]} == set(res["lines"])
     for line in res["lines"].values():
@@ -137,7 +141,7 @@ def test_thin_branch_wall_fails_hoop_check_and_overall(monkeypatch):
         return line
 
     monkeypatch.setattr(svc, "size_single_pipe", thin_branch)
-    res = network()
+    res = network(**QUIET_VALVES)
     comp = res["spec_4500_compliance"]
     assert res["lines"]["comp_discharge_branch"]["standard_recommendation"]["is_sufficient"] is False
     assert comp["wall_thickness_check"]["failing_lines"] == ["L-107"]
