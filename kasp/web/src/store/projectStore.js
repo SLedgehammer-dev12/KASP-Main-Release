@@ -694,7 +694,9 @@ export function recalculateGasTotal() {
 }
 
 export function recalculateLiveMetrics() {
-  const { p_in, p_in_unit, p_out, p_out_unit, ambient_pressure } = projectStore.getState().inputs;
+  const inputs = projectStore.getState().inputs;
+  const { p_in, p_in_unit, p_out, p_out_unit } = inputs;
+  const ambient_pressure = siteAmbientPressureKpa(inputs);
   const pInBar = convertPressureToBarA(p_in, p_in_unit, ambient_pressure);
   const pOutBar = convertPressureToBarA(p_out, p_out_unit, ambient_pressure);
 

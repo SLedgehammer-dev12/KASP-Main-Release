@@ -118,12 +118,12 @@ export function renderChartsView(container) {
             <div id="chart-radar" style="width: 100%; height: 320px;"></div>
           </div>
 
-          <!-- Turbine ISO 2314 Ambient Derate Curves -->
+          <!-- Turbine Ambient Derate Curves -->
           <div class="card" style="padding: 12px; grid-column: 1 / -1;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
               <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
                 ${uiIcon("thermometer", 14)}
-                <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314)</span>
+                <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (KASP genel faktörleri)</span>
               </div>
               <span class="badge badge-info">
                 Tasarım Ortam Sıcaklığı: ${derateNumber(derate?.site_temp_c, 1)}°C • Gereken Güç: ${derateNumber(derate?.required_power_kw, 0)} kW

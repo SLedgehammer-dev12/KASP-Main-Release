@@ -192,7 +192,7 @@ def build_module_workbook(
                     c = ws.cell(row=start_row + offset, column=col_idx, value=_safe(val))
                     c.border = BORDER
 
-    # 1C. Matched ISO 2314 Turbines
+    # 1C. Matched Turbines
     if turbine_rows:
         ws = wb.create_sheet("Türbinler")
         t_headers = [
@@ -225,7 +225,7 @@ def build_module_workbook(
                 u.get("power_margin_pct"),
                 u.get("selection_score"),
             ])
-        _write_table(ws, "Eşleşen Gaz Türbinleri (ISO 2314 Saha Düzeltmeli)", t_headers, t_data)
+        _write_table(ws, "Eşleşen Gaz Türbinleri (Saha Düzeltmeli, KASP genel faktörleri)", t_headers, t_data)
 
     # 2. PSV
     psv = _module_results(modules, "psv")
@@ -324,10 +324,20 @@ def build_module_workbook(
         ws = wb.create_sheet("Istasyon")
         sm = station_data.get("station_summary") or {}
         eq = station_data.get("equipment_sizing") or {}
+        design_pressures = (station_data.get("station_piping") or {}).get("design_pressures") or {}
         _write_kv(ws, "Kompresör İstasyonu Özeti", [
             ("Toplam Debi (kg/s)", sm.get("total_mass_flow_kgs")),
             ("Basınç Oranı", sm.get("pressure_ratio")),
             ("Toplam Güç (MW)", sm.get("total_power_mw")),
+            ("Güç Hesap Esası", sm.get("power_basis")),
+            ("Tasarım Sekmesi Gücü, filtre kaybı hariç (kW)", sm.get("design_basis_power_kw")),
+            ("Yakıt Çekişi / Çıkış Debisi (kg/s)", f"{sm.get('fuel_flow_kgs', '-')} / {sm.get('export_mass_flow_kgs', '-')}"),
+            *(
+                (f"{label} Tasarım Basıncı (bar a)", f"{dp.get('value_bar_a')} ({dp.get('basis')})")
+                for label, dp in (
+                    ("Emiş", design_pressures.get("suction")), ("Basma", design_pressures.get("discharge"))
+                ) if dp
+            ),
             ("Soğutucu Isıl Yükü (MWth)", sm.get("cooler_heat_duty_mw")),
             ("Boru Standardı", f"{station_data.get('station_piping', {}).get('pipe_standard')} / {station_data.get('station_piping', {}).get('psl_level')}"),
             ("Siklon / Filtre", f"{eq.get('cyclones', {}).get('configuration')} / {eq.get('cartridge_filters', {}).get('configuration')}"),
@@ -338,19 +348,21 @@ def build_module_workbook(
         lines = ((station_data.get("station_piping") or {}).get("lines") or {})
         if lines:
             ws = wb.create_sheet("BoruHatları")
-            headers = ["Hat No", "Tanım", "Debi (kg/s)", "Basınç (bar a)", "NPS", "Schedule", "t_req (mm)", "t_seçilen (mm)", "Standart t_min (mm)", "Standart", "Hız (m/s)", "EVR (%)", "ΔP/100m (bar)", "Durum"]
+            headers = ["Hat No", "Tanım", "Debi (kg/s)", "Basınç (bar a)", "Tasarım Basıncı (bar a)", "NPS", "Schedule", "t_req (mm)", "t_seçilen (mm)", "Standart t_min (mm)", "BOTAŞ Matrisi (mm)", "Standart", "Hız (m/s)", "EVR (%)", "ΔP/100m (bar)", "Durum"]
             rows = []
             for line in lines.values():
                 std = line.get("standard_recommendation") or {}
                 rows.append([
                     line.get("tag"), line.get("name"), line.get("flow_kgs"), line.get("pressure_bar"),
+                    line.get("design_pressure_bar"),
                     line.get("nominal_size_in"), line.get("schedule"), line.get("min_required_thickness_mm"),
                     line.get("wall_thickness_mm"), std.get("minimum_standard_thickness_mm"),
+                    std.get("botas_standard_thickness_mm"),
                     f"{std.get('standard', '-')} {std.get('psl_level', '')}".strip(),
                     line.get("actual_velocity_ms"), line.get("erosion_ratio_pct"),
                     line.get("pressure_drop_bar_per_100m"), line.get("velocity_status"),
                 ])
-            _write_table(ws, "15 Proses Hattı Boru Boyutlandırma", headers, rows)
+            _write_table(ws, f"{len(rows)} Proses Hattı Boru Boyutlandırma", headers, rows)
 
     # 8. Warnings (design + validation + module warnings, deduplicated)
     collected_warnings: List[str] = []

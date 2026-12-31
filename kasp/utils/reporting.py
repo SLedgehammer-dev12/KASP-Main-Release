@@ -605,7 +605,7 @@ class ReportGenerator:
         compliance_text = f"""
         <b>Endüstri Standardı Uyumluluk Durumu (referans-temelli, sertifikalı değil):</b><br/>
         • Head/verim hesap metodları ASME PTC-10 §4 yaklaşımlarına dayanır — KISMİ<br/>
-        • Saha düzeltmeleri ISO 2314/ASME PTC-22 referans-koşul tarzındadır; OEM eğrisi değildir — KISMİ<br/>
+        • Saha düzeltmeleri KASP genel faktörleridir; ISO 2314/ASME PTC-22 hesabı veya OEM eğrisi değildir — KISMİ<br/>
         • Türbin seçimi API 616/API 617 marj yaklaşımlarına dayanır; tam uyum doğrulaması yapılmamıştır — KISMİ<br/>
         • Rotordinamik (lateral/torsional) analiz için gerçek FEA yapılmamıştır — UYGULANMADI<br/>
         • {uncertainty_scope}<br/>
@@ -939,11 +939,30 @@ class ReportGenerator:
 
         if station:
             sm = station.get("station_summary") or {}
-            eq = station.get("equipment_sizing") or {}
+            design_p = (station.get("station_piping") or {}).get("design_pressures")
             rows = [
                 [_L("Toplam Debi", "Total Flow"), f"{_fmt(sm.get('total_mass_flow_kgs'), 2)} kg/s"],
                 [_L("Basınç Oranı", "Pressure Ratio"), f"{_fmt(sm.get('pressure_ratio'), 2)} : 1"],
                 [_L("Toplam Güç", "Total Power"), f"{_fmt(sm.get('total_power_mw'), 2)} MW"],
+                *([[
+                    _L("Güç Hesap Esası", "Power Basis"),
+                    _L(
+                        f"Siklon + filtre kaybı dahil, emiş {_fmt(sm.get('compressor_inlet_pressure_bar'), 2)} bar(a)",
+                        f"Includes cyclone + filter loss, suction {_fmt(sm.get('compressor_inlet_pressure_bar'), 2)} bar(a)",
+                    ) if "dahil" in str(sm["power_basis"]) else str(sm["power_basis"]),
+                ]] if sm.get("power_basis") else []),
+                *([[
+                    _L("Tasarım Sekmesi Gücü (kayıpsız)", "Design Tab Power (no losses)"),
+                    f"{_fmt(sm['design_basis_power_kw'] / 1000.0, 2)} MW",
+                ]] if sm.get("design_basis_power_kw") else []),
+                *([[
+                    _L("Yakıt / Çıkış Debisi", "Fuel / Export Flow"),
+                    f"{_fmt(sm.get('fuel_flow_kgs'), 3)} / {_fmt(sm.get('export_mass_flow_kgs'), 2)} kg/s",
+                ]] if sm.get("export_mass_flow_kgs") is not None else []),
+                *([[
+                    _L("Tasarım Basıncı Emiş / Basma", "Design Pressure Suction / Discharge"),
+                    " / ".join(_fmt(design_p[side].get("value_bar_a"), 1) for side in ("suction", "discharge")) + " bar(a)",
+                ]] if design_p else []),
                 [_L("Soğutucu Isıl Yükü", "Cooler Duty"), f"{_fmt(sm.get('cooler_heat_duty_mw'), 2)} MWth"],
                 [_L("Boru Standardı", "Pipe Standard"), f"{station.get('station_piping', {}).get('pipe_standard', '-')} / {station.get('station_piping', {}).get('psl_level', '-')}"],
             ]
@@ -960,7 +979,8 @@ class ReportGenerator:
             # then relief, blowdown and control valves.
             warnings = [
                 w for w in station.get("warnings") or []
-                if str(w).startswith(("Girdi:", "Termodinamik:", "PSV", "ESD", "ASV", "PCV", "TCV"))
+                if str(w).startswith(("Girdi:", "Termodinamik:", "PSV", "ESD", "ASV", "PCV", "TCV", "Tasarım Basıncı", "Flanş"))
+                or "BOTAŞ matrisi" in str(w) or "AIV" in str(w)
             ] + warnings
         if warnings:
             story.append(Paragraph("9.7 Modül Uyarıları", styles['Heading3']))

@@ -1092,7 +1092,7 @@ export function renderResultsView(container) {
             <span>${t("turbines_title", ui.lang)} (<span id="turbine-count-label">${units.length}</span> Uygun Model)</span>
           </div>
           <div style="font-size: 11px; color: var(--color-text-secondary);">
-            ISO 2314 Saha Düzeltmeli & API 617 %4 Güç Marjı Dahil
+            Saha Düzeltmeli (KASP genel faktörleri) & API 617 %4 Güç Marjı Dahil
           </div>
         </div>
 
@@ -1174,12 +1174,12 @@ export function renderResultsView(container) {
           </table>
         </div>
 
-        <!-- ISO 2314 Ambient Derating Chart Mount -->
+        <!-- Ambient Derating Chart Mount -->
         <div style="border-top: 1px solid var(--color-border); padding: 14px 16px; margin-top: 14px; background: var(--color-surface); border-radius: var(--radius-sm);">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
             <div style="font-weight: 700; font-size: 13px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
               ${uiIcon("thermometer", 14)}
-              <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314: -20°C ila +50°C)</span>
+              <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (KASP genel faktörleri: -20°C ila +50°C)</span>
             </div>
             <span class="badge badge-info">
               Tasarım Ortam Sıcaklığı: ${proj.inputs?.ambient_temp ?? proj.inputs?.t_amb ?? 19}°C • Rakım: ${proj.inputs?.altitude ?? 0} m
@@ -1375,7 +1375,7 @@ export function renderResultsView(container) {
       });
     }
 
-    // Render Turbine ISO 2314 Derate chart
+    // Render Turbine Derate chart
     if (window.Plotly && proj.charts?.turbine_derate) {
       requestAnimationFrame(() => {
         const derateElem = container.querySelector("#results-chart-derate");

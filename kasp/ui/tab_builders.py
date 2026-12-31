@@ -145,7 +145,7 @@ def build_performance_tab(window, *, thermo_loaded):
     field_group.setLayout(field_layout)
     input_layout.addWidget(field_group)
 
-    correction_group = QGroupBox("Saha Duzeltme Faktorleri (ISO 2314 / ASME PTC 22)")
+    correction_group = QGroupBox("Saha Duzeltme Faktorleri (KASP genel faktorleri)")
     correction_layout = QFormLayout()
 
     window.perf_ambient_temp_edit = QLineEdit("15.0")

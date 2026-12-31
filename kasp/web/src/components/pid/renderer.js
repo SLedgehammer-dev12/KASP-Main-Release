@@ -1,7 +1,7 @@
 /**
  * Parametric ANSI/ISA-5.1 & ISO 10628-2 2D P&ID SVG Renderer for KASP.
  * CAD-grade orthogonal piping manifolds, flare/vent collection header, closed drain gutters,
- * dual-tap PDTs, spec-breaks on discharge branches, inline masked line tags, vector legend,
+ * dual-tap PDTs, spec-breaks at the suction header tie-ins, inline masked line tags, vector legend,
  * ISO 5457 zoned drawing frame, and zero-overlap layout for 1..8 trains & 2..16 cooler bays.
  */
 
@@ -343,6 +343,12 @@ export function renderStationSvg(data, lang = "tr") {
   // Build compressor trains + parallel Anti-Surge Header (AS HDR)
   let trainsSvg = "";
   const asHdrTopY = layout.headerTopY + 28;
+  // The class changes where a line at discharge pressure ties in to the suction header
+  const suctionClass = pLines.comp_suction_header?.flange_class || "N/A";
+  const specBreak = (x, y, line) => {
+    const lineClass = line?.flange_class || "N/A";
+    return lineClass === suctionClass ? "" : renderSpecBreak({ x, y, leftClass: suctionClass, rightClass: lineClass });
+  };
   const lastAsvY = rowCenterY(layout, layout.numComps, layout.numComps - 1) + 32;
   let asvGroupSvg = `
     <line x1="${layout.asHdrX}" y1="${asHdrTopY}" x2="${layout.asHdrX}" y2="${lastAsvY + 10}" stroke="#f59e0b" stroke-width="3.6" />
@@ -350,6 +356,7 @@ export function renderStationSvg(data, lang = "tr") {
     <line x1="${layout.asHdrX}" y1="${asHdrTopY}" x2="${layout.compSuctHdrX}" y2="${asHdrTopY}" stroke="#f59e0b" stroke-width="3.4" />
     ${renderFlowArrow(layout.compSuctHdrX + 24, asHdrTopY, "left", "#fbbf24", 4.2)}
     ${renderTeeDot(layout.compSuctHdrX, asHdrTopY, "#f59e0b", 3.4)}
+    ${specBreak(layout.compSuctHdrX + 38, asHdrTopY, pLines.anti_surge_loop)}
     ${renderLineTagBadge(layout.asHdrX + 8, layout.headerTopY - 12, "AS HDR", "#fbbf24", 5.4)}
   `;
   const powerPerUnit = Number(eq.turbo_compressors?.power_per_unit_kw ?? 0).toFixed(0);
@@ -357,8 +364,6 @@ export function renderStationSvg(data, lang = "tr") {
   const gtX = compX + 60;
   const dischTapX = layout.shelterX + 236;
   const asvX = layout.shelterX + 186;
-  const branchClass = pLines.comp_discharge_branch?.flange_class || "N/A";
-  const headerClass = pLines.unit_discharge_header?.flange_class || "N/A";
 
   for (let i = 0; i < layout.numComps; i++) {
     const y = rowCenterY(layout, layout.numComps, i);
@@ -383,12 +388,11 @@ export function renderStationSvg(data, lang = "tr") {
       <rect x="${compX + 51}" y="${y - 4.5}" width="4.5" height="9" fill="#64748b" stroke="#cbd5e1" stroke-width="0.6" />
       ${renderIsoGasTurbine({ x: gtX, y, width: 64, height: 34, tag: `GT-${i + 1}`, powerText: `${powerPerUnit} kW`, statusText: isSpare ? (isEn ? "STANDBY" : "YEDEK") : (isEn ? "DUTY" : "AKTİF"), isSpare })}
 
-      <!-- Discharge branch: UP -> Anti-Surge Tee -> Check -> Spec-Break (only where the class changes) -> MOV -> Header -->
+      <!-- Discharge branch: UP -> Anti-Surge Tee -> Check -> MOV -> Header -->
       <path d="M ${compX + 38} ${y - 10} L ${compX + 38} ${dischY} L ${layout.dischHdrX} ${dischY}" fill="none" stroke="${dischCol}" stroke-width="3.2" stroke-linejoin="round" />
       ${isSpare ? "" : `<path d="M ${compX + 38} ${y - 10} L ${compX + 38} ${dischY} L ${layout.dischHdrX} ${dischY}" fill="none" stroke="#fecaca" stroke-width="1" class="station-flow-fast" />`}
       ${renderTeeDot(dischTapX, dischY, "#f59e0b", 2.8)}
       ${renderIsoCheckValve({ cx: dischTapX + 40, cy: dischY, dir: "right", color: dischCol, size: 5.8 })}
-      ${branchClass === headerClass ? "" : renderSpecBreak({ x: dischTapX + 86, y: dischY, leftClass: branchClass, rightClass: headerClass })}
       ${renderIsoValve({ cx: dischTapX + 132, cy: dischY, type: "ball", actuator: "mov", color: dischCol, r: 5.8, showFlanges: true })}
       ${renderTeeDot(layout.dischHdrX, dischY, "#f87171", 3.2)}
     `;
@@ -577,6 +581,7 @@ export function renderStationSvg(data, lang = "tr") {
           ${recycleActive ? `<path d="M ${recycleSrcX} ${layout.midY} L ${recycleSrcX} ${layout.recycleY} L ${layout.compSuctHdrX} ${layout.recycleY} L ${layout.compSuctHdrX} ${layout.headerTopY + 12}" fill="none" stroke="#fed7aa" stroke-width="1.2" class="station-flow-line" stroke-linejoin="round" />` : ""}
           ${renderTeeDot(recycleSrcX, layout.midY, "#f97316", 3.4)}
           ${renderTeeDot(layout.compSuctHdrX, layout.headerTopY + 12, "#f97316", 3.2)}
+          ${specBreak(layout.compSuctHdrX + 28, layout.recycleY, pLines.station_recycle)}
           ${renderIsoValve({ cx: recycleValveX, cy: layout.recycleY, type: "globe", actuator: "pneumatic", fail: "FC", color: "#f97316", tag: "PCV-101", labelPos: "bottom", r: 7, showFlanges: true })}
           ${renderFlowArrow(recycleSrcX, layout.midY - 90, "up", "#fb923c", 4.2)}
           ${renderFlowArrow(Math.round((layout.compSuctHdrX + bpLeftX) / 2) + 86, layout.recycleY, "left", "#fb923c", 4.2)}

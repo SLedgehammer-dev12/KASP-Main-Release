@@ -17,6 +17,7 @@ import {
   convertTemperatureUnit,
   altitudeToAmbientPressureKpa,
   resolveAmbientBarA,
+  siteAmbientPressureKpa,
   computeGasMixtureMW,
   recalculateLiveMetrics,
   scheduleRecommendationsRefresh,
@@ -227,12 +228,11 @@ export function renderDesignSidebar(container) {
 
       const siteLabel = container.querySelector("#sidebar-site-summary");
       if (siteLabel) {
-        const pAtmKpa = Number(inp.ambient_pressure ?? 101.325);
-        siteLabel.textContent = `${inp.ambient_temp ?? 15}°C • ${(Number.isFinite(pAtmKpa) ? pAtmKpa : 101.325).toFixed(1)} kPa • ${inp.altitude ?? 0} m`;
+        siteLabel.textContent = `${inp.ambient_temp ?? 15}°C • ${siteAmbientPressureKpa(inp).toFixed(1)} kPa • ${inp.altitude ?? 0} m`;
       }
       const pAtmHint = container.querySelector("#sidebar-ambient-pressure-hint");
       if (pAtmHint) {
-        pAtmHint.textContent = `= ${resolveAmbientBarA(inp.ambient_pressure ?? 101.325).toFixed(4)} bar(a) (ESD & PSV P_atm)`;
+        pAtmHint.textContent = `= ${resolveAmbientBarA(siteAmbientPressureKpa(inp)).toFixed(4)} bar(a) (ESD & PSV P_atm)`;
       }
 
       // 3. Calculate button, validation alert & stale state
@@ -556,7 +556,7 @@ export function renderDesignSidebar(container) {
               <span class="step-badge">5</span>
               <span>${t("step_site", ui.lang)}</span>
             </div>
-            <span id="sidebar-site-summary" style="font-size: 11px; color: var(--color-text-secondary);">${inp.ambient_temp ?? 15}°C • ${Number(inp.ambient_pressure ?? 101.325).toFixed(1)} kPa • ${inp.altitude ?? 0} m</span>
+            <span id="sidebar-site-summary" style="font-size: 11px; color: var(--color-text-secondary);">${inp.ambient_temp ?? 15}°C • ${siteAmbientPressureKpa(inp).toFixed(1)} kPa • ${inp.altitude ?? 0} m</span>
           </button>
           ${
             openSteps[5]
@@ -591,7 +591,7 @@ export function renderDesignSidebar(container) {
                       value="${inp.ambient_pressure ?? 101.325}"
                     />
                     <div id="sidebar-ambient-pressure-hint" style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px; font-family: var(--font-mono);">
-                      = ${resolveAmbientBarA(inp.ambient_pressure ?? 101.325).toFixed(4)} bar(a) (ESD &amp; PSV P_atm)
+                      = ${resolveAmbientBarA(siteAmbientPressureKpa(inp)).toFixed(4)} bar(a) (ESD &amp; PSV P_atm)
                     </div>
                   </div>
                   <div class="form-group">
@@ -736,7 +736,7 @@ export function renderDesignSidebar(container) {
           const oldUnit = currentInputs.p_in_unit || "bar(a)";
           const newUnit = v;
           const oldP = parseFloat(currentInputs.p_in) || 20.0;
-          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, currentInputs.ambient_pressure);
+          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, siteAmbientPressureKpa(currentInputs));
           const pEl = container.querySelector('[data-field="p_in"]');
           if (pEl) pEl.value = nextP;
           invalidateAirCoolerCache();
@@ -752,7 +752,7 @@ export function renderDesignSidebar(container) {
           const oldUnit = currentInputs.p_out_unit || "bar(a)";
           const newUnit = v;
           const oldP = parseFloat(currentInputs.p_out) || 60.0;
-          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, currentInputs.ambient_pressure);
+          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, siteAmbientPressureKpa(currentInputs));
           const pEl = container.querySelector('[data-field="p_out"]');
           if (pEl) pEl.value = nextP;
           invalidateAirCoolerCache();

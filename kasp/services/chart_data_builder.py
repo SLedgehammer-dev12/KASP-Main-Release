@@ -593,7 +593,7 @@ def build_turbine_derate_chart_data(
     results: Optional[Dict[str, Any]] = None,
     selected_units: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Generate ISO 2314 ambient temperature derate curves (P_site vs T_amb) for top gas turbines."""
+    """Generate ambient temperature derate curves (P_site vs T_amb) from KASP's generic site factors."""
     from kasp.core.selection import TurbineSelector
 
     inputs = inputs or {}
@@ -683,7 +683,7 @@ def build_turbine_derate_chart_data(
     })
 
     return {
-        "title": "Gaz Türbini Saha Sıcaklığı Güç Değişimi & Derate Analizi (ISO 2314)",
+        "title": "Gaz Türbini Saha Sıcaklığı Güç Değişimi & Derate Analizi (KASP genel faktörleri)",
         "x_label": "Ortam Sıcaklığı T_amb [°C]",
         "y_label": "Kullanılabilir Saha Gücü P_site [kW]",
         "site_temp_c": site_temp,
@@ -692,7 +692,7 @@ def build_turbine_derate_chart_data(
         "data": traces,
         "layout": {
             "title": {
-                "text": "<b>Gaz Türbini Saha Sıcaklığı Güç Değişimi & Derate Analizi</b> (ISO 2314)",
+                "text": "<b>Gaz Türbini Saha Sıcaklığı Güç Değişimi & Derate Analizi</b> (KASP genel faktörleri)",
                 "font": {"size": 13},
                 "x": 0.05,
             },

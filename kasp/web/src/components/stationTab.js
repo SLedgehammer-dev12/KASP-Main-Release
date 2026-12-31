@@ -495,6 +495,8 @@ export function renderStationTab(container) {
     cooler_max_outlet_temp_c: 45.0,
     // Safety valve sizing overrides; empty strings let the engine derive values from Design Tab.
     psv_set_pressure_bar: "",
+    suction_design_pressure_bar: "",
+    discharge_design_pressure_bar: "",
     psv_overpressure_pct: 10,
     psv_back_pressure_bar: "",
     psv_valve_type: "conventional",
@@ -589,8 +591,9 @@ export function renderStationTab(container) {
       } else {
         delete mergedInputs.psv_back_pressure_bar;
       }
-      if (stationInputs.psv_set_pressure_bar !== "" && stationInputs.psv_set_pressure_bar != null) {
-        mergedInputs.psv_set_pressure_bar = Number(stationInputs.psv_set_pressure_bar);
+      for (const key of ["psv_set_pressure_bar", "suction_design_pressure_bar", "discharge_design_pressure_bar"]) {
+        if (stationInputs[key] !== "" && stationInputs[key] != null) mergedInputs[key] = Number(stationInputs[key]);
+        else delete mergedInputs[key];
       }
       if (stationInputs.comp_op_count > 0) mergedInputs.comp_op_count = stationInputs.comp_op_count;
       else delete mergedInputs.comp_op_count;
@@ -1099,6 +1102,13 @@ export function renderStationTab(container) {
       stationInputs.psv_set_pressure_bar = raw === "" ? "" : Number(raw);
       triggerLiveUpdateDebounced();
     });
+    for (const [id, key] of [["suct", "suction_design_pressure_bar"], ["disch", "discharge_design_pressure_bar"]]) {
+      container.querySelector(`#input-param-${id}-design-p`)?.addEventListener("change", (e) => {
+        const raw = e.target.value.trim();
+        stationInputs[key] = raw === "" ? "" : Number(raw);
+        triggerLiveUpdateDebounced();
+      });
+    }
     container.querySelector("#input-param-psv-overpressure")?.addEventListener("change", (e) => {
       stationInputs.psv_overpressure_pct = Number(e.target.value);
       triggerLiveUpdateDebounced();
@@ -1176,6 +1186,8 @@ export function renderStationTab(container) {
         cooler_air_temp_c: "",
         cooler_max_outlet_temp_c: 45.0,
         psv_set_pressure_bar: "",
+        suction_design_pressure_bar: "",
+        discharge_design_pressure_bar: "",
         psv_overpressure_pct: 10,
         psv_back_pressure_bar: "",
         psv_valve_type: "conventional",
@@ -1379,6 +1391,9 @@ export function renderStationTab(container) {
             <div style="font-size: 10.5px; color: var(--color-text-secondary); margin-top: 1px;">
               ${(sm.total_power_kw * 1.34102 / 1000).toFixed(1)}k HP • ${escapeHtml(eq.turbo_compressors.configuration)}
             </div>
+            ${sm.compressor_inlet_pressure_bar != null ? `<div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 1px;" title="${escapeHtml(sm.power_basis || "")}">
+              ${escapeHtml(t("station_power_basis", lang))} (${escapeHtml(sm.compressor_inlet_pressure_bar)} bar(a))${sm.design_basis_power_kw != null ? ` • ${escapeHtml(t("station_power_design_tab", lang))}: ${(sm.design_basis_power_kw / 1000).toFixed(2)} MW` : ""}
+            </div>` : ""}
           </div>
 
           <div class="card" style="padding: 8px 12px;">
@@ -2195,6 +2210,7 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
   const piping = stationData?.station_piping || {};
   const pLines = piping?.lines || {};
   const headerRule = piping?.header_sizing_rule || {};
+  const designPressures = piping?.design_pressures || {};
   const commonHeaderNps = headerRule?.common_nominal_size_in || pLines?.suction_header?.nominal_size_in || "-";
   const autoHeaderNps = headerRule?.auto_nominal_size_in || commonHeaderNps;
   const autoHeaderKey = headerRule?.auto_nominal_key || pLines?.suction_header?.nominal_key || "";
@@ -2452,6 +2468,14 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                     ${escapeHtml(t("station_param_disch_len", lang))}
                     <input type="number" id="input-param-disch-len" step="10" min="1" max="50000" value="${inputs.discharge_equiv_length_m ?? 150.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
                   </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_suct_design_p", lang))}
+                    <input type="number" id="input-param-suct-design-p" step="0.1" value="${inputs.suction_design_pressure_bar ?? ""}" placeholder="${designPressures.suction && designPressures.suction.source !== "user" ? `${escapeHtml(t("station_auto", lang))}: ${roundDisplay(designPressures.suction.value_bar_a - designPatmBar)}` : escapeHtml(t("station_auto", lang))}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_disch_design_p", lang))}
+                    <input type="number" id="input-param-disch-design-p" step="0.1" value="${inputs.discharge_design_pressure_bar ?? ""}" placeholder="${designPressures.discharge && designPressures.discharge.source !== "user" ? `${escapeHtml(t("station_auto", lang))}: ${roundDisplay(designPressures.discharge.value_bar_a - designPatmBar)}` : escapeHtml(t("station_auto", lang))}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
                 </div>
                 <div style="margin-top: 6px; font-size: 9.5px; color: var(--color-text-secondary); line-height: 1.4; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
                   <span>Ortak Header Çapı: <strong class="${headerRule?.mode === "manual" && suctionHeader?.meets_min_velocity_diameter === false ? "text-danger" : "text-primary"}" style="font-family: var(--font-mono);">${escapeHtml(commonHeaderNps)}${suctionHeader?.id_mm != null ? ` (ID ${Number(suctionHeader.id_mm).toFixed(1)} mm)` : ""}</strong></span>
@@ -2620,6 +2644,8 @@ function renderPipeSizingTable(piping) {
     const vChk = spec4500.velocity_check || {};
     const stress = spec4500.stress_b313_b318 || {};
     const ac = spec4500.acoustic_pulsation || {};
+    const aiv = spec4500.aiv_screening;
+    const aivOk = !(aiv?.mitigation_notes || []).length;
     const overallOk = !!spec4500.overall_compliant;
     const empS = sPipe.empirical_dp_bar || {};
     const empDHot = dPipe.empirical_hot_dp_bar || {};
@@ -2688,7 +2714,7 @@ function renderPipeSizingTable(piping) {
               %${Number(stress.b318_max_hoop_pct_smys ?? 0).toFixed(1)} SMYS <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ %${Number(stress.b318_allowable_pct_smys ?? 50).toFixed(0)}</span>
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              B31.3 S_L=${Number(stress.b313_max_sustained_mpa ?? 0).toFixed(1)}/${Number(stress.b313_allowable_stress_mpa ?? 0).toFixed(1)} MPa • S_E=${Number(stress.b313_max_thermal_mpa ?? 0).toFixed(1)} MPa • Span≤${Number(stress.recommended_support_span_m ?? 7).toFixed(1)} m
+              B31.3 S_L=${Number(stress.b313_max_sustained_mpa ?? 0).toFixed(1)}/${Number(stress.b313_allowable_stress_mpa ?? 0).toFixed(1)} MPa • S_E=${Number(stress.b313_max_thermal_mpa ?? 0).toFixed(1)} MPa (${escapeHtml(t("station_thermal_screening", lang))}) • Span≤${Number(stress.recommended_support_span_m ?? 7).toFixed(1)} m
             </div>
           </div>
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(ac.compliant)}; border: 1px solid ${badgeBorder(ac.compliant)};">
@@ -2703,6 +2729,18 @@ function renderPipeSizingTable(piping) {
               ρ·v²=${Number(ac.max_momentum_flux_pa ?? 0).toFixed(0)} Pa • f_n/f_v=${Number(ac.min_freq_separation_ratio ?? 0).toFixed(1)}x (${escapeHtml(ac.governing_tag || "-")})
             </div>
           </div>
+          ${aiv ? `<div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(aivOk)}; border: 1px solid ${badgeBorder(aivOk)};">
+            <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
+              <span>${escapeHtml(t("station_aiv_title", lang))}</span>
+              <span style="color: ${badgeColor(aivOk)};">${escapeHtml(aiv.risk_level || "-")}</span>
+            </div>
+            <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
+              ${Number(aiv.max_pwl_db ?? 0).toFixed(1)} dB <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ &lt; 165 dB</span>
+            </div>
+            <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
+              ${(aiv.cases || []).map((c) => `${escapeHtml(c.tag)}: ${Number(c.mass_flow_kgs).toFixed(1)} kg/s, ${Number(c.pwl_db).toFixed(1)} dB`).join(" • ")}
+            </div>
+          </div>` : ""}
         </div>
       </div>
     `;
@@ -2896,6 +2934,7 @@ function renderPipeSizingTable(piping) {
                     <span class="badge ${stdOk ? 'badge-success' : 'badge-warning'}" title="${escapeHtml(std.tolerance_rule || "")}">
                       ${escapeHtml(std.standard || "BOTAŞ")} ${escapeHtml(std.psl_level || "PSL2")}
                     </span>
+                    ${std.standard === "BOTAŞ" && std.is_below_botas_matrix != null ? `<div style="font-size: 9.5px; margin-top: 2px; color: ${std.is_below_botas_matrix ? "var(--color-warning-text)" : "var(--color-text-secondary)"};" title="${escapeHtml(std.botas_standard_label || "")}">${escapeHtml(t(std.is_below_botas_matrix ? "pipe_botas_below" : "pipe_botas_met", lang))}: ${Number(std.botas_standard_thickness_mm).toFixed(1)} mm</div>` : ""}
                   </td>
                   <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: ${vColor};">
                     ${v.toFixed(2)} m/s
@@ -2933,6 +2972,10 @@ function renderPipeSizingTable(piping) {
           <span>İstasyon Emniyet Tasarım Faktörü: <b>F = ${piping.design_factor_F ? piping.design_factor_F.toFixed(2) : "0.50"} (ASME B31.8 Sınıf 1 Bölüm 2 Kompresör Sahası)</b></span>
           <span style="margin: 0 6px;">•</span>
           <span>Boru Standardı: <b>${escapeHtml(piping.pipe_standard || "BOTAŞ")} ${escapeHtml(piping.psl_level || "PSL2")}</b></span>
+          ${piping.design_pressures ? `<div style="margin-top: 3px;">${[["suction", "pipe_design_p_suct"], ["discharge", "pipe_design_p_disch"]].map(([side, key]) => {
+            const dp = piping.design_pressures[side];
+            return `${escapeHtml(t(key, lang))}: <b>${Number(dp.value_bar_a).toFixed(1)} bar(a)</b> (${escapeHtml(dp.basis)})`;
+          }).join(" • ")}</div>` : ""}
         </div>
         <div>
           <span>Hız Kriteri: v ≤ ${netMaxVel.toFixed(1)} m/s (Kullanıcı Sınırı), v_erozyon = 122 / √ρ</span>
