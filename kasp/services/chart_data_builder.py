@@ -542,8 +542,6 @@ def build_turbine_radar_data(selected_units: List[Dict[str, Any]]) -> Dict[str, 
     for unit in (selected_units or [])[:4]:
         unit = unit or {}
         raw_margin = unit.get("power_margin_pct")
-        margin_val = _safe_float(raw_margin, 10.0)
-        margin = max(0.0, min(100.0, 100.0 - abs(margin_val - 10.0) * 3.0))
 
         hr = _safe_float(
             unit.get("site_heat_rate_kj_kwh")
@@ -562,20 +560,25 @@ def build_turbine_radar_data(selected_units: List[Dict[str, Any]]) -> Dict[str, 
         elif th_eff_pct > 0.0:
             eff_score = max(0.0, min(100.0, ((th_eff_pct - 22.0) / (42.0 - 22.0)) * 100.0))
         else:
-            eff_score = 85.0
+            eff_score = None
 
         if raw_margin is not None:
+            margin_val = _safe_float(raw_margin, 0.0)
+            margin = max(0.0, min(100.0, 100.0 - abs(margin_val - 10.0) * 3.0))
             # Optimal turbine continuous loading is ~88% (margin ~13.6%)
             load_pct = 100.0 / max(0.25, 1.0 + margin_val / 100.0)
             load_score = max(0.0, min(100.0, 100.0 - abs(load_pct - 88.0) * 2.0))
         else:
-            load_score = 90.0
+            margin = load_score = None
 
-        total_score = _safe_float(unit.get("selection_score"), 85.0)
+        total_score = _safe_float(unit.get("selection_score"), None)
 
         series.append({
             "name": unit.get("model", unit.get("name", "Türbin")),
-            "values": [round(margin, 1), round(eff_score, 1), round(load_score, 1), round(total_score, 1)]
+            "values": [
+                None if value is None else round(value, 1)  # a missing value stays a gap in the chart
+                for value in (margin, eff_score, load_score, total_score)
+            ]
         })
 
     return {

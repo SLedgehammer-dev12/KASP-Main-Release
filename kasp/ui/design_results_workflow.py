@@ -618,7 +618,8 @@ class DesignResultsPresenter:
             for param, pct in sorted(breakdown.items(), key=lambda x: -x[1]):
                 unc_data.append((f"  ↳ {param} katkısı", f"{pct:.1f}%"))
         else:
-            unc_data = [("Belirsizlik", "Hesaplanmadı (enable_uncertainty=False veya modül yok)")]
+            reason = results.get("uncertainty_unavailable_reason") or "sonuçta belirsizlik değeri yok"
+            unc_data = [("Belirsizlik", f"Hesaplanmadı: {reason}")]
 
         self.window.uncertainty_table.setRowCount(len(unc_data))
         for idx, (label, value) in enumerate(unc_data):

@@ -6,7 +6,7 @@
 
 import { uiIcon } from "../utils/uiIcons.js";
 import { projectStore, getActiveTurbineUnit, escapeHtml } from "../store/projectStore.js";
-import { buildUnitOperatingEnvelope, currentDerateChart, currentRadarChart, getTurbineUnitKey } from "../utils/envelopeBuilder.js";
+import { buildUnitOperatingEnvelope, currentDerateChart, currentRadarChart, noTurbineText, getTurbineUnitKey } from "../utils/envelopeBuilder.js";
 import { uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -129,7 +129,7 @@ export function renderChartsView(container) {
                 Tasarım Ortam Sıcaklığı: ${derateNumber(derate?.site_temp_c, 1)}°C • Gereken Güç: ${derateNumber(derate?.required_power_kw, 0)} kW
               </span>
             </div>
-            ${proj.selectedUnits?.length ? "" : `<div class="status-banner status-banner-warning" role="note">${escapeHtml(t("no_turbine_fits", lang))}</div>`}
+            ${proj.selectedUnits?.length ? "" : `<div class="status-banner status-banner-warning" role="note">${escapeHtml(noTurbineText(proj.results, lang))}</div>`}
             <div id="chart-turbine-derate" style="width: 100%; height: 340px;"></div>
           </div>
 

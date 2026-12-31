@@ -437,7 +437,7 @@ class ThermodynamicsHandbookDialog(QDialog):
                 </tr>
                 <tr>
                     <td><b>🇧🇷 Petrobras ccp</b></td>
-                    <td>ASME PTC 10 ve API 617 standartlarında test edilmiş, Petrobras'ın doğrulanmış santrifüj kompresör performans hesaplama motoru.</td>
+                    <td>Petrobras'ın açık kaynak santrifüj kompresör performans hesaplama kütüphanesi.</td>
                 </tr>
                 <tr>
                     <td><b>Peng-Robinson / SRK</b></td>
@@ -492,11 +492,11 @@ class ThermodynamicsHandbookDialog(QDialog):
                     <td>Saf akışkanlarda Helmholtz serbest enerji denklemleri NIST deneysel tablolarıyla birebir uyumludur (< %0.05 hata).</td>
                 </tr>
                 <tr>
-                    <td><b>ASME PTC 10 / API 617 Resmi Doğrulama</b></td>
+                    <td><b>ASME PTC 10 yöntemiyle karşılaştırma (ön kontrol)</b></td>
                     <td><b>Petrobras ccp</b></td>
                     <td>Thermopack (Metot 3)</td>
-                    <td>Resmi Standart</td>
-                    <td>Fabrika kabul testleri (FAT) ve saha performans dönüşümleri için ASME PTC 10 Bölüm 5 standart formülasyonlarını uygular.</td>
+                    <td>Bağımsız Kütüphane</td>
+                    <td>KASP sonuçlarını ayrı bir kütüphaneyle karşılaştırmak içindir; kabul testi veya sertifika yerine geçmez.</td>
                 </tr>
             </table>
 
@@ -538,7 +538,7 @@ class ThermodynamicsHandbookDialog(QDialog):
                     <td><b>Metot 2: Uç Nokta</b></td>
                     <td>Ultra Hızlı (~2 ms)</td>
                     <td>ASME PTC 10 Endpoint</td>
-                    <td>Çıkış koşullarını referans alarak f_t Schultz düzeltmesi uygular. Test standı ve garanti noktası doğrulamalarında endüstriyel referanstır.</td>
+                    <td>Çıkış koşullarını referans alarak f_t Schultz düzeltmesi uygular. Test noktası değerlendirmesi için ön kontrol yöntemidir.</td>
                 </tr>
                 <tr>
                     <td><b>Kademeli / Basınç Dilimli Yol Analizi</b></td>
@@ -603,7 +603,7 @@ class ThermodynamicsHandbookDialog(QDialog):
                 <tr>
                     <td><b>🇧🇷 Petrobras ccp</b></td>
                     <td>Python/C engine developed by Petrobras for turbomachinery</td>
-                    <td><b>ASME PTC 10 / API 617 validation.</b> Standard industrial engine for centrifugal compressor factory acceptance tests.</td>
+                    <td><b>Independent comparison.</b> Open-source centrifugal compressor performance library.</td>
                 </tr>
                 <tr>
                     <td><b>Peng-Robinson / SRK</b></td>
@@ -655,11 +655,11 @@ class ThermodynamicsHandbookDialog(QDialog):
                     <td>Helmholtz energy formulations align with NIST experimental data tables (< 0.05% error).</td>
                 </tr>
                 <tr>
-                    <td><b>ASME PTC 10 / API 617 Official Verification</b></td>
+                    <td><b>Comparison with the ASME PTC 10 method (screening)</b></td>
                     <td><b>Petrobras ccp</b></td>
                     <td>Thermopack (Method 3)</td>
-                    <td>Official Standard</td>
-                    <td>Implements ASME PTC 10 Section 5 formulations for test-stand and field performance conversions.</td>
+                    <td>Independent Library</td>
+                    <td>For comparing KASP results with a separate library; it does not replace an acceptance test or a certificate.</td>
                 </tr>
             </table>
 
@@ -701,7 +701,7 @@ class ThermodynamicsHandbookDialog(QDialog):
                     <td><b>Method 2: Endpoint Method</b></td>
                     <td>Ultra Fast (~2 ms)</td>
                     <td>ASME PTC 10 Endpoint</td>
-                    <td>References discharge state properties with Schultz f_t correction. Standard for test-stand conversion and OEM performance verification.</td>
+                    <td>References discharge state properties with Schultz f_t correction. A screening method for test-point evaluation.</td>
                 </tr>
                 <tr>
                     <td><b>Pressure-Sliced Multi-Step Analysis</b></td>

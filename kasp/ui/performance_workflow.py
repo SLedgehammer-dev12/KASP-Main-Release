@@ -159,6 +159,7 @@ def build_performance_report_payload(
         },
         "corrected_driver_power_kw": raw_results.get("corrected_driver_power_kw"),
         "warnings": [*(raw_results.get("warnings") or []), *verdict["warnings"]],
+        "uncertainty": raw_results.get("uncertainty"),
         "verdict_rows": verdict["verdict_rows"],
         "performance_status": verdict["performance_status"],
     }

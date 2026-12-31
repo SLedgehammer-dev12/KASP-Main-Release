@@ -280,13 +280,13 @@ def get_smart_method_recommendation(
         return {
             "recommended_method": "Metot 6: Schultz 3-Üslü",
             "title": f"Yüksek Basınç Oranı (PR={calc_pr:.2f})",
-            "message": "ASME PTC-10 standartlarına uyumlu ayrık durum türevleri için Metot 6 (Schultz 3-Üslü) önerilir."
+            "message": "Gerçek gaz türevlerini kullanan Metot 6 (Schultz 3-Üslü) önerilir."
         }
 
     return {
         "recommended_method": "Metot 6: Schultz 3-Üslü",
         "title": "Endüstri Standardı",
-        "message": "ASME PTC-10 ve API 617 uyumlu Metot 6 (Schultz 3-Üslü) veya Metot 5 (Huntington-RK45) önerilir."
+        "message": "Genel kullanım için Metot 6 (Schultz 3-Üslü) veya Metot 5 (Huntington-RK45) önerilir."
     }
 
 

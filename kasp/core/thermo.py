@@ -1135,6 +1135,7 @@ class ThermoEngine:
     def _measured_efficiency_uncertainty(self, poly_eff, p1_pa, t1_k, p2_pa, t2_k, gas_comp, eos):
         """Uncertainty of the polytropic efficiency found from measured P1, T1, P2 and T2 (single section)."""
         gas_obj = self._create_gas_object(gas_comp, eos)
+        beyond_full = []
 
         def measured_efficiency(m):
             state_in = self.thermo_solver.get_properties(m["p_in"], m["t_in"], gas_obj, eos)
@@ -1143,6 +1144,8 @@ class ThermoEngine:
                 state_in, state_out, R_UNIVERSAL_J_MOL_K / (state_in.MW / 1000.0),
                 thermo_solver=self.thermo_solver, gas_obj=gas_obj, eos=eos,
             )
+            if eta >= 1.0:
+                beyond_full.append(eta)
             if not 0.0 < eta < 1.0:  # 0 and 1 are error and clamp values; they would hide the sensitivity
                 raise ValueError("politropik verim fiziksel sınırların dışında")
             return eta
@@ -1157,6 +1160,8 @@ class ThermoEngine:
             },
             measured_efficiency,
         )
+        if beyond_full:
+            raise ValueError("bir ölçüm kendi belirsizliği kadar değişince politropik verim %100'ü aşıyor")
         if analysis["sensitivity_failures"]:
             raise ValueError("duyarlılığı bulunamayan ölçümler: " + ", ".join(analysis["sensitivity_failures"]))
         return build_uncertainty_payload(analysis, poly_eff)
@@ -1164,23 +1169,27 @@ class ThermoEngine:
     def _set_uncertainty(self, results, *measurements):
         """Store the efficiency uncertainty, or None and a visible warning when it cannot be found."""
         results["uncertainty"] = None
+        results.pop("uncertainty_unavailable_reason", None)
         if not self.uncertainty_analyzer:
+            results["uncertainty_unavailable_reason"] = "belirsizlik modülü yüklenemedi"
             return
         try:
             results["uncertainty"] = self._measured_efficiency_uncertainty(*measurements)
         except Exception as error:
             self.logger.warning(f"Belirsizlik modulu basarisiz: {error}")
+            results["uncertainty_unavailable_reason"] = str(error)
             results.setdefault("warnings", []).append(f"Politropik verim belirsizliği hesaplanamadı: {error}")
 
     def _add_uncertainty_result(self, results, inputs, context, eos):
         """The efficiency is a design input, so this is the uncertainty of a test that would measure it."""
         results["uncertainty"] = None
         if not inputs.get("enable_uncertainty", False):
+            results["uncertainty_unavailable_reason"] = "bu hesapta istenmedi"
             return
         if context["num_stages"] > 1:
-            results.setdefault("warnings", []).append(
-                "Belirsizlik hesaplanmadı: ölçülen verim yalnızca tek kesit için tanımlıdır, kademeler ayrı değerlendirilmelidir."
-            )
+            reason = "ölçülen verim yalnızca tek kesit için tanımlıdır, kademeler ayrı değerlendirilmelidir"
+            results["uncertainty_unavailable_reason"] = reason
+            results.setdefault("warnings", []).append(f"Belirsizlik hesaplanmadı: {reason}.")
             return
         self._set_uncertainty(
             results, results["actual_poly_efficiency"], context["p_in_pa"], context["t_in_k"],
@@ -1576,7 +1585,9 @@ class ThermoEngine:
                     results.get("effective_eos") or context["eos"],
                 )
             except Exception as e:
-                self.logger.debug("Tutarlilik sonrasi belirsizlik ekleme hatasi: %s", e)
+                self.logger.warning("Tutarlilik sonrasi belirsizlik ekleme hatasi: %s", e)
+                results["uncertainty_unavailable_reason"] = str(e)
+                results.setdefault("warnings", []).append(f"Politropik verim belirsizliği hesaplanamadı: {e}")
 
         elapsed = (datetime.datetime.now() - start_time).total_seconds()
         self.logger.info(f"Tutarlilik hesabi tamamlandi: {elapsed:.1f}s, {len(history)} iter")

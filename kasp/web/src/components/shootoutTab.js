@@ -392,7 +392,7 @@ export function renderShootoutTab(container) {
 
           <p style="font-size: 12px; color: var(--color-text-secondary); margin: 0 0 12px 0;">
             Aktif gaz karışımı ve proses şartları için durum denklemlerini (EOS) ve politropik sıkıştırma yolu metotlarını paralel çalıştırır,
-            ASME PTC-10 / API 617 referans bazına göre sapmaları hesaplar ve en tutarlı kombinasyonu <b>#1 En İyi</b> olarak sıralar.
+            seçilen referans satırına göre sapmaları hesaplar ve en tutarlı kombinasyonu <b>#1 En İyi</b> olarak sıralar.
           </p>
 
           <!-- Quick Matrix Presets -->

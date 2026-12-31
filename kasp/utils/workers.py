@@ -2,7 +2,7 @@ from PyQt5.QtCore import QObject, pyqtSignal
 import logging
 import time
 
-from kasp.services.calculation_service import add_turbine_correction_warnings
+from kasp.services.calculation_service import EMPTY_CATALOGUE_WARNING, add_turbine_correction_warnings
 
 
 class ProgressTracker:
@@ -231,7 +231,7 @@ class CalculationWorker(QObject):
             # UI'dan kPa olarak geldiğinden emin olun.
             'ambient_pressure': float(self.inputs.get('ambient_pressure', 101.325)),  # kPa
             'humidity':         float(self.inputs.get('humidity', 60.0)),
-            # Surge/stonewall marglari icin gercek isletme debisi (kg/s, unite basina) (P1-7)
+            # Ünite başına işletme debisi (kg/s)
             'flow':             results_raw.get('mass_flow_per_unit_kgs'),
         }
 
@@ -254,6 +254,8 @@ class CalculationWorker(QObject):
             limit=5
         )
         add_turbine_correction_warnings(results_raw, selected_units)
+        if not self.all_turbines_data:
+            results_raw.setdefault("warnings", []).append(EMPTY_CATALOGUE_WARNING)
 
         if self._cancel_requested:
             self.cancelled.emit()

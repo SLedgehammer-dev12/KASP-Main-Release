@@ -182,21 +182,10 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         d["power_margin_pct"] = round(margin_pct, 1)
         d["power_margin"] = round(margin_pct / 100.0, 4)
 
-        surge_raw = d.get("surge_margin_percent")
-        if surge_raw is None:
-            surge_raw = d.get("surge_margin_pct")
-        surge_opt = _safe_opt_float(surge_raw)
-        d["surge_margin_pct"] = round(surge_opt, 1) if surge_opt is not None else None
-
-        stonewall_raw = d.get("stonewall_margin_percent")
-        if stonewall_raw is None:
-            stonewall_raw = d.get("stonewall_margin_pct", d.get("choke_margin_pct"))
-        stonewall_opt = _safe_opt_float(stonewall_raw)
-        d["stonewall_margin_pct"] = round(stonewall_opt, 1) if stonewall_opt is not None else None
-        if surge_opt is None:
-            d["meets_api617_surge"] = None
-        elif "meets_api617_surge" not in d:
-            d["meets_api617_surge"] = bool(surge_opt >= 10.0)
+        # No input carries a compressor map: a margin saved in a unit came from turbine catalogue flows
+        for key in ("surge_margin_percent", "stonewall_margin_percent", "choke_margin_pct"):
+            d.pop(key, None)
+        d["surge_margin_pct"] = d["stonewall_margin_pct"] = d["meets_api617_surge"] = None
         iso_hr_d = _safe_float(d.get("iso_heat_rate_kj_kwh") or d.get("iso_heat_rate"))
         site_hr_d = _safe_float(d.get("site_heat_rate_kj_kwh") or d.get("site_heat_rate"))
         if "iso_thermal_efficiency_pct" not in d or d["iso_thermal_efficiency_pct"] is None:
@@ -281,6 +270,9 @@ def add_turbine_correction_warnings(results: Dict[str, Any], recommendations: Li
                 warnings.append(text)
 
 
+EMPTY_CATALOGUE_WARNING = "Türbin kataloğu okunamadı veya boş; türbin seçimi yapılmadı."
+
+
 def execute_design_calculation(
     inputs: Dict[str, Any],
     engine: Optional[ThermoEngine] = None,
@@ -357,6 +349,10 @@ def execute_design_calculation(
 
     num_units = max(1, int(results.get("num_units", norm_inputs.get("num_units", 1))))
     selected_units = []
+    # Lets the views tell "no turbine fits" from "the selection did not run"
+    results["turbine_selection_failed"] = not all_turbines
+    if not all_turbines:
+        results.setdefault("warnings", []).append(EMPTY_CATALOGUE_WARNING)
     if all_turbines and required_power_per_unit_kw > 0:
         try:
             recs = engine.select_units(
@@ -380,6 +376,8 @@ def execute_design_calculation(
         except Exception as exc:
             logger.warning("Turbine selection failed: %s", exc)
             selected_units = []
+            results["turbine_selection_failed"] = True
+            results.setdefault("warnings", []).append(f"Türbin seçimi yapılamadı: {exc}")
 
     results["selected_units"] = selected_units
 

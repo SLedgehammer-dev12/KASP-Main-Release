@@ -155,7 +155,7 @@ GUIDANCE_TEXTS = {
     },
     "calc_method": {
         "title": "Sıkıştırma Yolu Yöntemi (Path Method)",
-        "desc": "<b>Metot 6 (Schultz 3-Üslü):</b> ASME PTC-10 ve API 617 standartlarına tam uyumlu model.<br><b>Metot 5 (Huntington-RK45):</b> Sayısal Runge-Kutta 4. derece diferansiyel yol entegrasyonu.<br><b>Metot 4 (Doğrudan H-S):</b> Termodinamik durum noktalarından entalpi-entropi doğrudan farkı."
+        "desc": "<b>Metot 6 (Schultz 3-Üslü):</b> ASME PTC-10'da kullanılan Schultz yöntemine dayanır.<br><b>Metot 5 (Huntington-RK45):</b> Sayısal Runge-Kutta 4. derece diferansiyel yol entegrasyonu.<br><b>Metot 4 (Doğrudan H-S):</b> Termodinamik durum noktalarından entalpi-entropi doğrudan farkı."
     },
     "consistency_iteration": {
         "title": "Tutarlılık İterasyonu (Consistency Mode)",

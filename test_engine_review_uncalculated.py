@@ -202,3 +202,124 @@ def test_radar_has_no_surge_axis():
     radar = build_turbine_radar_data([{"model": "X", "power_margin_pct": 10.0, "selection_score": 80.0}])
     assert "Surge Marjı" not in radar["categories"]
     assert len(radar["categories"]) == len(radar["series"][0]["values"])
+
+
+# --- Review round 1 of findings 40, 57 and 65: claims without a check behind them ---
+
+def pdf_text(results, *, units=(), performance=False):
+    """Text of the report sections, read before ReportLab draws them."""
+    from kasp.utils.reporting import ReportGenerator
+    from reportlab.lib.styles import getSampleStyleSheet
+
+    story = []
+    generator = ReportGenerator("unused.pdf", ThermoEngine())
+    if performance:
+        generator._append_remaining_performance_report_sections(story, DESIGN, results, getSampleStyleSheet())
+    else:
+        generator._append_remaining_design_report_sections(story, DESIGN, results, list(units), {}, getSampleStyleSheet())
+    cells = [getattr(c, "text", c) for f in story for row in getattr(f, "_cellvalues", []) for c in row]
+    return "\n".join([getattr(f, "text", "") for f in story] + [str(c) for c in cells])
+
+
+def test_pdf_without_uncertainty_has_one_line_and_no_method_text():
+    result = execute_design_calculation(DESIGN, engine=ThermoEngine())
+    text = pdf_text(result)
+    assert "Belirsizlik hesaplanmadı: bu hesapta istenmedi" in text
+    for claim in ("RSS", "k=2", "RTD Class A", "gerekçe belirtilmedi"):
+        assert claim not in text
+
+
+def test_pdf_benchmarks_use_calculated_values_and_name_no_standard(design):
+    text = pdf_text(design, units=design["selected_units"])
+    assert "±0.0" in text and "RSS" in text  # the uncertainty section stays when it was calculated
+    assert "İzentropik Verim" not in text  # was polytropic efficiency x 0.96
+    for claim in ("API 617: 8", "API 617: 9", "API 617: 1", "ISO 2314: 8", "standartlarına göre"):
+        assert claim not in text
+    assert f"{design['selected_units'][0]['site_heat_rate_kj_kwh']:.0f}" in text
+
+
+def test_performance_pdf_shows_the_measured_uncertainty(design):
+    from kasp.ui.performance_workflow import build_performance_report_payload
+
+    field = {"p_in": 50.66, "p_out": 75.0, "t_in": 19.0, "t_out": design["t_out"], "flow": 443.0,
+             "gas_comp": NG, "eos_model": "gerg2008"}
+    results = evaluate_field_performance(field, design, engine=ThermoEngine())
+    expected = f"±{results['uncertainty']['polytropic_efficiency']['expanded_uncertainty'] * 100:.2f}"
+    assert expected in pdf_text(results, performance=True)
+    _, desktop = build_performance_report_payload({**field, "flow_kgs": 443.0}, results, design_results=design)
+    assert expected in pdf_text(desktop, performance=True)
+
+
+def test_uncertainty_beyond_full_efficiency_says_so():
+    inputs = {**DESIGN, "poly_eff": 99.5, "p_out": 52.0, "enable_uncertainty": True}
+    result = execute_design_calculation(inputs, engine=ThermoEngine())
+    assert result["uncertainty"] is None
+    assert "%100" in result["uncertainty_unavailable_reason"]
+    assert any("%100" in w for w in result["warnings"])
+
+
+class Catalogue:
+    def __init__(self, turbines):
+        self.turbines = turbines
+
+    def get_all_turbines_full_data(self):
+        if isinstance(self.turbines, Exception):
+            raise self.turbines
+        return self.turbines
+
+
+@pytest.mark.parametrize("turbines", [OSError("disk"), []])
+def test_catalogue_failure_is_not_reported_as_no_fit(turbines):
+    result = execute_design_calculation(DESIGN, engine=ThermoEngine(), db=Catalogue(turbines))
+    assert result["turbine_selection_failed"] is True
+    assert any("Türbin kataloğu" in w for w in result["warnings"])
+
+
+def test_selection_failure_is_a_warning(monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("seçim")
+
+    engine = ThermoEngine()
+    monkeypatch.setattr(engine, "select_units", fail)
+    result = execute_design_calculation(DESIGN, engine=engine, db=Catalogue([{"model": "B"}]))
+    assert result["turbine_selection_failed"] is True
+    assert any("Türbin seçimi yapılamadı" in w for w in result["warnings"])
+
+
+def test_no_fit_is_not_a_failure():
+    small = {"manufacturer": "A", "model": "B", "type": "Industrial", "iso_power_kw": 100, "iso_heat_rate_kj_kwh": 10500}
+    result = execute_design_calculation(DESIGN, engine=ThermoEngine(), db=Catalogue([small]))
+    assert result["selected_units"] == [] and result["turbine_selection_failed"] is False
+
+
+def test_saved_unit_does_not_bring_back_a_catalogue_margin():
+    saved = {"model": "B", "available_power_kw": 11000, "surge_margin_pct": 900.0, "stonewall_margin_pct": -52.0,
+             "surge_margin_percent": 900.0, "meets_api617_surge": True}
+    unit = serialize_turbine_recommendation(saved, 9500)
+    assert 900.0 not in unit.values() and -52.0 not in unit.values()
+    assert unit["surge_margin_pct"] is None and unit["meets_api617_surge"] is None
+
+
+def test_radar_does_not_invent_missing_scores():
+    assert build_turbine_radar_data([{"model": "B"}])["series"][0]["values"] == [None] * 4
+
+
+def test_web_turbine_level_has_the_desktop_words_and_a_matching_colour():
+    badge = node("""
+      const { turbineLevelBadge } = await import("./kasp/web/src/components/resultsView.js");
+      const levels = ["Çok Önerilen", "Önerilen", "Kabul Edilebilir", "Sınırda", "Önerilmez", undefined];
+      console.log(JSON.stringify(levels.map((l) => turbineLevelBadge(l, "tr")).concat(turbineLevelBadge("Önerilmez", "en"))));
+    """)
+    assert [b["cls"] for b in badge] == [
+        "badge-success", "badge-success", "badge-info", "badge-warning", "badge-danger", "badge-neutral", "badge-danger"]
+    assert [b["text"] for b in badge[:5]] == [
+        TurbineSelector._get_recommendation_label(score) for score in (95, 85, 75, 65, 55)]
+    assert badge[-1]["text"] == "Not recommended"
+
+
+def test_station_views_bind_the_header_badge_and_mark_the_assumed_pressure_drop():
+    web = ROOT / "kasp/web/src/components"
+    view = (web / "station3dView.js").read_text(encoding="utf-8")
+    assert "DOĞRULANDI" not in view and "headers_equalized_to_max_nps" in view
+    for name in ("station3dView.js", "stationTab.js", "equipmentTeardown.js"):
+        assert "pressure_drop_assumed" in (web / name).read_text(encoding="utf-8")

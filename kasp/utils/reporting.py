@@ -597,13 +597,18 @@ class ReportGenerator:
         story.append(Spacer(1, 20))
         story.append(Paragraph("10. STANDART UYUMLULUK", styles['Heading2']))
         
-        compliance_text = """
+        uncertainty_scope = (
+            "Belirsizlik analizi yalnızca Tip-B enstrüman katkısını içerir (Tip-A ve model belirsizliği hariç) — KISMİ"
+            if (results.get('uncertainty') or {}).get('polytropic_efficiency')
+            else "Belirsizlik analizi bu hesapta yapılmamıştır — UYGULANMADI"
+        )
+        compliance_text = f"""
         <b>Endüstri Standardı Uyumluluk Durumu (referans-temelli, sertifikalı değil):</b><br/>
         • Head/verim hesap metodları ASME PTC-10 §4 yaklaşımlarına dayanır — KISMİ<br/>
         • Saha düzeltmeleri ISO 2314/ASME PTC-22 referans-koşul tarzındadır; OEM eğrisi değildir — KISMİ<br/>
         • Türbin seçimi API 616/API 617 marj yaklaşımlarına dayanır; tam uyum doğrulaması yapılmamıştır — KISMİ<br/>
         • Rotordinamik (lateral/torsional) analiz için gerçek FEA yapılmamıştır — UYGULANMADI<br/>
-        • Belirsizlik analizi yalnızca Tip-B enstrüman katkısını içerir (Tip-A ve model belirsizliği hariç) — KISMİ<br/>
+        • {uncertainty_scope}<br/>
         • Bu rapor bir performans kabul/sertifikasyon belgesi DEĞİLDİR.<br/><br/>
 
         <b>Referans Standartlar:</b><br/>
@@ -619,7 +624,13 @@ class ReportGenerator:
         story.append(compliance_para)
         
         # Task 5 Phase 3: ASME PTC 10 Uncertainty Analysis Section
-        if self.uncertainty_analyzer is not None and hasattr(self, 'uncertainty_analyzer'):
+        poly_unc = (results.get('uncertainty') or {}).get('polytropic_efficiency')
+        if not poly_unc:
+            reason = results.get('uncertainty_unavailable_reason') or 'sonuçta belirsizlik değeri yok'
+            story.append(Spacer(1, 20))
+            story.append(Paragraph("11. ÖLÇÜM BELİRSİZLİĞİ", styles['Heading2']))
+            story.append(Paragraph(f"Belirsizlik hesaplanmadı: {escape(str(reason))}.", styles['Normal']))
+        else:
             try:
                 story.append(Spacer(1, 20))
                 story.append(Paragraph("11. ASME PTC 10 MEASUREMENT UNCERTAINTY ANALYSIS", styles['Heading2']))
@@ -663,16 +674,8 @@ class ReportGenerator:
                 
                 perf_unc_data = [
                     ['Performans Parametresi', 'Birleşik Belirsizlik', 'Genişletilmiş (k=2)', 'Güven'],
-                    *(
-                        [
-                            ['Politropik Verim',
-                             f"±{((results.get('uncertainty') or {}).get('polytropic_efficiency') or {}).get('combined_uncertainty', 0):.4f}",
-                             f"±{((results.get('uncertainty') or {}).get('polytropic_efficiency') or {}).get('expanded_uncertainty', 0):.4f}",
-                             ((results.get('uncertainty') or {}).get('polytropic_efficiency') or {}).get('confidence_level', '95%')],
-                        ]
-                        if (results.get('uncertainty') or {}).get('polytropic_efficiency')
-                        else [['Politropik Verim', 'hesaplanmadı', 'hesaplanmadı', '-']]
-                    ),
+                    ['Politropik Verim', f"±{poly_unc['combined_uncertainty']:.4f}",
+                     f"±{poly_unc['expanded_uncertainty']:.4f}", poly_unc.get('confidence_level', '95%')],
                 ]
                 
                 perf_unc_table = Table(perf_unc_data, colWidths=[140, 100, 100, 80])
@@ -723,10 +726,8 @@ class ReportGenerator:
             story.append(Paragraph("12. INDUSTRY BENCHMARKS COMPARISON", styles['Heading2']))
             
             benchmarks_intro = """
-            <b>Endüstri Standartları ile Performans Karşılaştırması:</b><br/>
-            Kompresör performans parametreleri, API 617 ve ISO 2314 endüstri standartlarına göre 
-            değerlendirilmiş ve sınıflandırılmıştır. Aşağıdaki tabloda, tasarım performansınızın 
-            endüstri standartlarına göre konumu gösterilmektedir.<br/><br/>
+            <b>Tipik Değerlerle Ön Karşılaştırma:</b><br/>
+            Aralıklar KASP'ın kullandığı tipik değerlerdir; bir standardın sınırı veya kabul ölçütü değildir.<br/><br/>
             """
             story.append(Paragraph(benchmarks_intro, styles['Normal']))
             story.append(Spacer(1, 10))
@@ -744,16 +745,7 @@ class ReportGenerator:
                     elif value >= 80.0:
                         return 'Fair (Orta)', colors.HexColor('#f39c12')
                     else:
-                        return 'Below Standard (Standart Altı)', colors.HexColor('#e74c3c')
-                elif param_type == 'isentropic_eff':
-                    if value >= 85.0:
-                        return 'Excellent (Mükemmel)', colors.HexColor('#27ae60')
-                    elif value >= 82.0:
-                        return 'Good (İyi)', colors.HexColor('#2ecc71')
-                    elif value >= 78.0:
-                        return 'Fair (Orta)', colors.HexColor('#f39c12')
-                    else:
-                        return 'Below Standard (Standart Altı)', colors.HexColor('#e74c3c')
+                        return 'Below Typical (Tipik Altı)', colors.HexColor('#e74c3c')
                 elif param_type == 'mechanical_eff':
                     if value >= 99.0:
                         return 'Excellent (Mükemmel)', colors.HexColor('#27ae60')
@@ -762,24 +754,20 @@ class ReportGenerator:
                     elif value >= 95.0:
                         return 'Fair (Orta)', colors.HexColor('#f39c12')
                     else:
-                        return 'Below Standard (Standart Altı)', colors.HexColor('#e74c3c')
+                        return 'Below Typical (Tipik Altı)', colors.HexColor('#e74c3c')
                 return 'N/A', colors.grey
             
-            # Calculate approximate values
-            isentropic_eff_approx = actual_poly_eff * 0.96
             mech_eff = float(inputs.get('mech_eff', 98.0))
             
             poly_rating, poly_color = get_benchmark_rating(actual_poly_eff, 'polytropic_eff')
-            isen_rating, isen_color = get_benchmark_rating(isentropic_eff_approx, 'isentropic_eff')
             mech_rating, mech_color = get_benchmark_rating(mech_eff, 'mechanical_eff')
             
             # Benchmarks table
             benchmark_data = [
-                ['Performans Parametresi', 'Tasarım Değeri', 'Endüstri Standardı', 'Değerlendirme', 'Durum'],
-                ['Politropik Verim', f'{actual_poly_eff:.2f}%', 'API 617: 85-88%+', poly_rating, '●'],
-                ['İzentropik Verim', f'{isentropic_eff_approx:.2f}%', 'ISO 2314: 82-85%+', isen_rating, '●'],
-                ['Mekanik Verim', f'{mech_eff:.1f}%', 'API 617: 97.5-99%+', mech_rating, '●'],
-                ['Sıkıştırma Oranı', f"{results['compression_ratio']:.2f}", 'API 617: 1.05-4.5',
+                ['Performans Parametresi', 'Tasarım Değeri', 'Tipik Değer', 'Değerlendirme', 'Durum'],
+                ['Politropik Verim', f'{actual_poly_eff:.2f}%', '85-88%+', poly_rating, '●'],
+                ['Mekanik Verim', f'{mech_eff:.1f}%', '97.5-99%+', mech_rating, '●'],
+                ['Sıkıştırma Oranı', f"{results['compression_ratio']:.2f}", '1.05-4.5',
                  'In Range (Aralıkta)' if 1.05 <= results['compression_ratio'] <= 4.5 else 'Out of Range',
                  '✓' if 1.05 <= results['compression_ratio'] <= 4.5 else '✗']
             ]
@@ -797,9 +785,8 @@ class ReportGenerator:
             ]
             # Color status indicators
             table_style.append(('TEXTCOLOR', (4, 1), (4, 1), poly_color))
-            table_style.append(('TEXTCOLOR', (4, 2), (4, 2), isen_color))
-            table_style.append(('TEXTCOLOR', (4, 3), (4, 3), mech_color))
-            table_style.append(('FONTSIZE', (4, 1), (4, 3), 20))
+            table_style.append(('TEXTCOLOR', (4, 2), (4, 2), mech_color))
+            table_style.append(('FONTSIZE', (4, 1), (4, 2), 20))
             
             benchmark_table.setStyle(TableStyle(table_style))
             story.append(benchmark_table)
@@ -809,13 +796,7 @@ class ReportGenerator:
             performance_summary = f"""
             <b>Performans Özeti:</b><br/>
             • Politropik Verim: {poly_rating}<br/>
-            • İzentropik Verim: {isen_rating}<br/>
             • Mekanik Verim: {mech_rating}<br/><br/>
-            
-            <b>Referans Standartlar:</b><br/>
-            • API 617 (8th Edition): Axial and Centrifugal Compressors and Expander-compressors<br/>
-            • ISO 2314: Gas turbines - Acceptance tests<br/>
-            • API 616: Gas Turbines for Refinery Services<br/><br/>
             
             <b>Not:</b> Yukarıdaki karşılaştırmalar tipik endüstri değerlerine göre yapılmıştır. 
             Özel uygulama gereksinimleriniz için lütfen üretici spesifikasyonlarına danışınız.
@@ -1186,13 +1167,15 @@ class ReportGenerator:
             )
         )
         tc_head = float(tc.get('head', results.get('poly_head_kj_kg', 0.0)))
+        poly_unc = (results.get('uncertainty') or {}).get('polytropic_efficiency')
         test_details_data = [
             ['Parametre', 'Değer', 'Birim'],
             ['Kütlesel Debi', f"{tc_mass_flow:.3f}", 'kg/s'],
             ['Yakıt Tüketimi', "Hesaplanamadı" if tc_fuel_flow is None else f"{float(tc_fuel_flow)/3600:.3f}", 'kg/s'],
             ['Sıkıştırma Oranı', f"{tc_cr:.2f}", ''],
             ['Politropik Head', f"{tc_head:.1f}", 'kJ/kg'],
-            ['İzentropik Verim', f"{float(raw_isen)*100:.2f}", '%']
+            ['İzentropik Verim', f"{float(raw_isen)*100:.2f}", '%'],
+            *([['Politropik Verim Belirsizliği', f"±{poly_unc['expanded_uncertainty'] * 100:.2f}", 'puan (k=2)']] if poly_unc else []),
         ]
         
         test_details_table = Table(test_details_data, colWidths=[120, 100, 80])
@@ -1440,7 +1423,7 @@ class ReportGenerator:
         return {
             'name': name,
             'available_power_kw': float(cls._get_unit_value(unit, 'available_power_kw', default=0.0) or 0.0),
-            'site_heat_rate': float(cls._get_unit_value(unit, 'site_heat_rate', default=0.0) or 0.0),
+            'site_heat_rate': float(cls._get_unit_value(unit, 'site_heat_rate', 'site_heat_rate_kj_kwh', default=0.0) or 0.0),
             'efficiency_rating': cls._get_unit_value(unit, 'efficiency_rating', default='-'),
             'selection_score': float(cls._get_unit_value(unit, 'selection_score', default=0.0) or 0.0),
             'recommendation_level': cls._get_unit_value(unit, 'recommendation_level', default='-'),

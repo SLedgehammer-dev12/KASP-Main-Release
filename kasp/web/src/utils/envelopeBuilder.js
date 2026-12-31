@@ -170,6 +170,11 @@ export function currentDerateChart(chart, units) {
   return { ...chart, data: (chart.data || []).slice(-1) };
 }
 
+/** An empty turbine list means "no fit" only when the selection really ran. */
+export function noTurbineText(results, lang) {
+  return t(results?.turbine_selection_failed ? "turbine_selection_failed" : "no_turbine_fits", lang);
+}
+
 export function currentRadarChart(chart) {
   const surge = (chart?.categories || []).indexOf("Surge Marjı");
   if (surge < 0) return chart;

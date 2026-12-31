@@ -1700,7 +1700,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Çalışma Modeli</td><td>${escapeHtml(cyc.configuration || `${cyc.operating_count} Çalışan + 1 Yedek`)} (%${cyc.unit_capacity_pct ?? 50} birim kapasite)</td></tr>
           <tr><td>Ünite Debisi & İç Tüp</td><td>${cyc.flow_per_unit_kgs} kg/s (${cyc.internal_cyclone_elements ?? "-"} adet siklon tüpü)</td></tr>
-          <tr><td>Basınç Kaybı (ΔP)</td><td>${cyc.pressure_drop_bar} bar (${cyc.clean_dp_mbar ?? Math.round((cyc.pressure_drop_bar || 0) * 1000)} mbar · Temiz ≤ 400 mbar / Kirli 700 mbar)</td></tr>
+          <tr><td>Basınç Kaybı (ΔP)</td><td>${cyc.pressure_drop_bar} bar${cyc.pressure_drop_assumed ? ` ${escapeHtml(t("assumed_tag", lang))}` : ""} (${cyc.clean_dp_mbar ?? Math.round((cyc.pressure_drop_bar || 0) * 1000)} mbar · Temiz ≤ 400 mbar / Kirli 700 mbar)</td></tr>
           <tr><td>Mekanik (ASME VIII)</td><td>Ø${cyc.vessel_diameter_mm} mm · ${escapeHtml(cyc.head_type || "Spherical Fixed")} · ${cyc.corrosion_allowance_mm ?? 1.6} mm CA · SS İç Cıvata · Manway</td></tr>
           <tr><td>Blow-Flask & Seviye</td><td>Yatay Ø${bf.diameter_mm ?? 600}×${bf.length_mm ?? 1800} mm (${bf.dump_volume_m3 ?? "-"} m³ dump) · 2 ayrı seviye şişesi (online izolasyonlu)</td></tr>
           <tr><td>Heat Tracing & Drenaj</td><td>İzolasyon + ≥ 2 °C elektrik ısıtma${ht.freeze_risk_active ? " ⚠️ Donma riski (< 2 °C)" : ""} · Atmosferik siklon + Flame Arrestor</td></tr>

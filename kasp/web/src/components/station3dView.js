@@ -62,6 +62,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const sm = stationData?.station_summary || {};
   const pLines = stationData?.station_piping?.lines || {};
   const pArch = stationData?.station_piping?.piping_architecture || {};
+  const headerCheck = stationData?.parameter_sources?.coupling_checks?.headers_equalized_to_max_nps;
   const suctLine = pLines.suction_header || {};
   const compSuctHeaderLine = pLines.comp_suction_header || suctLine;
   const compBranchLine = pLines.comp_suction_branch || {};
@@ -346,10 +347,10 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Anti-Surge (ASV) / Recycle Header:</span><b style="color:#fff;">${escapeHtml(antiSurgeLine.nominal_size_in || '5"')} / ${escapeHtml(pLines.station_recycle?.nominal_size_in || '6"')} ➔ Suction Header</b></div>
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Gaz Soğutucu Giriş / Çıkış / TCV:</span><b style="color:#fff;">${escapeHtml(coolerInletLine.nominal_size_in || '6"')} / ${escapeHtml(coolerOutletLine.nominal_size_in || '6"')} / ${escapeHtml(coolerBypassLine.nominal_size_in || '3 1/2"')} (➔ Discharge Header)</b></div>
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Boru Malzemesi / Et Kalınlığı:</span><b style="color:#38bdf8;">${escapeHtml(suctLine.pipe_material || 'API 5L X70')} • t = ${escapeHtml(suctLine.wall_thickness_mm || 9.5)} mm (t_req: ${escapeHtml(suctLine.min_required_thickness_mm || 6.4)} mm)</b></div>
-          <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Ana Header Gaz Hızı &amp; EVR:</span><b style="color:#4ADE80;">${escapeHtml(suctLine.actual_velocity_ms || 14.8)} m/s (%${escapeHtml(suctLine.erosion_ratio_pct || 72.0)} EVR &lt; %100)</b></div>
-          <div style="margin-top: 6px; padding: 5px 8px; background: rgba(34,197,94,0.14); border: 1px solid rgba(34,197,94,0.4); border-radius: 4px; color: #4ADE80; font-weight: 600; text-align: center;">
-            ✓ ANA HEADER EŞİTLİĞİ (${escapeHtml(suctLine.nominal_size_in || '10"')}) &amp; SINIR TANIMLARI DOĞRULANDI
-          </div>
+          <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Ana Header Gaz Hızı &amp; EVR:</span><b style="color:${suctLine.erosion_ratio_pct < 100 ? "#4ADE80" : "#fbbf24"};">${escapeHtml(suctLine.actual_velocity_ms ?? "-")} m/s (%${escapeHtml(suctLine.erosion_ratio_pct ?? "-")} EVR, sınır %100)</b></div>
+          ${headerCheck ? `<div id="pipe-section-header-check" style="margin-top: 6px; padding: 5px 8px; background: ${headerCheck.verified ? "rgba(34,197,94,0.14)" : "rgba(245,158,11,0.14)"}; border: 1px solid ${headerCheck.verified ? "rgba(34,197,94,0.4)" : "rgba(245,158,11,0.4)"}; border-radius: 4px; color: ${headerCheck.verified ? "#4ADE80" : "#fbbf24"}; font-weight: 600; text-align: center;">
+            ${escapeHtml(t("header_common_size", uiLang))}: ${escapeHtml(t(headerCheck.verified ? "check_passed" : "check_failed", uiLang))}
+          </div>` : ""}
         </div>
       </div>
 
@@ -4395,7 +4396,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       const cycHt = eq.cyclones?.heat_tracing || {};
       rows = [
         ["Proses Basıncı:", `${sm.suction_pressure_bar || 45.0} bar(a)`],
-        ["Temiz ΔP / Alarm:", `${eq.cyclones?.pressure_drop_bar || 0.25} bar (Temiz ≤ 400 mbar · Kirli 700 mbar)`],
+        ["Temiz ΔP / Alarm:", `${eq.cyclones?.pressure_drop_bar || 0.25} bar${eq.cyclones?.pressure_drop_assumed ? ` ${t("assumed_tag", uiLang)}` : ""} (Temiz ≤ 400 mbar · Kirli 700 mbar)`],
         ["Ünite Payı / Debi:", `%${eq.cyclones?.unit_capacity_pct || 50} · ${eq.cyclones?.flow_per_unit_kgs || (sm.total_mass_flow_kgs / Math.max(1, numCyclones - 1)).toFixed(1)} kg/s (${eq.cyclones?.internal_cyclone_elements || "-"} tüp)`],
         ["Ayırma Verimi (5260):", `≥ 8 µm %100 · ≥ 4 µm %90 (Katı & Sıvı)`],
         ["Mekanik (ASME VIII):", `Ø${eq.cyclones?.vessel_diameter_mm || 1200} mm · Spherical Head · 1.6 mm CA · SS Cıvata`],

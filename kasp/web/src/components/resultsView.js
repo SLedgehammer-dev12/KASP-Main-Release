@@ -14,7 +14,7 @@ import {
   setSelectedTurbineUnit,
   getActiveTurbineUnit,
 } from "../store/projectStore.js";
-import { getTurbineUnitKey, buildUnitOperatingEnvelope, currentDerateChart } from "../utils/envelopeBuilder.js";
+import { getTurbineUnitKey, buildUnitOperatingEnvelope, currentDerateChart, noTurbineText } from "../utils/envelopeBuilder.js";
 import { uiStore, setActiveTab, setActiveSubTab, showToast } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -147,7 +147,21 @@ export function dimensionlessTabHtml(res, lang) {
   `;
 }
 
-export function uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, uncertainty }, lang) {
+/** The engine's recommendation_level: same words as desktop, colour by level. */
+const TURBINE_LEVELS = {
+  "Çok Önerilen": ["badge-success", "rec_very_good"],
+  "Önerilen": ["badge-success", "rec_good"],
+  "Kabul Edilebilir": ["badge-info", "rec_acceptable"],
+  "Sınırda": ["badge-warning", "rec_marginal"],
+  "Önerilmez": ["badge-danger", "rec_poor"],
+};
+
+export function turbineLevelBadge(level, lang) {
+  const [cls, key] = TURBINE_LEVELS[level] || ["badge-neutral", null];
+  return { cls, text: key ? t(key, lang) : level || MISSING };
+}
+
+export function uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, uncertainty, reason }, lang) {
   const expanded = uncertainty?.polytropic_efficiency?.expanded_uncertainty;
   const known = Number.isFinite(expanded);
   return `
@@ -159,7 +173,7 @@ export function uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, unce
         <tr><td>Politropik Yük</td><td>${totalHead.toFixed(2)} kJ/kg</td><td>${MISSING}</td></tr>
       </tbody>
     </table>
-    <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 8px;">${escapeHtml(t(known ? "note_uncertainty_basis" : "note_uncertainty_missing", lang))}</div>
+    <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 8px;">${escapeHtml(known ? t("note_uncertainty_basis", lang) : reason ? `${t("uncertainty_missing_reason", lang)}: ${reason}` : t("note_uncertainty_missing", lang))}</div>
   `;
 }
 
@@ -727,7 +741,7 @@ export function renderResultsView(container) {
                         return `<option value="${escapeHtml(uKey)}" ${uKey === activeUnitKey ? "selected" : ""}>${escapeHtml(`${uMfr} ${uModel} (${Math.round(uPwr).toLocaleString("tr-TR")} kW)`)}</option>`;
                       }).join("")}
                     </select>`
-                  : `<span style="font-size: 11.5px; color: var(--color-text);">${escapeHtml(t("no_turbine_fits", ui.lang))}</span>`
+                  : `<span style="font-size: 11.5px; color: var(--color-text);">${escapeHtml(noTurbineText(proj.results, ui.lang))}</span>`
               }
             </div>
           </div>
@@ -759,7 +773,7 @@ export function renderResultsView(container) {
         break;
 
       case "asme_ptc10":
-        subTabContentHtml = uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, uncertainty: res.uncertainty }, ui.lang);
+        subTabContentHtml = uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, uncertainty: res.uncertainty, reason: res.uncertainty_unavailable_reason }, ui.lang);
         break;
 
       case "fallback":
@@ -818,6 +832,7 @@ export function renderResultsView(container) {
       const modelDisplay = u.model || u.name || "Türbin";
       const unitKey = getTurbineUnitKey(u);
       const isSelectedUnit = unitKey === activeUnitKey;
+      const level = turbineLevelBadge(u.recommendation_level, ui.lang);
 
       return `
         <tr class="${isSelectedUnit ? "is-selected-unit" : ""}">
@@ -864,8 +879,8 @@ export function renderResultsView(container) {
             ${fuelText(`$${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl`)}
           </td>
           <td style="text-align: center;">
-            <span class="badge badge-success" title="Seçim Skoru: ${score.toFixed(1)}/100">
-              Uygun (${score.toFixed(0)})
+            <span class="badge ${level.cls}" title="Seçim Skoru: ${score.toFixed(1)}/100">
+              ${escapeHtml(level.text)} (${score.toFixed(0)})
             </span>
             <div>
               <button
@@ -1153,7 +1168,7 @@ export function renderResultsView(container) {
                 const visibleUnits = turbineShowAll ? ordered : ordered.slice(0, 20);
                 return visibleUnits.length > 0
                   ? visibleUnits.map((u) => renderTurbineRowHtml(u)).join("")
-                  : `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">Kriterlere uyan türbin bulunamadı.</td></tr>`;
+                  : `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">${escapeHtml(units.length ? "Kriterlere uyan türbin bulunamadı." : noTurbineText(proj.results, ui.lang))}</td></tr>`;
               })()}
             </tbody>
           </table>
@@ -1170,7 +1185,7 @@ export function renderResultsView(container) {
               Tasarım Ortam Sıcaklığı: ${proj.inputs?.ambient_temp ?? proj.inputs?.t_amb ?? 19}°C • Rakım: ${proj.inputs?.altitude ?? 0} m
             </span>
           </div>
-          ${units.length > 0 ? "" : `<div class="status-banner status-banner-warning" role="note">${escapeHtml(t("no_turbine_fits", ui.lang))}</div>`}
+          ${units.length > 0 ? "" : `<div class="status-banner status-banner-warning" role="note">${escapeHtml(noTurbineText(proj.results, ui.lang))}</div>`}
           <div id="results-chart-derate" style="width: 100%; height: 320px;"></div>
         </div>
       </div>
@@ -1234,7 +1249,7 @@ export function renderResultsView(container) {
         clearBtn.style.display = turbineQuery || turbineOem !== "ALL" ? "inline-flex" : "none";
       }
       if (visible.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">Kriterlere uyan türbin bulunamadı.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">${escapeHtml(units.length ? "Kriterlere uyan türbin bulunamadı." : noTurbineText(proj.results, ui.lang))}</td></tr>`;
         return;
       }
       tbody.innerHTML = visible.map((u) => renderTurbineRowHtml(u)).join("");
