@@ -1,10 +1,20 @@
 import os
+import shutil
 import sys
+import tempfile
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ.setdefault("KASP_TEST_MODE", "1")
+
+# Testler depodaki kasp_config.json ve kasp_database.db yerine gecici kopya kullanir.
+import kasp.config_manager as _config_module
+import kasp.data.database as _database_module
+
+_test_data_dir = tempfile.mkdtemp(prefix="kasp-tests-")
+_config_module._config_manager = _config_module.ConfigManager(os.path.join(_test_data_dir, "kasp_config.json"))
+_database_module._resolve_db_path = lambda db_name="kasp_database.db": os.path.join(_test_data_dir, db_name)
 
 # pytest markalari - custom test categories
 def pytest_configure(config):
@@ -68,6 +78,7 @@ def pytest_sessionfinish(session, exitstatus):
 
 def pytest_unconfigure(config):
     """Bypass C++ library destructor segfaults (CoolProp/ccp/PyQt5) during Python exit in CI."""
+    shutil.rmtree(_test_data_dir, ignore_errors=True)
     if os.environ.get("CI") or os.environ.get("KASP_TEST_MODE"):
         try:
             sys.stdout.flush()
