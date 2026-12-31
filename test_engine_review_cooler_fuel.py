@@ -5,7 +5,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import CoolProp.CoolProp as CP
 import pytest
 from fastapi.testclient import TestClient
 
@@ -744,23 +743,33 @@ def test_the_hydrogen_blend_cooler_agrees_with_pr(h2, p_out):
 
 
 def test_the_imposed_gas_phase_is_released_after_the_flash():
-    class Spy:
+    # Whether a plain CoolProp flash fails at a given point depends on earlier calls, so the failure is imposed here
+    class NoDensityWithoutPhase:
         def __init__(self, state):
             self.state, self.phase_calls = state, []
+
+        def update(self, *args):
+            if self.phase_calls != ["specify_phase"]:
+                raise ValueError("No density solutions")
+            self.state.update(*args)
 
         def __getattr__(self, name):
             if name.endswith("specify_phase"):
                 self.phase_calls.append(name)
             return getattr(self.state, name)
 
-    composition = {"METHANE": {"yuzde": 70.0, "tip": "Molar"}, "HYDROGEN": {"yuzde": 30.0, "tip": "Molar"}}
-    model = AirFinnedGasCooler(composition, engine="CoolProp", eos="HEOS")
-    state = Spy(model._init_abstract_state())
-    with pytest.raises(ValueError):
-        state.update(CP.PT_INPUTS, 75e5, 318.15)
-    model._update_state_at_pt(state, 75e5, 318.15)
+    def update(p_pa, t_k, methane, other, share):
+        composition = {"METHANE": {"yuzde": methane, "tip": "Molar"}, other: {"yuzde": share, "tip": "Molar"}}
+        model = AirFinnedGasCooler(composition, engine="CoolProp", eos="HEOS")
+        state = NoDensityWithoutPhase(model._init_abstract_state())
+        model._flash_pt(state, p_pa, t_k)
+        return state
+
+    state = update(75e5, 318.15, 70.0, "HYDROGEN", 30.0)
     assert state.rhomass() == pytest.approx(75e5 * state.molar_mass() / (8.314463 * 318.15), rel=0.1)
     assert state.phase_calls == ["specify_phase", "unspecify_phase"]
+    with pytest.raises(ValueError, match="No density"):  # condensing: gas is not imposed
+        update(20e5, 290.0, 50.0, "BUTANE", 50.0)
 
 
 # Final wave 3: one cooling profile per (P, T in, T out); the PQ flashes of a wet rich gas took 1.4-2.5 s per tube layout
