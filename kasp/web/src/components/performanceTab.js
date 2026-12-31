@@ -355,7 +355,7 @@ export function renderPerformanceTab(container) {
               <div class="metric-card">
                 <div class="metric-label">Yakıt &amp; Isı Tüketimi</div>
                 <div class="metric-value-row">
-                  <span class="metric-value" style="color: #8b5cf6;">${Number(evalResults.fuel_cons_kg_h || 0).toLocaleString("tr-TR", { maximumFractionDigits: 1 })}</span>
+                  <span class="metric-value" style="color: #8b5cf6;">${evalResults.fuel_cons_kg_h == null ? "—" : Number(evalResults.fuel_cons_kg_h).toLocaleString("tr-TR", { maximumFractionDigits: 1 })}</span>
                   <span class="metric-unit">kg/h</span>
                 </div>
                 <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
@@ -580,6 +580,7 @@ export function renderPerformanceTab(container) {
         flow: perfInputs.flow,
         flow_unit: perfInputs.flow_unit,
         gas_comp: curInputs.gas_comp,
+        fuel_gas_comp: curInputs.fuel_gas_comp,
         eos_model: curInputs.eos_model || "coolprop",
         mech_eff: Number(curInputs.mech_eff || 98.0),
         therm_eff: Number(curInputs.therm_eff || 35.0),
@@ -606,7 +607,7 @@ export function renderPerformanceTab(container) {
         });
         lastSubmittedFieldData = {
           ...fieldData,
-          fuel_flow: fieldData.fuel_flow ?? Math.round(Number(evalResults?.fuel_cons_kg_h || 0) * 10) / 10,
+          fuel_flow: fieldData.fuel_flow ?? (evalResults?.fuel_cons_kg_h == null ? null : Math.round(Number(evalResults.fuel_cons_kg_h) * 10) / 10),
           fuel_flow_unit: "kg/h",
         };
         showToast("ASME PTC-10 değerlendirmesi tamamlandı.");

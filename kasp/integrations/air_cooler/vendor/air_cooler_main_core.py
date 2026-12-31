@@ -817,7 +817,7 @@ class AirFinnedGasCooler:
         R_wall = (tube_od * np.log(tube_od / D_i) / (2.0 * geom_params['tube_k'])) * AC.A_increase
         R_in_fouling = geom_params['fouling_in'] * (tube_od * AC.A_increase / D_i)
         R_out_fouling = geom_params['fouling_out']
-        R_out = 1.0 / (eta_o * h_o_actual)
+        R_out = 1.0 / h_o_actual  # h_Briggs_Young already contains the fin efficiency
 
         L_seg = geom_params['tube_length'] * geom_params['tube_passes'] / N
         roughness = 4.5e-5
@@ -1368,7 +1368,8 @@ class AirFinnedGasCooler:
         T_out_Q,
         air_in_Q,
         air_out_Q,
-        geom_params
+        geom_params,
+        p_atm_pa=DEFAULT_ATM_PRESSURE_PA,
     ):
         P_in_SI, T_in_SI = self._birim_cevir_P_T(P_in_Q, T_in_Q)
         P_out_SI, _ = self._birim_cevir_P_T(P_out_Q, T_in_Q)
@@ -1424,7 +1425,7 @@ class AirFinnedGasCooler:
             props_avg = self.get_mixture_transport_properties(P_avg_SI, T_avg_SI)
         
         T_air_avg = (air_in_SI + air_out_SI) / 2.0
-        rho_air = 101325.0 / (287.05 * T_air_avg)
+        rho_air = p_atm_pa / (287.05 * T_air_avg)
         Cp_air = 1007.0
         mu_air = 1.85e-5
         k_air = 0.0263
@@ -1492,7 +1493,7 @@ class AirFinnedGasCooler:
         R_in = (geom_params['tube_od'] * AC.A_increase / (D_i * h_inside))
         R_in_fouling = geom_params['fouling_in'] * (geom_params['tube_od'] * AC.A_increase / D_i)
         R_out_fouling = geom_params['fouling_out']
-        R_out = 1.0 / (eta_o * h_o_actual)
+        R_out = 1.0 / h_o_actual  # h_Briggs_Young already contains the fin efficiency
         
         U_outside = 1.0 / (R_in + R_in_fouling + R_wall + R_out_fouling + R_out)
         
@@ -1550,7 +1551,7 @@ class AirFinnedGasCooler:
         draft_type = geom_params.get('draft_type', 'Forced')
         is_induced = str(draft_type).lower().startswith('induced') or 'indü' in str(draft_type).lower()
         T_air_fan = air_out_SI if is_induced else air_in_SI
-        rho_air_fan = 101325.0 / (287.05 * T_air_fan)
+        rho_air_fan = p_atm_pa / (287.05 * T_air_fan)
         V_air_fan_m3_s = m_dot_air / rho_air_fan
         
         fan_diameter = geom_params.get('fan_diameter', 2.44)
@@ -1648,7 +1649,8 @@ class AirFinnedGasCooler:
         T_in_Q,
         air_in_Q,
         V_air_m3_h,
-        geom_params
+        geom_params,
+        p_atm_pa=DEFAULT_ATM_PRESSURE_PA,
     ):
         P_in_SI, T_in_SI = self._birim_cevir_P_T(P_in_Q, T_in_Q)
         P_out_SI, _ = self._birim_cevir_P_T(P_out_Q, T_in_Q)
@@ -1656,7 +1658,7 @@ class AirFinnedGasCooler:
         m_dot_SI = self._birim_cevir_m_dot(m_dot_val, m_dot_unit, P_in_SI, T_in_SI)
         air_in_SI = air_in_Q.to("kelvin").m
 
-        rho_air_in = 101325.0 / (287.05 * air_in_SI)
+        rho_air_in = p_atm_pa / (287.05 * air_in_SI)
         Cp_air = 1007.0
         mu_air = 1.85e-5
         k_air = 0.0263
@@ -1792,7 +1794,7 @@ class AirFinnedGasCooler:
                     Ft = 1.0
 
             T_air_avg = (air_in_SI + T_air_out_c) / 2.0
-            rho_air_avg = 101325.0 / (287.05 * T_air_avg)
+            rho_air_avg = p_atm_pa / (287.05 * T_air_avg)
             h_o_bare = ht.air_cooler.h_Briggs_Young(
                 m=m_dot_air,
                 A=AC.A,
@@ -1840,7 +1842,7 @@ class AirFinnedGasCooler:
             R_in = (geom_params['tube_od'] * AC.A_increase / (D_i * h_in_val)) if (h_in_val > 0 and D_i > 0) else 1e-4
             R_in_fouling = geom_params['fouling_in'] * (geom_params['tube_od'] * AC.A_increase / D_i)
             R_out_fouling = geom_params['fouling_out']
-            R_out = 1.0 / (eta_outside * h_o_act) if (eta_outside * h_o_act > 0) else 1e-4
+            R_out = 1.0 / h_o_act if h_o_act > 0 else 1e-4
 
             U_val = 1.0 / (R_in + R_in_fouling + R_wall + R_out_fouling + R_out)
             Q_transfer_val = U_val * A_actual * (Ft * lmtd)
@@ -1886,7 +1888,7 @@ class AirFinnedGasCooler:
 
         # Air-side ESDU dP
         T_air_avg = (air_in_SI + T_air_out_SI) / 2.0
-        rho_air_avg = 101325.0 / (287.05 * T_air_avg)
+        rho_air_avg = p_atm_pa / (287.05 * T_air_avg)
         dP_air = ht.air_cooler.dP_ESDU_high_fin(
             m=m_dot_air,
             A_min=AC.A_min,

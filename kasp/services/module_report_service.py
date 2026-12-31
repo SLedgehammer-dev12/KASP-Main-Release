@@ -277,6 +277,8 @@ def build_module_workbook(
     if cooler:
         ws = wb.create_sheet("AirCooler")
         _write_kv(ws, "API 661 Fin-Fan Hava Soğutucu", [
+            ("Durum", "Yeterli" if cooler.get("design_ok", True) else "Başarısız: alan veya gaz ΔP koşulu sağlanmıyor"),
+            ("Bay Sayısı", cooler.get("bay_count")),
             ("Isıl Yük (kW)", cooler.get("heat_duty_kw") or cooler.get("Q_kW")),
             ("Gerekli Alan (m²)", cooler.get("required_area_m2")),
             ("Gerçek Alan (m²)", cooler.get("actual_area_m2")),

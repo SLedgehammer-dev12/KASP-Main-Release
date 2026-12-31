@@ -31,6 +31,7 @@ from kasp.core.thermo import ThermoEngine
 from kasp.core.properties import COOLPROP_LOADED
 from kasp.core.constants import SUPPORTED_GASES, UNIT_OPTIONS, DEFAULT_COMPOSITION
 from kasp.api.v1 import api_v1
+from kasp.services.validation_service import fuel_gas_errors
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -154,6 +155,7 @@ class DesignInputs(BaseModel):
     flow: float = Field(..., gt=0, allow_inf_nan=False)
     flow_unit: str = "kg/s"
     gas_comp: Dict[str, float]
+    fuel_gas_comp: Optional[Dict[str, float]] = None  # Turbine fuel; default: process gas
     eos_method: str = "coolprop"
     method: str = "Metot 1: Ortalama Özellikler"
     # Ranges of the efficiencies and intercooler data: design_range_errors, which explains the limit.
@@ -170,9 +172,9 @@ class DesignInputs(BaseModel):
 
 def _checked_design_inputs(inputs: DesignInputs) -> Dict[str, Any]:
     data = inputs.model_dump() if hasattr(inputs, "model_dump") else inputs.dict()
-    errors = design_range_errors(data)
-    if errors:
-        raise HTTPException(status_code=422, detail="; ".join(error["message"] for error in errors))
+    messages = [error["message"] for error in design_range_errors(data)] + fuel_gas_errors(data)
+    if messages:
+        raise HTTPException(status_code=422, detail="; ".join(messages))
     return data
 
 

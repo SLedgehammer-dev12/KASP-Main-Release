@@ -22,6 +22,8 @@ import {
   scheduleRecommendationsRefresh,
   fetchRecommendations,
   invalidateAirCoolerCache,
+  parseFuelGas,
+  formatFuelGas,
   escapeHtml,
 } from "../store/projectStore.js";
 import { renderGasTable } from "./gasTable.js";
@@ -262,6 +264,11 @@ export function renderDesignSidebar(container) {
       }
 
       applyValidity();
+
+      const fuelInput = container.querySelector("#inp-fuel-gas");
+      if (fuelInput && document.activeElement !== fuelInput) {
+        fuelInput.value = formatFuelGas(inp.fuel_gas_comp);
+      }
 
       // 4. Update inputs without stealing focus
       container.querySelectorAll(".inp-field").forEach(el => {
@@ -529,6 +536,11 @@ export function renderDesignSidebar(container) {
                       ${escapeHtml(formatEquivalentHeatRate(inp.therm_eff ?? 35))}
                     </div>
                   </div>
+                  <div class="form-group" style="grid-column: span 2;">
+                    <label class="form-label" for="inp-fuel-gas">${escapeHtml(t("label_fuel_gas", ui.lang))}</label>
+                    <input id="inp-fuel-gas" type="text" class="form-input" placeholder="METHANE 95; ETHANE 5" aria-describedby="sidebar-fuel-gas-hint" value="${escapeHtml(formatFuelGas(inp.fuel_gas_comp))}" />
+                    <div id="sidebar-fuel-gas-hint" style="font-size: 10px; color: var(--color-text-secondary); margin-top: 4px;">${escapeHtml(t("fuel_gas_hint", ui.lang))}</div>
+                  </div>
                 </div>
               </div>
             `
@@ -689,6 +701,14 @@ export function renderDesignSidebar(container) {
     if (openSteps[3]) {
       bindModelRecApply();
     }
+
+    container.querySelector("#inp-fuel-gas")?.addEventListener("change", (e) => {
+      const fuel = parseFuelGas(e.target.value);
+      if (fuel) updateInput("fuel_gas_comp", fuel);
+      else showToast(t("fuel_gas_invalid", uiStore.getState().lang), "danger");
+      // Always show the composition that the calculation uses.
+      e.target.value = formatFuelGas(projectStore.getState().inputs.fuel_gas_comp);
+    });
 
     // Bind inputs with intelligent unit conversion (real MW & EOS-aware)
     container.querySelectorAll(".inp-field").forEach(inpElem => {

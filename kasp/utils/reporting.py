@@ -391,17 +391,21 @@ class ReportGenerator:
                 results.get('hhv', 0.0), 'kJ/kg', report_units['hhv'], 'heating_value',
                 fuel_gas_obj, eos_for_fuel
             )
-            fuel_unit_val = self.engine.convert_result_value(
-                results.get('fuel_unit_kgh', 0.0), 'kg/h', report_units['fuel_unit'], 'fuel_flow',
-                fuel_gas_obj, eos_for_fuel
-            )
-            
+            fuel_unit_text = fuel_total_text = _L('Hesaplanamadı', 'Not calculated')
+            if results.get('fuel_unit_kgh') is not None:
+                fuel_unit_val = self.engine.convert_result_value(
+                    results['fuel_unit_kgh'], 'kg/h', report_units['fuel_unit'], 'fuel_flow',
+                    fuel_gas_obj, eos_for_fuel
+                )
+                fuel_unit_text = f"{fuel_unit_val:.1f}"
+                fuel_total_text = f"{results.get('fuel_total_kgh') or 0.0:.1f}"
+
             fuel_data = [
                 [_L('Parametre', 'Parameter'), _L('Değer', 'Value'), _L('Birim', 'Unit')],
                 [_L('LHV (Alt Isıl Değer)', 'LHV (Lower Heating Value)'), f"{lhv_val:.0f}", report_units['lhv']],
                 [_L('HHV (Üst Isıl Değer)', 'HHV (Higher Heating Value)'), f"{hhv_val:.0f}", report_units['hhv']],
-                [_L('Ünite Yakıt Tüketimi', 'Unit Fuel Consumption'), f"{fuel_unit_val:.1f}", report_units['fuel_unit']],
-                [_L('Toplam Yakıt Tüketimi', 'Total Fuel Consumption'), f"{results.get('fuel_total_kgh', 0.0):.1f}", 'kg/h'],
+                [_L('Ünite Yakıt Tüketimi', 'Unit Fuel Consumption'), fuel_unit_text, report_units['fuel_unit']],
+                [_L('Toplam Yakıt Tüketimi', 'Total Fuel Consumption'), fuel_total_text, 'kg/h'],
                 [_L('Isıl Verim', 'Thermal Efficiency'), f"{_safe_float(inputs.get('therm_eff'), 35.0):.1f}", '%']
             ]
             
@@ -919,7 +923,10 @@ class ReportGenerator:
         if not cooler and station:
             cooler = ((station.get("equipment_sizing") or {}).get("air_coolers") or {}).get("detailed_design") or {}
         if cooler:
+            cooler_status = _L("Yeterli", "Adequate") if cooler.get("design_ok", True) else _L("Başarısız: alan veya gaz ΔP koşulu sağlanmıyor", "Failed: area or gas ΔP requirement not met")
             _add_table("9.4 Fin-Fan Hava Soğutucu (API 661)", [
+                [_L("Durum", "Status"), cooler_status],
+                [_L("Bay Sayısı", "Number of Bays"), str(cooler.get("bay_count") or "-")],
                 [_L("Isıl Yük", "Heat Duty"), f"{_fmt(cooler.get('heat_duty_kw') or cooler.get('Q_kW'), 0)} kW"],
                 [_L("Gerekli / Gerçek Alan", "Required / Actual Area"), f"{_fmt(cooler.get('required_area_m2'), 1)} / {_fmt(cooler.get('actual_area_m2'), 1)} m²"],
                 [_L("Overdesign", "Overdesign"), f"%{_fmt(cooler.get('overdesign_pct'), 1)}"],
@@ -1009,6 +1016,8 @@ class ReportGenerator:
             amb_p_unit = 'kPa' if amb_p_val <= 200.0 else 'mbar'
             unit_name = inputs.get('unit_name', inputs.get('project_name', 'Performans Testi'))
             fuel_flow_val = inputs.get('fuel_flow', results.get('fuel_cons_kg_h', 0.0))
+            if fuel_flow_val is None:
+                fuel_flow_val = 'Hesaplanamadı'
             fuel_flow_unit = inputs.get('fuel_flow_unit', 'kg/h')
             test_data = [
                 ['Parametre', 'Değer', 'Birim'],
@@ -1171,7 +1180,7 @@ class ReportGenerator:
         )
         tc = results.get('test_conditions') or {}
         tc_mass_flow = float(tc.get('mass_flow', inputs.get('flow_kgs', inputs.get('flow', 0.0))))
-        tc_fuel_flow = float(tc.get('fuel_flow', results.get('fuel_cons_kg_h', inputs.get('fuel_flow', 0.0))))
+        tc_fuel_flow = tc.get('fuel_flow', results.get('fuel_cons_kg_h', inputs.get('fuel_flow', 0.0)))
         tc_cr = float(
             tc.get(
                 'compression_ratio',
@@ -1182,7 +1191,7 @@ class ReportGenerator:
         test_details_data = [
             ['Parametre', 'Değer', 'Birim'],
             ['Kütlesel Debi', f"{tc_mass_flow:.3f}", 'kg/s'],
-            ['Yakıt Tüketimi', f"{tc_fuel_flow/3600:.3f}", 'kg/s'],
+            ['Yakıt Tüketimi', "Hesaplanamadı" if tc_fuel_flow is None else f"{float(tc_fuel_flow)/3600:.3f}", 'kg/s'],
             ['Sıkıştırma Oranı', f"{tc_cr:.2f}", ''],
             ['Politropik Head', f"{tc_head:.1f}", 'kJ/kg'],
             ['İzentropik Verim', f"{float(raw_isen)*100:.2f}", '%']

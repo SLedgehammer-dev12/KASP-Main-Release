@@ -114,6 +114,9 @@ function infoRows(key, ctx, lang = "tr") {
     ];
     const design = eq.air_coolers?.detailed_design;
     if (design) {
+      if (design.design_ok === false) {
+        rows.push([isEn ? "API 661 status" : "API 661 durumu", isEn ? "Design failed" : "Tasarım başarısız"]);
+      }
       rows.push([
         isEn ? "API 661 area" : "API 661 alan",
         `${Number(design.actual_area_m2 || 0).toFixed(1)} m² (%${Number(design.overdesign_pct || 0).toFixed(1)} overdesign)`,

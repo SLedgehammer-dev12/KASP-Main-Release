@@ -32,6 +32,7 @@ from kasp.core.thermo_design_support import (
     build_uncertainty_measurements,
     build_uncertainty_payload,
     compute_stage_pressure_ratio,
+    fuel_not_combustible_warning,
     optimize_stage_pressure_ratios,
     select_design_method_key,
 )
@@ -681,11 +682,10 @@ class ThermoEngine:
             gas_obj=gas_obj,
             eos_method=eos
         )
-        if lhv_kj_kg <= 0:
-            lhv_kj_kg = 0.0
-                
+        fuel_warning = fuel_not_combustible_warning(lhv_kj_kg)
         turb_eff = 0.0
-        fuel_cons_kg_h = 0.0
+        fuel_kw = 0.0
+        fuel_cons_kg_h = None if fuel_warning else 0.0
             
         if driver_mode == 'turb_eff':
             raw_turb_eff = driver_val / 100.0
@@ -694,18 +694,22 @@ class ThermoEngine:
                     f"Türbin verimi fiziksel sınırlar dışında ({raw_turb_eff * 100.0:.1f}%); [0, 100]% aralığına sınırlandırıldı."
                 )
             turb_eff = max(0.0, min(1.0, raw_turb_eff))
-            if turb_eff > 0 and lhv_kj_kg > 0:
+            if fuel_warning:
+                perf_warnings.append(fuel_warning)
+            if turb_eff > 0:
                 fuel_kw = motor_power_kw / turb_eff
-                fuel_cons_kg_h = (fuel_kw * 3600.0) / lhv_kj_kg
+                if not fuel_warning:
+                    fuel_cons_kg_h = (fuel_kw * 3600.0) / lhv_kj_kg
         else:
             fuel_cons_kg_h = max(0.0, float(driver_val))
             if fuel_cons_kg_h > 0:
-                if lhv_kj_kg <= 0 and not inputs.get('fuel_gas_comp'):
+                if fuel_warning and not inputs.get('fuel_gas_comp'):
                     lhv_kj_kg = 50000.0  # Dış yakıt gazı belirtilmemişse varsayılan (Metan'a yakın)
+                    fuel_warning = None
                     perf_warnings.append(
-                        "Proses gazı inert olduğundan dış yakıt gazı alt ısıl değeri 50000 kJ/kg varsayıldı."
+                        "Proses gazı yakıt olarak kullanılamaz; dış yakıt gazı alt ısıl değeri 50000 kJ/kg varsayıldı."
                     )
-                if lhv_kj_kg > 0:
+                if not fuel_warning:
                     fuel_kw = (fuel_cons_kg_h * lhv_kj_kg) / 3600.0
                     raw_turb_eff = motor_power_kw / fuel_kw if fuel_kw > 0 else 0.0
                     if raw_turb_eff > 1.0 or raw_turb_eff < 0.0:
@@ -714,13 +718,11 @@ class ThermoEngine:
                         )
                     turb_eff = max(0.0, min(1.0, raw_turb_eff))
                 else:
-                    fuel_cons_kg_h = 0.0
+                    perf_warnings.append(
+                        f"Türbin verimi hesaplanamadı: girilen yakıt gazının alt ısıl değeri {lhv_kj_kg:.0f} kJ/kg."
+                    )
 
-        actual_heat_rate = (
-            fuel_cons_kg_h * lhv_kj_kg / max(motor_power_kw, 1e-9)
-            if fuel_cons_kg_h > 0 and lhv_kj_kg > 0
-            else 0.0
-        )
+        actual_heat_rate = fuel_kw * 3600.0 / max(motor_power_kw, 1e-9)
         # Ortam düzeltmesi yalnızca türbine uygulanır; kompresörün çektiği güç ortam havasına bağlı değildir.
         site_inputs = inputs.get("site_correction_inputs") or {}
         corrected = apply_site_corrections(motor_power_kw, actual_heat_rate, site_inputs)
@@ -1234,7 +1236,8 @@ class ThermoEngine:
 
         fuel_kw = motor_kw / therm_eff if therm_eff > 0 else 0.0
         heat_rate = (fuel_kw * 3600.0) / motor_kw if motor_kw > 0 else 0.0
-        fuel_kgh = (fuel_kw * 3600.0) / lhv if lhv > 0 else 0.0
+        fuel_warning = fuel_not_combustible_warning(lhv)
+        fuel_kgh = None if fuel_warning else (fuel_kw * 3600.0) / lhv
 
         inlet_props = self._get_thermo_properties(
             context["p_in_pa"],
@@ -1274,6 +1277,7 @@ class ThermoEngine:
             "unit_kw": unit_kw,
             "fuel_composition": fuel_composition,
             "fuel_kgh": fuel_kgh,
+            "fuel_warning": fuel_warning,
             "heat_rate": heat_rate,
             "driver_thermal_efficiency_pct": round(therm_eff * 100.0, 2) if therm_eff > 0 else None,
             "lhv": lhv,
@@ -1392,6 +1396,8 @@ class ThermoEngine:
 
                     results["warnings"].extend(context["input_warnings"])
                     results["warnings"].extend(stage_loop.get("phase_warnings", []))
+                    if energy["fuel_warning"]:
+                        results["warnings"].append(energy["fuel_warning"])
 
                     self._add_fuel_standard_density(results, energy["fuel_composition"], context["eos"])
                     results["fuel_gas_properties"] = self.calculate_fuel_gas_properties(energy["fuel_composition"])
@@ -1460,33 +1466,30 @@ class ThermoEngine:
         start_time = datetime.datetime.now()
 
         eta_target = float(inputs.get("poly_eff", 85.0))
-        eta_min = max(50.0, float(inputs.get("consistency_eta_min", 60.0)))
-        eta_max = min(99.0, float(inputs.get("consistency_eta_max", 95.0)))
-        eta_current = min(max(eta_target, eta_min), eta_max)
-        relaxation = max(0.1, min(0.7, float(inputs.get("consistency_relaxation", 0.35))))
+        eta_min, eta_max = 10.0, 99.0  # Limits of the efficiency input, see design_range_errors
         tolerance = float(inputs.get("consistency_tolerance", 0.1))
         max_iter = max(1, int(inputs.get("max_consistency_iter", EngineSettings.MAX_CONSISTENCY_ITERATIONS)))
 
         self.logger.info(
-            f"Tutarlilik modu | Hedef eta={eta_target:.2f}% | "
-            f"Aralik=({eta_min:.1f}, {eta_max:.1f}) | Tol={tolerance}% | Maks. iter={max_iter}"
+            f"Tutarlilik modu | Hedef eta={eta_target:.2f}% | Tol={tolerance}% | Maks. iter={max_iter}"
         )
 
         history = []
-        converged = False
-        residual = 0.0
         results = {}
-        bounded = False
+        eta_used = eta_target
+        residual = float("inf")
+        low = high = previous = None  # (input efficiency, error); low has a negative error, high a positive one
+        eta = eta_target
 
         want_uncertainty = bool(inputs.get("enable_uncertainty", False))
         for iteration in range(max_iter):
             inputs_temp = dict(inputs)
-            inputs_temp["poly_eff"] = eta_current
+            inputs_temp["poly_eff"] = eta
             # Ara iterasyonlarda 9 katlik belirsizlik hesabini devre disi birak (performans)
             inputs_temp["enable_uncertainty"] = False
 
             try:
-                results = self.calculate_design_performance(inputs_temp)
+                trial = self.calculate_design_performance(inputs_temp)
             except CalculationCancelled:
                 raise
             except Exception as error:
@@ -1495,52 +1498,61 @@ class ThermoEngine:
                     raise
                 break
 
-            eta_calculated = results["actual_poly_efficiency"] * 100.0
-            residual = abs(eta_calculated - eta_current)
-
+            eta_calculated = trial["actual_poly_efficiency"] * 100.0
+            error_pct = eta_calculated - eta_target
             history.append(
                 {
                     "iteration": iteration + 1,
-                    "eta_used": eta_current,
+                    "eta_used": eta,
                     "eta_calculated": eta_calculated,
-                    "residual": residual,
-                    "t_out": results.get("t_out", 0),
-                    "power_kw": results.get("power_unit_kw", 0),
+                    "residual": abs(error_pct),
+                    "t_out": trial.get("t_out", 0),
+                    "power_kw": trial.get("power_unit_kw", 0),
                 }
             )
-
-            self.logger.debug(
-                f"  Iter {iteration + 1}: eta_used={eta_current:.3f}% -> "
-                f"eta_calc={eta_calculated:.3f}% | residual={residual:.4f}%"
-            )
-
+            if abs(error_pct) < residual:
+                results, eta_used, residual = trial, eta, abs(error_pct)
             if residual < tolerance:
-                converged = True
                 break
 
-            eta_new = relaxation * eta_calculated + (1.0 - relaxation) * eta_current
-            eta_bounded = min(eta_max, max(eta_min, eta_new))
+            if error_pct < 0:
+                low = (eta, error_pct)
+            else:
+                high = (eta, error_pct)
+            # Secant step; the first one assumes that input and result move together.
+            slope = 1.0
+            if previous is not None and previous[0] != eta:
+                slope = (error_pct - previous[1]) / (eta - previous[0])
+            previous = (eta, error_pct)
+            step = eta - error_pct / slope if slope > 0 else float("nan")
+            if low and high and not min(low[0], high[0]) < step < max(low[0], high[0]):
+                step = 0.5 * (low[0] + high[0])
+            elif not math.isfinite(step):
+                step = eta - error_pct
+            step = min(eta_max, max(eta_min, step))
+            if step == eta:
+                break  # The target lies outside the efficiency range
+            eta = step
 
-            if abs(eta_bounded - eta_new) > 1e-9 and abs(eta_bounded - eta_current) < 1e-9:
-                bounded = True
-                warning_text = (
-                    f"Tutarlilik iterasyonu fiziksel verim sinirina dayandi ({eta_bounded:.1f}%). "
-                    "Son gecerli cozum korundu."
-                )
-                self.logger.warning(warning_text)
-                results.setdefault("warnings", []).append(warning_text)
-                break
-
-            eta_current = eta_bounded
-
-        if not converged and not bounded:
-            self.logger.warning(
-                f"Tutarlilik maks. iter ({max_iter}) asildi. Son residual={residual:.4f}% (tol={tolerance}%)"
-            )
+        converged = residual < tolerance
+        eta_calculated = results["actual_poly_efficiency"] * 100.0
+        numbers = (
+            f"hedef politropik verim %{eta_target:.2f}, ulaşılan %{eta_calculated:.2f} "
+            f"(yönteme verilen verim %{eta_used:.2f}, {len(history)} hesap)"
+        )
+        note = (
+            f"Tutarlılık modu: {numbers}."
+            if converged
+            else f"Tutarlılık modu yakınsamadı: {numbers}. Sonuç hedef verimi karşılamıyor."
+        )
+        if not converged:
+            self.logger.warning(note)
+        results.setdefault("warnings", []).append(note)
 
         results["consistency_mode"] = True
+        results["design_poly_efficiency"] = eta_target / 100.0
         results["poly_eff_target"] = eta_target
-        results["poly_eff_converged"] = eta_current
+        results["poly_eff_converged"] = eta_used
         results["consistency_iterations"] = len(history)
         results["consistency_history"] = history
         results["consistency_converged"] = converged
@@ -1550,7 +1562,7 @@ class ThermoEngine:
         if want_uncertainty and results and results.get("uncertainty") is None:
             try:
                 final_inputs = dict(inputs)
-                final_inputs["poly_eff"] = eta_current
+                final_inputs["poly_eff"] = eta_used
                 context = self._prepare_design_context(final_inputs)
                 self._add_uncertainty_result(
                     results,

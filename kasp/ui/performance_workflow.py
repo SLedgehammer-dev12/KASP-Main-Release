@@ -7,7 +7,7 @@ import logging
 from kasp.core.performance_corrections import calculate_site_correction_factors, optional_speed_rpm
 from kasp.services.performance_service import compare_with_design, design_unit_reference
 from kasp.i18n import tr
-from kasp.ui.design_input_binding import eos_method_from_ui_text, lhv_source_from_ui_text
+from kasp.ui.design_input_binding import eos_method_from_ui_text, lhv_source_from_ui_text, parse_fuel_gas
 
 
 def performance_ui_float(value, default=0.0):
@@ -116,7 +116,9 @@ def build_performance_report_payload(
     expected_power = reference.get("shaft_power_kw")
 
     test_mass_flow = performance_ui_float(report_inputs.get("flow_kgs", report_inputs.get("flow", 0.0)), 0.0)
-    fuel_flow_kgh = performance_ui_float(report_inputs.get("fuel_flow", 0.0), 0.0)
+    fuel_flow_kgh = report_inputs.get("fuel_flow", 0.0)
+    if fuel_flow_kgh is not None:  # None: not calculated, the process gas is not a fuel
+        fuel_flow_kgh = performance_ui_float(fuel_flow_kgh, 0.0)
     compression_ratio = (
         performance_ui_float(report_inputs.get("p2_pa", report_inputs.get("p_out", 0.0)), 0.0)
         / max(performance_ui_float(report_inputs.get("p1_pa", report_inputs.get("p_in", 1.0)), 1.0), 1e-9)
@@ -253,6 +255,7 @@ class PerformanceInputBinder:
 
         # bar(g)/psig donusumlerinde gercek ortam basinci kullanilir (P1-6)
         ambient_pressure_pa = ambient_pressure_kpa * 1000.0
+        fuel_gas_edit = getattr(self.window, "fuel_gas_edit", None)
         inputs = {
             "p1_pa": self.engine.convert_pressure_to_pa(
                 float(self.window.perf_p1_edit.text()), p1_unit, ambient_pressure_pa=ambient_pressure_pa
@@ -278,6 +281,7 @@ class PerformanceInputBinder:
                 else self.window.perf_fuel_cons_edit.text()
             ),
             "gas_comp": gas_comp,
+            "fuel_gas_comp": parse_fuel_gas(fuel_gas_edit.text()) if fuel_gas_edit is not None else {},
             "eos_method": eos_method,
             "lhv_source": lhv_source_from_ui_text(self.window.perf_lhv_source_combo.currentText()),
             "site_correction_inputs": {

@@ -41,14 +41,14 @@ def build_consistency_info_html(results):
     info_text = (
         f"<b>Mod:</b> Tutarlı (Self-Consistent) {converged_icon}<br>"
         f"<b>Hedef Verim:</b> {eff_tgt:.2f}%<br>"
-        f"<b>Yakınsanan Verim:</b> {eff_conv:.2f}%<br>"
+        f"<b>Yönteme Verilen Verim:</b> {eff_conv:.2f}%<br>"
         f"<b>Hesaplanan Verim:</b> {act_eff:.2f}%<br>"
         f"<b>İterasyon:</b> {iters}<br>"
         f"<b>Final Residual:</b> {residual:.4f}%"
     )
 
     if not results.get("consistency_converged", False):
-        info_text += "<br><span style='color:orange;'>⚠️ Maksimum iter aşıldı!</span>"
+        info_text += "<br><span style='color:orange;'>⚠️ Yakınsamadı; sonuç hedef verimi karşılamıyor!</span>"
     if results.get("fallback_used", False):
         info_text += "<br><span style='color:#b45309;'><b>Fallback:</b> Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı.</span>"
     return info_text
@@ -126,7 +126,7 @@ def build_design_summary_text(summary, results):
     num_u = int(basic.get("num_units", 1) or 1)
 
     if results.get("consistency_mode", False):
-        converged_text = "✓ Yakınsadı" if results.get("consistency_converged") else "⚠️ Max iter aşıldı"
+        converged_text = "✓ Yakınsadı" if results.get("consistency_converged") else "⚠️ Yakınsamadı"
         eff_tgt = float(results.get("poly_eff_target", 0.0) or 0.0)
         eff_conv = float(results.get("poly_eff_converged", 0.0) or 0.0)
         iters = int(results.get("consistency_iterations", 0) or 0)
@@ -442,8 +442,12 @@ class DesignResultsPresenter:
             return
 
         if key in ["fuel_total_kgh", "fuel_unit_kgh"]:
+            if value is None:
+                self.window.result_labels[key].setText("-")
+                return
             try:
-                gas_comp = (self.window.last_design_inputs or {}).get("gas_comp")
+                inputs = self.window.last_design_inputs or {}
+                gas_comp = inputs.get("fuel_gas_comp") or inputs.get("gas_comp")
                 eos_method = (self.window.last_design_inputs or {}).get("eos_method")
                 fuel_gas_obj = None
                 if gas_comp and eos_method:

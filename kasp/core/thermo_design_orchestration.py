@@ -430,14 +430,16 @@ class ThermoDesignOrchestrator:
             knockout_method = None
             if stage < num_stages:
                 curr_p_in = curr_p_out * (1.0 - intercooler_dp)
-                # Ara-soğutucu gerçekten soğutmalı: ic_t < deşarj sıcaklığı olmalı.
-                # Aksi halde gizlice ısıtıcı gibi davranır — uyar.
-                if ic_t_k >= t_out_k:
-                    self.logger.warning(
-                        f"⚠️ Kademe {stage}: Ara-soğutucu sıcaklığı ({ic_t_k-273.15:.1f}°C) "
-                        f"deşarj sıcaklığından ({t_out_k-273.15:.1f}°C) yüksek — ısıtıcı gibi davranıyor."
+                # Hava/su soğutucusu gazı ısıtamaz; deşarj hedeften soğuksa sıcaklık değişmez.
+                if ic_t_k > t_out_k:
+                    message = (
+                        f"Kademe {stage}: ara soğutucu hedef sıcaklığı ({ic_t_k - 273.15:.1f}°C) deşarj "
+                        f"sıcaklığından ({t_out_k - 273.15:.1f}°C) yüksek; gaz ısıtılmadı, sonraki kademe "
+                        "deşarj sıcaklığıyla hesaplandı."
                     )
-                curr_t_in = ic_t_k
+                    self.logger.warning(message)
+                    phase_warnings.append(message)
+                curr_t_in = min(t_out_k, ic_t_k)
 
                 # VLE Flash & Liquid Knockout Drum
                 if curr_gas_comp:

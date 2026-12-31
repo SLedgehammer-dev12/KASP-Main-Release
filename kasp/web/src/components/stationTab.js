@@ -25,6 +25,7 @@ import {
   convertTempToC,
   resolveAmbientBarA,
   siteAmbientPressureKpa,
+  invalidateAirCoolerCache,
   escapeHtml,
 } from "../store/projectStore.js";
 import { showToast, uiStore } from "../store/uiStore.js";
@@ -627,8 +628,15 @@ export function renderStationTab(container) {
         design_results: proj.isResultsStale ? null : proj.results,
       });
       const cachedAirCooler = projectStore.getState().modules?.air_cooler?.results;
-      if (cachedAirCooler && stationData?.equipment_sizing?.air_coolers) {
-        stationData.equipment_sizing.air_coolers.detailed_design = cachedAirCooler;
+      const stationCooler = stationData?.equipment_sizing?.air_coolers;
+      if (cachedAirCooler && stationCooler) {
+        const sameCase =
+          cachedAirCooler.bay_count === stationCooler.bay_count &&
+          cachedAirCooler.gas_inlet_temp_c === stationCooler.inlet_temp_c &&
+          cachedAirCooler.gas_outlet_temp_c === stationCooler.outlet_temp_c &&
+          cachedAirCooler.air_inlet_temp_c === stationCooler.air_inlet_temp_c;
+        if (sameCase) stationCooler.detailed_design = cachedAirCooler;
+        else invalidateAirCoolerCache(); // sized for another cooler, must not reach reports either
       }
       setStationData(stationData);
     } catch (err) {
@@ -802,6 +810,10 @@ export function renderStationTab(container) {
           t_out_c: acObj.outlet_temp_c ?? 45.0,
           air_in_c: airInC,
           air_out_c: airOutC,
+          bay_count: acObj.bay_count ?? 1,
+          geometry: { n_fans: acObj.fans_per_bay ?? 2 },
+          ambient_pressure: inputs.ambient_pressure,
+          altitude: inputs.altitude,
           auto_size: true,
         };
         const res = await api.post("/api/v1/modules/air_cooler/calculate", { payload });
@@ -815,6 +827,7 @@ export function renderStationTab(container) {
         if (detail) {
           detail.innerHTML = `
             <table class="kasp-table" style="font-size:10px;">
+              <tr><td>Durum</td><td style="color:${r.design_ok ? "#10b981" : "#ef4444"};"><b>${escapeHtml(t(r.design_ok ? "cooler_design_ok" : "cooler_design_failed", uiStore.getState().lang))}</b> (${escapeHtml(r.bay_count)} bay)</td></tr>
               <tr><td>Isıl Yük</td><td>${Number(r.heat_duty_kw || 0).toFixed(0)} kW</td></tr>
               <tr><td>Gerekli / Gerçek Alan</td><td>${Number(r.required_area_m2 || 0).toFixed(1)} / ${Number(r.actual_area_m2 || 0).toFixed(1)} m²</td></tr>
               <tr><td>Overdesign</td><td>%${Number(r.overdesign_pct || 0).toFixed(1)}</td></tr>
@@ -1749,7 +1762,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Tren Başına Şaft Gücü</td><td>${tc.power_per_unit_kw.toLocaleString()} kW (${tc.power_per_unit_hp.toLocaleString()} HP)</td></tr>
           <tr><td>Tren Başına Gaz Debisi</td><td>${tc.flow_per_unit_kgs} kg/s · Politropik Verim %${tc.polytropic_efficiency_pct ?? "-"}</td></tr>
-          <tr><td>ISO 6976 Yakıt Tüketimi / Tren</td><td>${unitFuelKgh.toFixed(1)} kg/h (~${unitFuelSm3h.toFixed(0)} Sm³/h · %120 Tasarım: ${Number(fg.design_fuel_per_unit_kgh || 0).toFixed(1)} kg/h)</td></tr>
+          <tr><td>ISO 6976 Yakıt Tüketimi / Tren</td><td>${unitFuelKgh > 0 ? `${unitFuelKgh.toFixed(1)} kg/h (~${unitFuelSm3h.toFixed(0)} Sm³/h · %120 Tasarım: ${Number(fg.design_fuel_per_unit_kgh || 0).toFixed(1)} kg/h)` : "-"}</td></tr>
           <tr><td>Isı Oranı & ISO 6976 LHV</td><td>${fg.heat_rate_kj_kwh || "-"} kJ/kWh (%${fg.thermal_efficiency_pct || 35} Verim) · LHV ${fg.lhv_kj_kg || "-"} kJ/kg</td></tr>
           <tr><td>Emiş / Basma Nozulu</td><td>${escapeHtml(tc.suction_nozzle_size_in)} / ${escapeHtml(tc.discharge_nozzle_size_in)}</td></tr>
           <tr><td>Ünite Vanaları & Geçici Strainer</td><td>2×MOV (≤${uv.motor_actuator_stroke_max_s || 30}s Fail-Close) + Seri Manuel + Geçici Konik Strainer + Non-Slam Çek</td></tr>
@@ -1771,7 +1784,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <p><b>Çekiş Konumu (Özel §4.8.5):</b> ${escapeHtml(fg.takeoff_location || "CFS Çıkışı Sonrası / Gaz Soğutucu Girişi Öncesi")}</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>ISO 6976:2016 LHV / HHV</td><td>${fg.lhv_kj_kg || "-"} / ${fg.hhv_kj_kg || "-"} kJ/kg (Wobbe ${fg.wobbe_index_mj_sm3 || "-"} MJ/Sm³)</td></tr>
-          <tr><td>Toplam Yakıt (%100 / %120 Tasarım)</td><td>${fg.total_fuel_kgh || 0} kg/h (~${fg.total_fuel_sm3h || 0} Sm³/h) · Tasarım: ${fg.design_total_fuel_kgh || 0} kg/h</td></tr>
+          <tr><td>Toplam Yakıt (%100 / %120 Tasarım)</td><td>${fg.total_fuel_kgh || "-"} kg/h (~${fg.total_fuel_sm3h || "-"} Sm³/h) · Tasarım: ${fg.design_total_fuel_kgh || "-"} kg/h</td></tr>
           <tr><td>Yakıt Seperatörü</td><td>${fg.separator_filtration_um || 1} µm (%${fg.separator_efficiency_pct || 99.8}) Yatay Sock + ≥${fg.separator_heat_tracing_min_c || 2} °C Blow-Flask</td></tr>
           <tr><td>Isıtma & Basınç Düşürme</td><td>${escapeHtml(fg.heat_exchanger_redundancy || "1+1 Eşanjör")} (${escapeHtml(fg.heat_exchanger_outlet_c || "20 ± 5 °C")}) · ${escapeHtml(fg.regulator_config || "2×100% Regülatör")}</td></tr>
           <tr><td>Malzeme & Yedek</td><td>${escapeHtml(fg.pipe_material || "316 SS")} · ${escapeHtml(fg.spare_sets_required || "2 set yedek")}</td></tr>
@@ -1872,7 +1885,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
     title = `Hava Soğutucuları (${eq.air_coolers.bay_count} Fin-Fan Bay)`;
     content = `
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
-        <p><b>İşlev:</b> Kompresörden çıkan sıcak doğal gazı (${eq.air_coolers.inlet_temp_c}°C) kullanıcı maks. çıkış sınırına (${eq.air_coolers.outlet_temp_c}°C) soğutur.</p>
+        <p><b>İşlev:</b> Kompresörden çıkan sıcak doğal gazı (${eq.air_coolers.inlet_temp_c}°C) ${eq.air_coolers.outlet_temp_c}°C'ye soğutur${eq.air_coolers.capacity_limited ? ` (bay kapasitesi ${eq.air_coolers.requested_max_outlet_temp_c}°C sınırı için yetersiz)` : ""}.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Toplam Isıl Yük &amp; LMTD</td><td>${eq.air_coolers.total_heat_duty_mw} MWth • LMTD: ${eq.air_coolers.lmtd_c ?? "-"} °C</td></tr>
           <tr><td>Gaz Giriş (= Kompresör Çıkış)</td><td><b>${eq.air_coolers.inlet_temp_c}°C</b> (${eq.air_coolers.compressor_outlet_coupled ? "✓ Doğrulandı" : "-"})</td></tr>

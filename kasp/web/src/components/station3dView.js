@@ -271,7 +271,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         </div>
         <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Yakıt Tüketimi (İstasyon):</span>
-          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${Number(eq.fuel_gas?.total_fuel_kgh ?? ((sm.total_power_mw || 24.5) * 195)).toFixed(0)} kg/h (~${Number(eq.fuel_gas?.total_fuel_sm3h ?? (((sm.total_power_mw || 24.5) * 195) / 0.772)).toFixed(0)} Sm³/h)</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${eq.fuel_gas?.total_fuel_kgh > 0 ? `${Number(eq.fuel_gas.total_fuel_kgh).toFixed(0)} kg/h (~${Number(eq.fuel_gas.total_fuel_sm3h).toFixed(0)} Sm³/h)` : "-"}</span>
         </div>
         <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Filtreleme & Soğutma:</span>
@@ -4436,7 +4436,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Basınç Oranı (PR):", `${((sm.discharge_pressure_bar || 75.0) / Math.max(1, (sm.suction_pressure_bar - 0.25))).toFixed(2)} : 1`],
         ["Emiş / Basma Sıcaklığı:", `${sm.suction_temp_c || 15.0} °C → ${eq.air_coolers?.inlet_temp_c || 68.0} °C`],
         ["Tren Güç / Gaz Debisi:", `${pwrKw.toLocaleString()} kW (${(pwrKw / 1000).toFixed(2)} MW) · ${tc.flow_per_unit_kgs || (sm.total_mass_flow_kgs / numComps).toFixed(1)} kg/s`],
-        ["ISO 6976 Yakıt / Tren:", `${fuelKgh.toFixed(1)} kg/h (~${fuelSm3h.toFixed(0)} Sm³/h · LHV ${fg.lhv_kj_kg || "-"} kJ/kg)`],
+        ["ISO 6976 Yakıt / Tren:", `${fuelKgh > 0 ? `${fuelKgh.toFixed(1)} kg/h (~${fuelSm3h.toFixed(0)} Sm³/h` : "- kg/h ("} · LHV ${fg.lhv_kj_kg || "-"} kJ/kg)`],
         ["Ünite Vanası & Strainer:", `2×MOV (≤${uv.motor_actuator_stroke_max_s || 30}s) + Geçici Konik Strainer + Non-Slam Çek`],
         ["Dry Gas Seal (API 692):", `${dgs.filtration_rating_um || 1} µm Duplex + PDCV Regülatör + Carbon Seal`],
         ["Yağlama (Spec 4500 §6.7):", `${lo.flow_lpm_per_unit || "-"} L/dk · ≥5 dk (${lo.reservoir_min_working_volume_l || "-"} L) · 10 µm Duplex + 2-Fan Cooler`],
@@ -4455,7 +4455,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Çekiş Konumu:", fg.takeoff_location || "Ana CFS Filtre Çıkışı / Gaz Soğutucu Girişi Öncesi"],
         ["Seperatör & Blow-Flask:", `1 µm (%99.8) Yatay Sock Filtre + ≥ ${fg.separator_heat_tracing_min_c || 2} °C Blow-Flask`],
         ["Eşanjör & Regülatör:", `${fg.heat_exchanger_redundancy || "1+1 Eşanjör"} (${fg.heat_exchanger_outlet_c || "20 ± 5 °C"})`],
-        ["Ünite / Toplam Yakıt (%120):", `${fg.fuel_per_unit_kgh || 0} kg/h (%120: ${fg.design_fuel_per_unit_kgh || 0}) · Toplam ${fg.total_fuel_kgh || 0} kg/h`],
+        ["Ünite / Toplam Yakıt (%120):", `${fg.fuel_per_unit_kgh || "-"} kg/h (%120: ${fg.design_fuel_per_unit_kgh || "-"}) · Toplam ${fg.total_fuel_kgh || "-"} kg/h`],
         ["ISO 6976 LHV & Borulama:", `${fg.lhv_kj_kg || "-"} kJ/kg · ${fg.pipe_material || "316 SS"} · ${fg.spare_sets_required || "2 set yedek"}`],
       ];
     } else if (key === "compressor_building") {
@@ -4488,6 +4488,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       }
       const coolerDesign = ac.detailed_design;
       if (coolerDesign) {
+        if (coolerDesign.design_ok === false) rows.push(["API 661 Durumu:", t("cooler_design_failed", uiStore.getState().lang)]);
         rows.push(
           ["API 661 Gerekli Alan:", `${Number(coolerDesign.required_area_m2 || 0).toFixed(1)} m²`],
           ["API 661 Gerçek Alan:", `${Number(coolerDesign.actual_area_m2 || 0).toFixed(1)} m² (%${Number(coolerDesign.overdesign_pct || 0).toFixed(1)} overdesign)`],

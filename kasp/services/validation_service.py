@@ -183,6 +183,12 @@ def gas_composition_errors(gas_comp: Any) -> List[str]:
     return messages
 
 
+def fuel_gas_errors(inputs: Dict[str, Any]) -> List[str]:
+    """Errors of the optional turbine fuel composition; empty means the process gas is the fuel."""
+    fuel = inputs.get("fuel_gas_comp")
+    return [f"Yakıt gazı: {message}" for message in gas_composition_errors(fuel)] if fuel else []
+
+
 def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
     """
     Comprehensive validation of all design inputs dictionary.
@@ -254,6 +260,7 @@ def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
     gas_comp = inputs.get("gas_comp") or {}
     gas_errors = gas_composition_errors(gas_comp)
     errors.extend({"field": "gas_comp", "message": message} for message in gas_errors)
+    errors.extend({"field": "fuel_gas_comp", "message": message} for message in fuel_gas_errors(inputs))
     if not gas_errors:
         total = sum(float(v) for v in gas_comp.values())
         if abs(total - 100.0) >= 1.0:

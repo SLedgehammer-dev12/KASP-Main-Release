@@ -816,7 +816,7 @@ class GraphGenerator:
             ax.axis("off")
 
             fuel_kw = float(results.get("fuel_thermal_kw",
-                         float(results.get("fuel_unit_kgh", 0)) * float(results.get("lhv", 0)) / 3600))
+                         float(results.get("fuel_unit_kgh") or 0) * float(results.get("lhv", 0)) / 3600))
             motor_kw = float(results.get("power_motor_per_unit_kw",
                          float(results.get("power_unit_kw", 0)) / 1.04))
             mech_eff_raw = float(results.get("mech_eff", 98.0))

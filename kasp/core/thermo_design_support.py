@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from kasp.core.constants import API_617_DRIVER_MARGIN_PCT
+from kasp.core.settings import EngineSettings
 
 
 ENGINE_VERSION = "1.3.0 (V4.5 — 6-Method Engine)"
@@ -316,6 +317,17 @@ def summarize_method_convergence(staged_results):
     return summaries
 
 
+def fuel_not_combustible_warning(lhv_kj_kg):
+    """Warning for a gas that cannot be used as turbine fuel (screening limit), else None."""
+    if lhv_kj_kg >= EngineSettings.MIN_FUEL_LHV_KJ_KG:
+        return None
+    return (
+        f"Yakıt tüketimi hesaplanmadı: yakıt gazının alt ısıl değeri {lhv_kj_kg:.0f} kJ/kg, ön kontrol "
+        f"sınırının ({EngineSettings.MIN_FUEL_LHV_KJ_KG:.0f} kJ/kg) altında. Türbin için ayrı bir yakıt gazı "
+        "bileşimi girin."
+    )
+
+
 def build_design_results_payload(
     *,
     p_in_pa,
@@ -413,7 +425,7 @@ def build_design_results_payload(
         "power_motor_total_kw": motor_kw * num_units,
         "power_unit_total_kw": unit_kw * num_units,
         "mech_loss_total_kw": mech_loss_kw * num_units,
-        "fuel_total_kgh": fuel_kgh * num_units,
+        "fuel_total_kgh": None if fuel_kgh is None else fuel_kgh * num_units,
         "mass_flow_total_kgs": total_mass_flow_kgs,
         "heat_rate": heat_rate,
         "driver_thermal_efficiency_pct": (

@@ -11,6 +11,9 @@ from release_metadata import APP_VERSION, RELEASE_TAG
 ALL_LOGS_LABEL = "ALL LOGS"
 
 _EXACT_TRANSLATIONS = {
+    "Yakıt Gazı (mol %):": "Fuel Gas (mol %):",
+    "Boş: proses gazı (örn. METHANE 95; ETHANE 5)": "Blank: process gas (e.g. METHANE 95; ETHANE 5)",
+    "Türbin yakıtı proses gazından farklıysa bileşimini mol % olarak girin.": "If the turbine fuel differs from the process gas, enter its composition in mol %.",
     "Test Devri [rpm] (Opsiyonel):": "Test Speed [rpm] (Optional):",
     "Tasarım (Garanti) Devri [rpm] (Opsiyonel):": "Design (Guarantee) Speed [rpm] (Optional):",
     "Yük ve gücün karara katılması için iki devir de girilmelidir; boşsa karar yalnızca verime dayanır.": "Enter both speeds to judge head and power; if blank, the verdict uses efficiency only.",

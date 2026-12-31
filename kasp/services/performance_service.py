@@ -15,6 +15,7 @@ from kasp.core.constants import MOLAR_MASSES, R_UNIVERSAL_J_MOL_K, normalize_com
 from kasp.core.performance_corrections import evaluate_ptc10_similarity_and_conversion, site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
 from kasp.core.units import UnitSystem
+from kasp.services.validation_service import fuel_gas_errors
 
 logger = logging.getLogger(__name__)
 
@@ -401,6 +402,9 @@ def evaluate_field_performance(
     ).strip().lower()
     eos_method = _PERF_EOS_ALIASES.get(raw_eos, "coolprop")
     gas_comp = field_data.get("gas_comp") or design_reference.get("gas_comp") or {"METHANE": 100.0}
+    fuel_errors = fuel_gas_errors(field_data)
+    if fuel_errors:
+        raise ValueError(" ".join(fuel_errors))
     gas_obj = engine._create_gas_object(gas_comp, eos_method)
 
     # Real EOS / MW flow conversion to kg/s
@@ -476,7 +480,7 @@ def evaluate_field_performance(
         "design_speed_rpm": field_data.get("design_speed_rpm"),
         "driver_mode": driver_mode,
         "driver_val": driver_val,
-        "fuel_gas_comp": field_data.get("fuel_gas_comp", gas_comp),
+        "fuel_gas_comp": field_data.get("fuel_gas_comp"),
         "site_correction_inputs": {
             "ambient_temp_c": amb_temp,
             "ambient_pressure_kpa": amb_press,

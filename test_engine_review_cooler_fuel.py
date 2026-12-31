@@ -1,0 +1,346 @@
+"""Regression tests for engine review findings 28, 33, 34 and 50 (air cooler, fuel, consistency mode, intercooler)."""
+import json
+import math
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from kasp.api.server import app, require_auth
+from kasp.core.thermo import ThermoEngine
+from kasp.integrations.registry import calculate_module
+from kasp.services.calculation_service import execute_design_calculation
+from kasp.services.design_input_service import ENGINEERING_PRESETS
+from kasp.services.performance_service import evaluate_ptc10_performance
+from kasp.services.station_service import calculate_station_process_model
+
+ROOT = Path(__file__).resolve().parent
+client = TestClient(app)
+
+NG = {"METHANE": 85.0, "ETHANE": 7.0, "PROPANE": 4.0, "NITROGEN": 2.0, "CARBONDIOXIDE": 2.0}
+CO2 = {"CARBONDIOXIDE": 95.0, "METHANE": 3.0, "NITROGEN": 2.0}
+METHODS = [
+    "Metot 1: Ortalama Özellikler", "Metot 2: Endpoint Yaklaşımı", "Metot 3: Artımlı Basınç",
+    "Metot 4: Doğrudan H-S", "Metot 5: Huntington-RK45 Diferansiyel", "Metot 6: Schultz 3-Üslü Gerçek Gaz",
+]
+# 2.md F1: PR EOS, 100 kg/s, 19 °C, target 80 %, one stage.
+F1 = {
+    "p_in": 50.66, "p_in_unit": "bar(a)", "p_out": 150.0, "p_out_unit": "bar(a)", "t_in": 19.0, "t_in_unit": "°C",
+    "flow": 100.0, "flow_unit": "kg/s", "gas_comp": NG, "eos_method": "pr", "poly_eff": 80.0, "num_stages": 1,
+    "method": METHODS[5],
+}
+CO2_CASE = {**F1, "p_in": 16.0, "p_out": 40.0, "gas_comp": CO2, "num_stages": 2, "intercooler_t": 35.0}
+STATION = {
+    "p_in": 45.0, "p_in_unit": "bar(a)", "p_out": 75.0, "p_out_unit": "bar(a)", "t_in": 25.0, "t_in_unit": "°C",
+    "flow": 120.0, "flow_unit": "kg/s", "gas_comp": {"METHANE": 95.0, "ETHANE": 3.0, "NITROGEN": 2.0},
+    "eos_model": "gerg2008", "calc_method": METHODS[5], "poly_eff": 80.0, "mech_eff": 98.0, "therm_eff": 35.0,
+    "num_units": 2, "num_stages": 1, "ambient_temp": 15.0, "ambient_pressure": 101.325, "altitude": 0.0,
+}
+COOLER = {
+    "composition": {"METHANE": 92.0, "ETHANE": 4.0, "PROPANE": 1.0, "NITROGEN": 2.0, "CARBONDIOXIDE": 1.0},
+    "mass_flow_kgs": 12.0, "p_in_bar": 75.0, "p_out_bar": 74.6, "t_in_c": 84.4, "t_out_c": 45.0,
+    "air_in_c": 15.0, "air_out_c": 35.0,
+}
+
+
+@pytest.fixture(scope="module")
+def engine():
+    return ThermoEngine()
+
+
+def consistency(engine, **changes):
+    return engine.calculate_design_performance_with_mode({**F1, "use_consistency_iteration": True, **changes})
+
+
+def cooler(**changes):
+    result = calculate_station_process_model({**STATION, **changes})
+    return result, result["equipment_sizing"]["air_coolers"]
+
+
+def bay_capacity_mw(ac):
+    return ac["bay_count"] * 3.2 * min(1.6, ac["lmtd_c"] / 37.86)
+
+
+# --- Finding 33: consistency mode ---------------------------------------------------------
+
+@pytest.mark.parametrize("method, p_in, p_out, gas_power_kw", [
+    (METHODS[5], 50.66, 150.0, 17724.0),
+    (METHODS[2], 50.66, 150.0, 17767.0),
+    (METHODS[5], 20.0, 80.0, 25293.0),
+])
+def test_consistency_mode_solves_for_the_target(engine, method, p_in, p_out, gas_power_kw):
+    result = consistency(engine, method=method, p_in=p_in, p_out=p_out)
+    assert result["power_gas_total_kw"] == pytest.approx(gas_power_kw, rel=3e-3)
+    assert result["actual_poly_efficiency"] * 100.0 == pytest.approx(80.0, abs=0.1)
+    assert result["consistency_converged"] is True
+
+
+@pytest.mark.parametrize("target", [55.0, 80.0, 96.0])
+@pytest.mark.parametrize("method", METHODS)
+def test_consistency_mode_converges_for_every_method(engine, method, target):
+    result = consistency(engine, method=method, poly_eff=target)
+    assert result["consistency_converged"] is True
+    assert result["actual_poly_efficiency"] * 100.0 == pytest.approx(target, abs=0.1)
+    assert result["design_poly_efficiency"] == pytest.approx(target / 100.0)
+    note = [w for w in result["warnings"] if "Tutarlılık" in w]
+    assert len(note) == 1 and f"%{target:.2f}" in note[0] and "yakınsamadı" not in note[0]
+
+
+def test_consistency_mode_reports_failure(engine):
+    # One pass cannot reach the target with method 3, and the closest pass is returned.
+    result = consistency(engine, method=METHODS[2], max_consistency_iter=1)
+    assert result["consistency_converged"] is False
+    note = [w for w in result["warnings"] if "Tutarlılık" in w]
+    assert "yakınsamadı" in note[0] and "%80.00" in note[0] and "%79.18" in note[0]
+
+
+def test_consistency_note_reaches_api_and_station():
+    inputs = {**STATION, "eos_model": "pr", "use_consistency_iteration": True}
+    design = client.post("/api/v1/calculations/design", json=inputs).json()
+    assert any("Tutarlılık" in str(w) for w in design["warnings"])
+    assert any("Tutarlılık" in w for w in calculate_station_process_model(inputs)["warnings"])
+
+
+# --- Finding 34: fuel ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("gas", [CO2, {"CARBONDIOXIDE": 100.0}])
+def test_non_combustible_process_gas_gives_no_fuel_figure(engine, gas):
+    result = engine.calculate_design_performance({**CO2_CASE, "gas_comp": gas})
+    assert result["fuel_unit_kgh"] is None and result["fuel_total_kgh"] is None
+    assert any("Yakıt tüketimi hesaplanmadı" in w for w in result["warnings"])
+    assert result["heat_rate"] == pytest.approx(3600.0 / 0.35, rel=1e-6)
+
+
+def test_separate_fuel_gas_is_used(engine):
+    result = engine.calculate_design_performance({**CO2_CASE, "fuel_gas_comp": {"METHANE": 100.0}})
+    expected = result["power_motor_per_unit_kw"] / 0.35 * 3600.0 / result["lhv"]
+    assert result["lhv"] == pytest.approx(50000.0, rel=5e-3)
+    assert result["fuel_unit_kgh"] == pytest.approx(expected, rel=1e-6)
+    assert not any("Yakıt" in w for w in result["warnings"])
+
+
+def test_natural_gas_default_is_unchanged(engine):
+    default = engine.calculate_design_performance(dict(F1))
+    for empty in ({}, None):
+        assert engine.calculate_design_performance({**F1, "fuel_gas_comp": empty})["fuel_unit_kgh"] == default["fuel_unit_kgh"]
+    assert default["fuel_unit_kgh"] == pytest.approx(4000.0, rel=0.1)
+    assert not any("Yakıt" in w for w in default["warnings"])
+
+
+@pytest.mark.parametrize("url, eos_key", [
+    ("/api/v1/calculations/design", "eos_model"), ("/api/calculate/design", "eos_method"),
+])
+def test_api_takes_and_checks_the_fuel_gas(url, eos_key, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, require_auth, lambda: None)
+    body = {**CO2_CASE, eos_key: "pr"}
+
+    def post(**changes):
+        return client.post(url, json={**body, **changes})
+
+    data = post(fuel_gas_comp={"CH4": 100.0}).json()
+    assert (data.get("results") or data)["fuel_unit_kgh"] > 0
+    for bad in ({"METHANE": -5.0}, {"KEROSENE": 100.0}, {"METHANE": 0.0}):
+        response = post(fuel_gas_comp=bad)
+        assert response.status_code == 422 and "Yakıt gazı" in response.text
+
+
+def test_station_fuel(engine):
+    inputs = {**STATION, "eos_model": "pr", "gas_comp": CO2, "p_in": 16.0, "p_out": 40.0}
+    result = calculate_station_process_model(inputs)
+    fuel = result["equipment_sizing"]["fuel_gas"]
+    assert all(fuel[k] is None for k in (
+        "fuel_per_unit_kgh", "fuel_per_unit_sm3h", "total_fuel_kgh", "total_fuel_sm3h",
+        "design_fuel_per_unit_kgh", "design_total_fuel_kgh"))
+    assert any("Yakıt tüketimi hesaplanmadı" in w for w in result["warnings"])
+    own = calculate_station_process_model({**inputs, "fuel_gas_comp": {"METHANE": 100.0}})
+    assert own["equipment_sizing"]["fuel_gas"]["total_fuel_kgh"] > 0
+    with pytest.raises(ValueError, match="Yakıt gazı"):
+        calculate_station_process_model({**inputs, "fuel_gas_comp": {"METHANE": -1.0}})
+
+
+def test_performance_evaluation_gives_no_absurd_fuel():
+    field = {"p_in": 16.0, "p_in_unit": "bar(a)", "p_out": 40.0, "p_out_unit": "bar(a)", "t_in": 20.0, "t_out": 110.0,
+             "flow": 50.0, "flow_unit": "kg/s", "gas_comp": CO2, "eos_method": "pr", "therm_eff": 35.0}
+    result = evaluate_ptc10_performance(field)
+    assert result["fuel_cons_kg_h"] is None
+    assert any("Yakıt tüketimi hesaplanmadı" in str(w) for w in result["warnings"])
+    # A measured fuel flow is not combined with the heating value of a CO2 process gas.
+    measured = evaluate_ptc10_performance({**field, "fuel_flow_kgh": 2000.0})
+    assert measured["fuel_cons_kg_h"] == 2000.0
+    assert any("50000 kJ/kg" in str(w) for w in measured["warnings"])
+
+
+def test_reports_print_a_missing_fuel_figure(tmp_path):
+    from pypdf import PdfReader
+    from kasp.services.module_report_service import build_module_workbook
+    from kasp.utils.reporting import ReportGenerator
+
+    inputs = {**CO2_CASE, "project_name": "CO2"}
+    results = execute_design_calculation(inputs)
+    build_module_workbook(inputs, results, {}, {})
+    path = tmp_path / "co2.pdf"
+    ReportGenerator(str(path), ThermoEngine()).generate_design_report(inputs, results, [])
+    text = " ".join(page.extract_text() for page in PdfReader(str(path)).pages)
+    assert "Hesaplanamadı" in text and "Yakıt tüketimi hesaplanmadı" in " ".join(text.split())
+
+
+# --- Finding 50: intercooler ---------------------------------------------------------------
+
+def test_intercooler_never_heats_the_gas(engine):
+    # LNG preset path of 2.md F6: stage 1 leaves at 7.2 °C, the "cooler" delivered 25 °C.
+    result = engine.calculate_design_performance({
+        **F1, "p_in": 31.0, "t_in": -20.0, "p_out": 80.0, "gas_comp": {"METHANE": 98.0, "ETHANE": 1.5, "NITROGEN": 0.5},
+        "num_stages": 3, "intercooler_t": 25.0, "intercooler_dp_pct": 2.0, "poly_eff": 78.0,
+    })
+    first, second, third = result["stages"]
+    assert second["t_in"] == pytest.approx(first["t_out"])
+    assert third["t_in"] == pytest.approx(298.15)
+    notes = [w for w in result["warnings"] if "ara soğutucu" in w and "ısıtılmadı" in w]
+    assert len(notes) == 1 and "Kademe 1" in notes[0]
+
+
+@pytest.mark.parametrize("preset", ENGINEERING_PRESETS, ids=lambda p: p["id"])
+def test_shipped_presets_do_not_ask_the_intercooler_to_heat(engine, preset):
+    inputs = {**preset["inputs"], "eos_method": "pr", "method": METHODS[5]}
+    assert not any("ısıtılmadı" in w for w in engine.calculate_design_performance(inputs)["warnings"])
+
+
+# --- Finding 28: air cooler ----------------------------------------------------------------
+
+def test_undersized_cooler_reports_the_achievable_outlet():
+    # 3.md finding 5: 2 bays, 8.87 MW duty at 45 °C against 5.58 MW capacity.
+    result, ac = cooler(cooler_bays_count=2)
+    assert 45.0 < ac["outlet_temp_c"] < ac["inlet_temp_c"]
+    assert ac["capacity_limited"] is True
+    assert ac["total_heat_duty_mw"] == pytest.approx(bay_capacity_mw(ac), rel=0.03)
+    assert ac["total_heat_duty_mw"] <= bay_capacity_mw(ac) * 1.001
+    assert any("Hava Soğutucu" in w and "kapasite" in w for w in result["warnings"])
+    outlet = {n["id"]: n for n in result["nodes"]}["N07_COOLER_OUTLET"]
+    assert outlet["temp_c"] == pytest.approx(ac["outlet_temp_c"], abs=0.05)
+
+
+def test_large_station_at_the_bay_limit_is_not_reported_at_45_c():
+    _, ac = cooler(p_in=40.0, p_out=100.0, flow=600.0, num_units=6, ambient_temp=40.0)
+    assert ac["bay_count"] == 16 and ac["outlet_temp_c"] > 45.0
+
+
+def test_sufficient_cooler_keeps_the_target_without_warning():
+    result, ac = cooler()
+    assert ac["outlet_temp_c"] == 45.0 and ac["capacity_limited"] is False
+    assert not any("kapasite" in w for w in ac["design_warnings"])
+
+
+def test_cooler_outlet_is_never_above_the_inlet():
+    # 3.md finding 5: gas entered at 34.1 °C and left at 43.0 °C.
+    _, ac = cooler(p_in=60.0, p_out=66.0, cooler_air_temp_c=38.0, cooler_max_outlet_temp_c=35.0)
+    assert ac["outlet_temp_c"] <= ac["inlet_temp_c"]
+    assert ac["total_heat_duty_mw"] == 0.0
+    assert not any("43.0" in w for w in ac["design_warnings"])
+
+
+def test_fin_efficiency_is_applied_once():
+    # 6.md finding 11. The outside film coefficient already contains the fin efficiency.
+    result = calculate_module("air_cooler", {**COOLER, "auto_size": False, "geometry": {"tubes_per_row": 60}})["results"]
+    detail, g = result["detail"], result["geometry"]
+    d_out, d_in = g["tube_od"], g["tube_od"] - 2.0 * g["tube_thickness"]
+    tubes = g["tubes_per_row"] * g["tube_rows"]
+    increase = result["actual_area_m2"] / (math.pi * d_out * g["tube_length"] * tubes)
+    resistance = (
+        1.0 / detail["h_outside_actual_W_m2K"] + g["fouling_out"]
+        + increase * d_out / d_in * (1.0 / detail["h_inside_W_m2K"] + g["fouling_in"])
+        + increase * d_out * math.log(d_out / d_in) / (2.0 * g["tube_k"])
+    )
+    assert detail["surface_efficiency"] < 0.95
+    assert result["u_value_w_m2k"] == pytest.approx(1.0 / resistance, rel=0.02)
+
+
+def test_fan_power_follows_site_pressure():
+    one = {**COOLER, "auto_size": False, "geometry": {"tubes_per_row": 60}}
+    sea = calculate_module("air_cooler", one)["results"]
+    high = calculate_module("air_cooler", {**one, "ambient_pressure": 80.0})["results"]
+    altitude = calculate_module("air_cooler", {**one, "altitude": 1950.0, "ambient_pressure": 101.325})["results"]
+    assert high["fan_power_kw"] / sea["fan_power_kw"] == pytest.approx((101.325 / 80.0) ** 2, rel=0.03)
+    assert altitude["fan_power_kw"] == pytest.approx(high["fan_power_kw"], rel=0.02)
+    assert high["air_mass_flow_kgs"] == pytest.approx(sea["air_mass_flow_kgs"])
+
+
+def test_cooler_bays_share_the_flow_and_report_totals():
+    geometry = {"tubes_per_row": 60, "n_fans": 2}
+    one = calculate_module("air_cooler", {**COOLER, "auto_size": False, "geometry": geometry})["results"]
+    three = calculate_module("air_cooler", {
+        **COOLER, "mass_flow_kgs": 36.0, "bay_count": 3, "auto_size": False, "geometry": geometry})["results"]
+    assert three["gas_velocity_ms"] == pytest.approx(one["gas_velocity_ms"])
+    assert three["overdesign_pct"] == pytest.approx(one["overdesign_pct"])
+    for total in ("heat_duty_kw", "required_area_m2", "actual_area_m2", "air_mass_flow_kgs", "air_volume_m3h", "fan_power_kw"):
+        assert three[total] == pytest.approx(3.0 * one[total]), total
+    assert three["bay_count"] == 3
+
+
+def test_cooler_design_at_its_limit_is_reported_as_failed():
+    failed = calculate_module("air_cooler", {**COOLER, "mass_flow_kgs": 50.0, "geometry": {"tubes_per_row": 110}})
+    assert failed["success"] is False and failed["results"]["design_ok"] is False
+    assert "başarısız" in failed["warnings"][0]
+    good = calculate_module("air_cooler", {**COOLER, "geometry": {"tubes_per_row": 80}})
+    assert good["success"] is True and good["results"]["design_ok"] is True
+
+
+@pytest.mark.parametrize("bays", [0, -1, 2.5, "x"])
+def test_invalid_bay_count_is_rejected(bays):
+    with pytest.raises(ValueError, match="bay"):
+        calculate_module("air_cooler", {**COOLER, "bay_count": bays})
+
+
+def test_station_detailed_cooler_uses_its_own_bays(monkeypatch):
+    from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
+    seen = {}
+    monkeypatch.setattr(AirCoolerAdapter, "calculate", lambda self, payload: seen.update(payload) or {"results": {}, "warnings": []})
+    _, ac = cooler(include_air_cooler_design=True, altitude=1000.0)
+    assert seen["bay_count"] == ac["bay_count"] and seen["geometry"]["n_fans"] == ac["fans_per_bay"]
+    assert seen["ambient_pressure"] == pytest.approx(89.87, abs=0.1)
+
+
+# --- Web -----------------------------------------------------------------------------------
+
+def run_js(script):
+    storage = "globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };"
+    done = subprocess.run(["node", "--input-type=module", "-e", storage + script], cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_web_reads_a_fuel_composition():
+    out = run_js("""
+      const { parseFuelGas, formatFuelGas } = await import('./kasp/web/src/store/projectStore.js');
+      console.log(JSON.stringify([parseFuelGas('CH4 95, Ethane: 5'), parseFuelGas(' '), parseFuelGas('CH4'),
+        parseFuelGas('CH4 -5'), parseFuelGas('CH4 90,5; C2H6 9,5'), formatFuelGas({METHANE: 95, ETHANE: 5}), formatFuelGas({})]));
+    """)
+    assert out == [{"METHANE": 95, "ETHANE": 5}, {}, None, None, {"METHANE": 90.5, "ETHANE": 9.5}, "METHANE 95; ETHANE 5", ""]
+
+
+def test_web_sends_bays_fans_and_site_pressure_to_the_detailed_cooler():
+    source = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
+    payload = source[source.index("composition: inputs.gas_comp,"):]
+    payload = payload[:payload.index("auto_size: true")]
+    for field in ("bay_count:", "n_fans:", "ambient_pressure:", "altitude:"):
+        assert field in payload, field
+
+
+def test_web_does_not_invent_heating_values_or_fuel():
+    source = (ROOT / "kasp/web/src/components/resultsView.js").read_text(encoding="utf-8")
+    assert "47000" not in source and "52000" not in source
+    scene = (ROOT / "kasp/web/src/components/station3dView.js").read_text(encoding="utf-8")
+    assert "* 195" not in scene
+
+
+# --- Desktop -------------------------------------------------------------------------------
+
+def test_desktop_reads_a_fuel_composition():
+    from kasp.ui.design_input_binding import format_fuel_gas, parse_fuel_gas
+    assert parse_fuel_gas("CH4 95; Ethane: 5") == {"METHANE": 95.0, "ETHANE": 5.0}
+    assert parse_fuel_gas("CH4 90,5, C2H6 9,5") == {"METHANE": 90.5, "ETHANE": 9.5}
+    assert parse_fuel_gas("  ") == {}
+    assert format_fuel_gas({"METHANE": 95.0, "ETHANE": 5.0}) == "METHANE 95; ETHANE 5"
+    for bad in ("CH4", "CH4 -5", "KEROSENE 100", "95"):
+        with pytest.raises(ValueError, match="Yakıt gazı"):
+            parse_fuel_gas(bad)

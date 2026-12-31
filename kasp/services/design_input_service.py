@@ -55,9 +55,7 @@ ENGINEERING_PRESETS = [
             "flow": 1200000.0,
             "flow_unit": "Sm³/h",
             "num_units": 2,
-            "num_stages": 3,
-            "intercooler_t": 25.0,
-            "intercooler_dp_pct": 2.0,
+            "num_stages": 1,
             "poly_eff": 78.0,
             "eos_model": "coolprop",
             "calc_method": "Metot 5: Huntington-RK45 Diferansiyel",
@@ -161,7 +159,7 @@ GUIDANCE_TEXTS = {
     },
     "consistency_iteration": {
         "title": "Tutarlılık İterasyonu (Consistency Mode)",
-        "desc": "Kullanılan politropik verim ile kademe çıktılarından hesaplanan verim örtüşene kadar otomatik iterasyon yapar."
+        "desc": "Seçilen yöntemin geri hesapladığı politropik verim, girilen hedef verime eşit olana kadar yönteme verilen verimi çözer. Hedef ve ulaşılan verim uyarılarda gösterilir."
     }
 }
 

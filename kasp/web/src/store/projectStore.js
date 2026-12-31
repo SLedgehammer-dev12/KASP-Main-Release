@@ -347,6 +347,30 @@ export function sanitizeActiveGasComp(rawComp, fallbackComp = DEFAULT_DESIGN_INP
   return Object.keys(cleaned).length > 0 ? cleaned : { ...fallbackComp };
 }
 
+const FUEL_ITEM = /\s*([A-Za-z][\w-]*(?: +[A-Za-z][\w-]*)*)(?:\s*[:=]\s*|\s+)(\d+(?:[.,]\d+)?)\s*%?\s*(?:[;,\n]|$)/y;
+
+// Reads "METHANE 95; ETHANE 5". Empty text gives {} (process gas is the fuel), unreadable text gives null.
+export function parseFuelGas(text) {
+  const source = String(text ?? "").trim();
+  const fuel = {};
+  FUEL_ITEM.lastIndex = 0;
+  let position = 0;
+  while (position < source.length) {
+    const item = FUEL_ITEM.exec(source);
+    if (!item) return null;
+    const key = normalizeGasKey(item[1]);
+    if (MOLAR_MASSES[key] === undefined) return null;
+    fuel[key] = (fuel[key] || 0) + parseFloat(item[2].replace(",", "."));
+    position = FUEL_ITEM.lastIndex;
+  }
+  if (source && !Object.values(fuel).some((share) => share > 0)) return null;
+  return fuel;
+}
+
+export function formatFuelGas(fuel) {
+  return Object.entries(fuel || {}).map(([name, share]) => `${name} ${share}`).join("; ");
+}
+
 export function computeInputsSignature(inputs) {
   if (!inputs || typeof inputs !== "object") return "";
   const canonical = {};

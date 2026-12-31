@@ -43,6 +43,7 @@ class DesignCalculationRequest(BaseModel):
     flow: float = Field(..., gt=0)
     flow_unit: str = "kg/s"
     gas_comp: Dict[str, float]
+    fuel_gas_comp: Optional[Dict[str, float]] = None  # Turbine fuel; default: process gas
     eos_model: str = "pr"
     calc_method: str = "Metot 6: Schultz 3-Üslü Gerçek Gaz"
     poly_eff: float = Field(default=80.0, gt=0, le=100)

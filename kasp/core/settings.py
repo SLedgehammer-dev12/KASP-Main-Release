@@ -14,6 +14,8 @@ class EngineSettings:
     PTC10_MECHANICAL_LOSS_LIMIT = 10.0  # Şaft limitinin %10'u (ASME PTC 10)
     DEFAULT_MECHANICAL_EFFICIENCY_PCT = 98.0  # Varsayılan mekanik verim (%)
     DEFAULT_THERMAL_EFFICIENCY_PCT = 35.0     # Varsayılan sürücü termal verimi (%)
+    # Ön kontrol sınırı: CO2/N2 ile seyreltilmiş metanın yanabilirlik sınırına yakın değer
+    MIN_FUEL_LHV_KJ_KG = 5000.0
     
     # ─── API 617 Emniyet Marjları ───
     API617_MIN_SURGE_MARGIN = 10.0      # %10'dan az surge mesafesi tehlikelidir

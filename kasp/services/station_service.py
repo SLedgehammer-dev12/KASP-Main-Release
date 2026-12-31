@@ -18,8 +18,9 @@ from typing import Any, Dict, List, Optional
 from kasp.core.constants import MOLAR_MASSES, R_UNIVERSAL_J_MOL_K, normalize_component
 from kasp.core.contracts import design_range_errors
 from kasp.core.mixture import GasMixtureBuilder
-from kasp.core.performance_corrections import ambient_pressure_from_altitude_kpa
+from kasp.core.performance_corrections import ambient_pressure_from_altitude_kpa, site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
+from kasp.core.thermo_design_support import fuel_not_combustible_warning
 from kasp.core.units import UnitSystem
 from kasp.core.vle import check_single_phase_gas
 from kasp.services.calculation_service import (
@@ -29,7 +30,7 @@ from kasp.services.calculation_service import (
     resolve_supported_eos,
 )
 from kasp.services.pipe_sizing_service import PipeSizingService
-from kasp.services.validation_service import gas_composition_errors
+from kasp.services.validation_service import fuel_gas_errors, gas_composition_errors
 
 logger = logging.getLogger(__name__)
 
@@ -674,21 +675,22 @@ def _size_compressor_auxiliaries(
     therm_frac = float(thermal_eff_pct) / 100.0
     heat_rate_kj_kwh = round(3600.0 / therm_frac, 1)
 
-    if lhv_kj_kg > 100.0:
+    fuel_warning = fuel_not_combustible_warning(lhv_kj_kg)
+    if fuel_warning is None:
         fuel_per_unit_kgh = round((power_per_unit_kw * heat_rate_kj_kwh) / lhv_kj_kg, 1)
         fuel_per_unit_sm3h = round(fuel_per_unit_kgh / max(0.05, std_rho_kg_sm3), 1)
     else:
-        fuel_per_unit_kgh = 0.0
-        fuel_per_unit_sm3h = 0.0
-        warnings.append(
-            "Yakıt gazı alt ısıl değeri (ISO 6976 LHV ≤ 100 kJ/kg) yetersiz/inert gaz; "
-            "türbin yakıt debisi sıfırlandı (0 kg/h)."
-        )
+        fuel_per_unit_kgh = None
+        fuel_per_unit_sm3h = None
+        warnings.append(fuel_warning)
 
-    total_fuel_kgh = round(fuel_per_unit_kgh * comp_op_count, 1)
-    total_fuel_sm3h = round(fuel_per_unit_sm3h * comp_op_count, 1)
-    design_fuel_per_unit_kgh = round(fuel_per_unit_kgh * 1.20, 1)
-    design_total_fuel_kgh = round(total_fuel_kgh * 1.20, 1)
+    def scaled(flow: Optional[float], factor: float) -> Optional[float]:
+        return None if flow is None else round(flow * factor, 1)
+
+    total_fuel_kgh = scaled(fuel_per_unit_kgh, comp_op_count)
+    total_fuel_sm3h = scaled(fuel_per_unit_sm3h, comp_op_count)
+    design_fuel_per_unit_kgh = scaled(fuel_per_unit_kgh, 1.20)
+    design_total_fuel_kgh = scaled(total_fuel_kgh, 1.20)
 
     # 3. Lube oil system sizing via physical shaft mechanical + GT bearing rejection heat balance (4500 §6.7)
     mech_loss_frac = max(0.005, 1.0 - float(mech_eff_pct) / 100.0)
@@ -1298,7 +1300,7 @@ def calculate_station_process_model(
     if raw_gas_comp is None:
         raw_gas_comp = {"METHANE": 95.0, "ETHANE": 3.0, "NITROGEN": 2.0}
         defaults_used.append("gaz bileşimi %95 metan, %3 etan, %2 azot")
-    gas_errors = gas_composition_errors(raw_gas_comp)
+    gas_errors = gas_composition_errors(raw_gas_comp) + fuel_gas_errors(inputs)
     if gas_errors:
         raise ValueError(" ".join(gas_errors))
     gas_comp: Dict[str, float] = {k: float(v) for k, v in raw_gas_comp.items() if float(v) > 0}
@@ -1772,21 +1774,82 @@ def calculate_station_process_model(
 
     air_cooler_warnings: List[str] = []
     if cooler_max_outlet_temp_c <= cooler_air_temp_c + 3.0:
-        t_target_pipeline = round(cooler_air_temp_c + 5.0, 1)
+        t_target_pipeline = min(round(cooler_air_temp_c + 5.0, 1), t_cooler_inlet_c)  # an air cooler never heats the gas
         air_cooler_warnings.append(
             f"Gaz soğutucu maksimum gaz çıkış sıcaklığı ({cooler_max_outlet_temp_c:.1f} °C), "
             f"soğutma havası giriş sıcaklığına ({cooler_air_temp_c:.1f} °C) göre fiziksel yaklaşım sınırının "
             f"(min. ΔT ≥ 3 °C) altındadır; soğutucu çıkış sıcaklığı {t_target_pipeline:.1f} °C olarak sınırlandırıldı."
         )
-    elif t_cooler_inlet_c <= cooler_max_outlet_temp_c:
-        t_target_pipeline = round(t_cooler_inlet_c, 1)
     else:
-        t_target_pipeline = round(cooler_max_outlet_temp_c, 1)
+        t_target_pipeline = min(round(cooler_max_outlet_temp_c, 1), t_cooler_inlet_c)
 
     dp_cooler = 0.40  # bar
     p_post_cooler = round(max(0.5, p_out - dp_cooler), 2)
-
     hot_state = _safe_eos_state(p_out, t_cooler_inlet_c)
+
+    def _cooler_duty_mw(t_out_c: float) -> float:
+        if t_cooler_inlet_c <= t_out_c:
+            return 0.0
+        cold_state = _safe_eos_state(p_post_cooler, t_out_c)
+        delta_h_kj_kg: Optional[float] = None
+        if (
+            hot_state is not None
+            and cold_state is not None
+            and math.isfinite(hot_state.H)
+            and math.isfinite(cold_state.H)
+            and hot_state.H > cold_state.H
+        ):
+            delta_h_kj_kg = (hot_state.H - cold_state.H) / 1000.0
+        if delta_h_kj_kg is None or delta_h_kj_kg <= 0:
+            cp_hot = (hot_state.Cp / 1000.0) if (hot_state is not None and hot_state.Cp and hot_state.Cp > 0) else None
+            cp_cold = (cold_state.Cp / 1000.0) if (cold_state is not None and cold_state.Cp and cold_state.Cp > 0) else None
+            if cp_hot and cp_cold:
+                cp_real = 0.5 * (cp_hot + cp_cold)
+            elif cp_hot:
+                cp_real = cp_hot
+            elif inlet_state is not None and inlet_state.Cp and inlet_state.Cp > 0:
+                cp_real = inlet_state.Cp / 1000.0
+            else:
+                cp_real = (k_in_real * R_gas / max(0.05, k_in_real - 1.0)) / 1000.0
+            delta_h_kj_kg = cp_real * (t_cooler_inlet_c - t_out_c)
+        return max(0.0, (mass_flow_kgs * delta_h_kj_kg) / 1000.0)
+
+    air_rise_c = min(22.0, max(8.0, 0.45 * max(4.0, t_cooler_inlet_c - cooler_air_temp_c)))
+    cooler_air_out_c = min(max(cooler_air_temp_c + 1.5, t_cooler_inlet_c - 2.0), cooler_air_temp_c + air_rise_c)
+
+    def _cooler_lmtd(t_out_c: float) -> float:
+        dt_hot = max(1.0, t_cooler_inlet_c - cooler_air_out_c)
+        dt_cold = max(1.0, t_out_c - cooler_air_temp_c)
+        if abs(dt_hot - dt_cold) < 0.05:
+            return dt_hot
+        return (dt_hot - dt_cold) / math.log(dt_hot / dt_cold)
+
+    # Scale standard bay thermal capacity (3.2 MW @ ISO LMTD ~37.86°C) by actual counter-current LMTD
+    def _bay_capacity_mw(t_out_c: float) -> float:
+        return 3.2 * min(1.60, _cooler_lmtd(t_out_c) / 37.86)
+
+    user_cooler_bays = _read_count(inputs, ("cooler_bays_count",), "Hava soğutucu bay sayısı", 16, low=2)
+    target_duty_mw = _cooler_duty_mw(t_target_pipeline)
+    cooler_bays_count = user_cooler_bays or max(
+        2, min(16, math.ceil(target_duty_mw / _bay_capacity_mw(t_target_pipeline)))
+    )
+    target_capacity_mw = cooler_bays_count * _bay_capacity_mw(t_target_pipeline)
+    cooler_capacity_limited = target_duty_mw > target_capacity_mw
+    if cooler_capacity_limited:
+        t_wanted, t_low, t_high = t_target_pipeline, t_target_pipeline, t_cooler_inlet_c
+        while t_high - t_low > 0.05:
+            t_mid = 0.5 * (t_low + t_high)
+            if _cooler_duty_mw(t_mid) > cooler_bays_count * _bay_capacity_mw(t_mid):
+                t_low = t_mid
+            else:
+                t_high = t_mid
+        t_target_pipeline = min(math.ceil(t_high * 10.0) / 10.0, t_cooler_inlet_c)
+        air_cooler_warnings.append(
+            f"Soğutucu kapasitesi yetersiz: {t_wanted:.1f} °C çıkış için {target_duty_mw:.2f} MW gerekir, "
+            f"{cooler_bays_count} bay {target_capacity_mw:.2f} MW sağlar (ön kontrol). Gaz çıkış sıcaklığı "
+            f"ulaşılabilen {t_target_pipeline:.1f} °C olarak hesaplandı."
+        )
+
     cooled_state = _safe_eos_state(p_post_cooler, t_target_pipeline)
     _, cooled_phase_warning = check_single_phase_gas(
         "Gaz soğutucu çıkışı",
@@ -1799,52 +1862,13 @@ def calculate_station_process_model(
     if cooled_phase_warning:
         air_cooler_warnings.append(cooled_phase_warning)
 
-    if t_cooler_inlet_c > t_target_pipeline:
-        delta_h_kj_kg: Optional[float] = None
-        if (
-            hot_state is not None
-            and cooled_state is not None
-            and math.isfinite(hot_state.H)
-            and math.isfinite(cooled_state.H)
-            and hot_state.H > cooled_state.H
-        ):
-            delta_h_kj_kg = (hot_state.H - cooled_state.H) / 1000.0
-        if delta_h_kj_kg is None or delta_h_kj_kg <= 0:
-            cp_hot = (hot_state.Cp / 1000.0) if (hot_state is not None and hot_state.Cp and hot_state.Cp > 0) else None
-            cp_cold = (cooled_state.Cp / 1000.0) if (cooled_state is not None and cooled_state.Cp and cooled_state.Cp > 0) else None
-            if cp_hot and cp_cold:
-                cp_real = 0.5 * (cp_hot + cp_cold)
-            elif cp_hot:
-                cp_real = cp_hot
-            elif inlet_state is not None and inlet_state.Cp and inlet_state.Cp > 0:
-                cp_real = inlet_state.Cp / 1000.0
-            else:
-                cp_real = (k_in_real * R_gas / max(0.05, k_in_real - 1.0)) / 1000.0
-            delta_h_kj_kg = cp_real * (t_cooler_inlet_c - t_target_pipeline)
-        heat_duty_mw = round(max(0.0, (mass_flow_kgs * delta_h_kj_kg) / 1000.0), 3)
-    else:
-        heat_duty_mw = 0.0
-
+    heat_duty_mw = round(_cooler_duty_mw(t_target_pipeline), 3)
     if heat_duty_mw > 0:
-        air_rise_c = min(22.0, max(8.0, 0.45 * max(4.0, t_cooler_inlet_c - cooler_air_temp_c)))
-        cooler_air_out_c = min(max(cooler_air_temp_c + 1.5, t_cooler_inlet_c - 2.0), cooler_air_temp_c + air_rise_c)
-        dt_hot = max(1.0, t_cooler_inlet_c - cooler_air_out_c)
-        dt_cold = max(1.0, t_target_pipeline - cooler_air_temp_c)
-        if abs(dt_hot - dt_cold) < 0.05:
-            cooler_lmtd_c = dt_hot
-        else:
-            cooler_lmtd_c = (dt_hot - dt_cold) / math.log(dt_hot / dt_cold)
+        cooler_lmtd_c = _cooler_lmtd(t_target_pipeline)
     else:
         cooler_air_out_c = cooler_air_temp_c
         cooler_lmtd_c = max(0.0, t_cooler_inlet_c - cooler_air_temp_c)
-
-    # Scale standard bay thermal capacity (3.2 MW @ ISO LMTD ~37.86°C) by actual counter-current LMTD
-    cooler_bay_capacity_mw = 3.2 * max(0.20, min(1.60, (cooler_lmtd_c / 37.86) if cooler_lmtd_c > 0 else 1.0))
-    user_cooler_bays = _read_count(inputs, ("cooler_bays_count",), "Hava soğutucu bay sayısı", 16, low=2)
-    if user_cooler_bays:
-        cooler_bays_count = user_cooler_bays
-    else:
-        cooler_bays_count = max(2, min(16, math.ceil(heat_duty_mw / max(0.3, cooler_bay_capacity_mw)))) if heat_duty_mw > 0 else 2
+    cooler_fans_per_bay = 2
 
     rho_cooler_avg = 45.0
     mu_cooler_avg = 1.35e-5
@@ -1905,6 +1929,9 @@ def calculate_station_process_model(
                     "t_out_c": t_target_pipeline,
                     "air_in_c": cooler_air_temp_c,
                     "air_out_c": round(cooler_air_out_c, 2),
+                    "bay_count": cooler_bays_count,
+                    "geometry": {"n_fans": cooler_fans_per_bay},
+                    "ambient_pressure": site_ambient_pressure_pa(inputs) / 1000.0,
                     "auto_size": True,
                 }
             )
@@ -2866,7 +2893,7 @@ def calculate_station_process_model(
                 "parameters": [
                     {"param": "takeoff_point", "label": "Yakıt Gazı Çekiş Noktası", "value": "CFS Çıkışı ↔ Soğutucu Girişi", "unit": "Özel §4.8.5", "source": "fixed_default", "origin_detail": comp_aux["fuel_gas_system"]["takeoff_location"]},
                     {"param": "lhv_kj_kg", "label": "ISO 6976 Alt Isıl Değer (LHV)", "value": comp_aux["fuel_gas_system"]["lhv_kj_kg"], "unit": "kJ/kg", "source": "station_3d_calc", "origin_detail": "Tasarım Sekmesi yakıt gazı kompozisyonu ile ISO 6976:2016 gerçek gaz hesabı"},
-                    {"param": "fuel_per_unit_kgh", "label": "Tren Başına Yakıt Debisi (%100 / %120 Tasarım)", "value": f"{comp_aux['fuel_gas_system']['fuel_per_unit_kgh']} / {comp_aux['fuel_gas_system']['design_fuel_per_unit_kgh']}", "unit": "kg/h", "source": "station_3d_calc", "origin_detail": f"Termal Verim %{comp_aux['fuel_gas_system']['thermal_efficiency_pct']} · Spec 4500 §8.5 (%120 tasarım faktörü)"},
+                    {"param": "fuel_per_unit_kgh", "label": "Tren Başına Yakıt Debisi (%100 / %120 Tasarım)", "value": "Hesaplanamadı" if comp_aux["fuel_gas_system"]["fuel_per_unit_kgh"] is None else f"{comp_aux['fuel_gas_system']['fuel_per_unit_kgh']} / {comp_aux['fuel_gas_system']['design_fuel_per_unit_kgh']}", "unit": "kg/h", "source": "station_3d_calc", "origin_detail": f"Termal Verim %{comp_aux['fuel_gas_system']['thermal_efficiency_pct']} · Spec 4500 §8.5 (%120 tasarım faktörü)"},
                     {"param": "conditioning_spec", "label": "1 µm Seperatör + Eşanjör (1+1)", "value": "99.8% @ 1 µm · 20 ± 5 °C", "unit": "316 SS", "source": "fixed_default", "origin_detail": "Yatay sock seperatör + ≥2 °C blow-flask + 1+1 glikol ısıtıcı + 2×100% regülatör + 2 set yedek filtre"},
                 ],
             },
@@ -2879,7 +2906,7 @@ def calculate_station_process_model(
                     {"param": "inlet_pressure_bar", "label": "Gaz Soğutucu Giriş Basıncı", "value": round(p_out, 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Kompresör Çıkış Basıncı (p_out)"},
                     {"param": "cooler_air_temp_c", "label": "Soğutma Havası Giriş Sıcaklığı", "value": round(cooler_air_temp_c, 1), "unit": "°C", "source": cooler_air_src, "origin_detail": "3D Kullanıcı Girişi (girilmezse Tasarım Sekmesi Ortam Sıcaklığı ambient_temp)"},
                     {"param": "cooler_max_outlet_temp_c", "label": "Maksimum Gaz Çıkış Sıcaklığı Sınırı", "value": round(cooler_max_outlet_temp_c, 1), "unit": "°C", "source": cooler_max_out_src, "origin_detail": "3D Kullanıcı Girişi (girilmezse 45.0 °C default iletim sınırı)"},
-                    {"param": "outlet_temp_c", "label": "Gerçekleşen Gaz Çıkış Sıcaklığı", "value": round(t_target_pipeline, 1), "unit": "°C", "source": "station_3d_calc", "origin_detail": "Maks. gaz çıkış sınırı ile hava sıcaklığı yaklaşım (ΔT_min) kontrolü sonucu"},
+                    {"param": "outlet_temp_c", "label": "Gerçekleşen Gaz Çıkış Sıcaklığı", "value": round(t_target_pipeline, 1), "unit": "°C", "source": "station_3d_calc", "origin_detail": "Bay kapasitesi yetersiz: ulaşılabilen çıkış sıcaklığı" if cooler_capacity_limited else "Maks. gaz çıkış sınırı ile hava sıcaklığı yaklaşım (ΔT_min) kontrolü sonucu"},
                     {"param": "pressure_drop_bar", "label": "Tüp Demeti Basınç Kaybı (ΔP)", "value": dp_cooler, "unit": "bar", "source": "station_3d_calc", "origin_detail": f"API 661 / Spec 5234 Dinamik Tüp Demeti ΔP (v={cooler_bundle_spec['tube_velocity_ms']} m/s · {cooler_bundle_spec['tubes_per_bay']} tüp/bay · 12 BWG)"},
                     {"param": "total_heat_duty_mw", "label": "Toplam Soğutma Isıl Yükü (Q)", "value": heat_duty_mw, "unit": "MW", "source": "station_3d_calc", "origin_detail": "m_dot × (h_giriş − h_çıkış) gerçek EOS entalpi farkı"},
                     {"param": "lmtd_c", "label": "Logaritmik Ortalama Sıcaklık Farkı (LMTD)", "value": round(cooler_lmtd_c, 2), "unit": "°C", "source": "station_3d_calc", "origin_detail": "Gaz (T_in→T_out) ve Hava (T_air,in→T_air,out) karşıt akış LMTD hesabı"},
@@ -3103,8 +3130,9 @@ def calculate_station_process_model(
             },
             "air_coolers": {
                 "bay_count": cooler_bays_count,
-                "fans_per_bay": 2,
-                "total_fans": cooler_bays_count * 2,
+                "fans_per_bay": cooler_fans_per_bay,
+                "total_fans": cooler_bays_count * cooler_fans_per_bay,
+                "capacity_limited": cooler_capacity_limited,
                 "total_heat_duty_mw": heat_duty_mw,
                 "inlet_temp_c": t_cooler_inlet_c,
                 "outlet_temp_c": round(t_target_pipeline, 1),

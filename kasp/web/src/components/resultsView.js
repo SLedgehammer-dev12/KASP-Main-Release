@@ -218,13 +218,13 @@ export function renderResultsView(container) {
       return;
     }
 
-    const activeGasComp = proj.inputs?.gas_comp;
+    const fuelGasComp = Object.keys(proj.inputs?.fuel_gas_comp || {}).length ? proj.inputs.fuel_gas_comp : proj.inputs?.gas_comp;
     const fuelKghToSm3h = (kgh) => {
       const val = Number(kgh) || 0;
       if (val <= 0) return 0;
       const eosStdRho = Number(res.fuel_standard_density_kg_sm3 || res.fuel_gas_properties?.standard_density_kg_sm3 || 0);
       if (eosStdRho > 0) return val / eosStdRho;
-      return convertFlowWithMW(val, "kg/h", "Sm³/h", activeGasComp);
+      return convertFlowWithMW(val, "kg/h", "Sm³/h", fuelGasComp);
     };
     const designWarnings = collectDesignWarnings(proj, res);
     const isInvalidScope = res.analysis_scope === "INVALID" || res.energy_balance_ok === false;
@@ -262,8 +262,10 @@ export function renderResultsView(container) {
     // Fuel Consumption & Properties
     const fuelUnitKgH = Number(res.fuel_unit_kgh || (res.fuel_total_kgh ? res.fuel_total_kgh / numUnits : (res.fuel_gas_flow_kg_h || (res.fuel && res.fuel.mass_flow_kg_h) || 0)));
     const fuelTotalKgH = Number(res.fuel_total_kgh || (fuelUnitKgH * numUnits));
-    const lhv = Number(res.lhv || (res.fuel && res.fuel.lhv_kj_kg) || 47000);
-    const hhv = Number(res.hhv || (res.fuel && res.fuel.hhv_kj_kg) || 52000);
+    const lhv = Number(res.lhv || (res.fuel && res.fuel.lhv_kj_kg) || 0);
+    const hhv = Number(res.hhv || (res.fuel && res.fuel.hhv_kj_kg) || 0);
+    const hasFuel = fuelTotalKgH > 0; // null: the gas is not a fuel, so no consumption or cost figure
+    const fuelText = (text) => (hasFuel ? text : "-");
     const heatRate = Number(
       res.heat_rate ||
         (res.fuel && res.fuel.heat_rate) ||
@@ -579,52 +581,52 @@ export function renderResultsView(container) {
             <tbody>
               <tr>
                 <td><b>Ünite Başına Yakıt Tüketimi (Kütlesel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">${fuelUnitKgH.toFixed(2)}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">${fuelText(fuelUnitKgH.toFixed(2))}</td>
                 <td>kg/h</td>
               </tr>
               <tr>
                 <td><b>Ünite Başına Yakıt Tüketimi (Hacimsel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${fuelUnitSm3H.toFixed(1)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText(fuelUnitSm3H.toFixed(1))}</td>
                 <td>Sm³/h</td>
               </tr>
               <tr>
                 <td><b>İstasyon Toplam Yakıt Tüketimi (Kütlesel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #10b981;">${fuelTotalKgH.toFixed(2)}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #10b981;">${fuelText(fuelTotalKgH.toFixed(2))}</td>
                 <td>kg/h</td>
               </tr>
               <tr>
                 <td><b>İstasyon Toplam Yakıt Tüketimi (Hacimsel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${fuelTotalSm3H.toFixed(1)}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${fuelText(fuelTotalSm3H.toFixed(1))}</td>
                 <td>Sm³/h</td>
               </tr>
               <tr>
                 <td><b>Günlük Doğal Gaz Yakıt Tüketimi</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${((fuelTotalKgH * 24) / 1000).toFixed(2)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText(((fuelTotalKgH * 24) / 1000).toFixed(2))}</td>
                 <td>ton / gün</td>
               </tr>
               <tr>
                 <td><b>Doğal Gaz Alt Isıl Değeri (LHV)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${Math.round(lhv).toLocaleString()}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${lhv > 0 ? Math.round(lhv).toLocaleString() : "-"}</td>
                 <td>kJ/kg</td>
               </tr>
               <tr>
                 <td><b>Doğal Gaz Üst Isıl Değeri (HHV)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${Math.round(hhv).toLocaleString()}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${hhv > 0 ? Math.round(hhv).toLocaleString() : "-"}</td>
                 <td>kJ/kg</td>
               </tr>
               <tr>
                 <td><b>Isı Tüketim Oranı (Heat Rate)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;">${heatRate > 0 ? Math.round(heatRate).toLocaleString() : '10,285'}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;">${heatRate > 0 ? Math.round(heatRate).toLocaleString() : '-'}</td>
                 <td>kJ/kWh</td>
               </tr>
               <tr>
                 <td><b>Tahmini CO₂ Emisyonu (Saatlik)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${(fuelTotalKgH * 2.75).toFixed(1)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText((fuelTotalKgH * 2.75).toFixed(1))}</td>
                 <td>kg CO₂/h</td>
               </tr>
               <tr>
                 <td><b>Tahmini CO₂ Emisyonu (Yıllık @ 8000 saat)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${annualCo2TotalTon.toFixed(0)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText(annualCo2TotalTon.toFixed(0))}</td>
                 <td>ton CO₂ / yıl</td>
               </tr>
               <tr>
@@ -643,26 +645,26 @@ export function renderResultsView(container) {
           <div class="summary-kpi-grid">
             <div class="summary-kpi-card is-info">
               <div class="summary-kpi-title">Tek Ünite Yıllık Yakıt Masrafı</div>
-              <div class="summary-kpi-value">$${(annualFuelCostUnitUsd / 1e6).toFixed(2)}M / yıl</div>
-              <div class="summary-kpi-sub">${(annualFuelUnitSm3 / 1e6).toFixed(2)} M Sm³ yakıt gazı ($0.35/Sm³)</div>
+              <div class="summary-kpi-value">${fuelText(`$${(annualFuelCostUnitUsd / 1e6).toFixed(2)}M / yıl`)}</div>
+              <div class="summary-kpi-sub">${fuelText((annualFuelUnitSm3 / 1e6).toFixed(2))} M Sm³ yakıt gazı ($0.35/Sm³)</div>
             </div>
 
             <div class="summary-kpi-card is-success">
               <div class="summary-kpi-title">İstasyon Yıllık Toplam Yakıt</div>
-              <div class="summary-kpi-value">$${(annualFuelCostTotalUsd / 1e6).toFixed(2)}M / yıl</div>
-              <div class="summary-kpi-sub">${numUnits} Aktif Tren (${(annualFuelTotalSm3 / 1e6).toFixed(2)} M Sm³/yıl)</div>
+              <div class="summary-kpi-value">${fuelText(`$${(annualFuelCostTotalUsd / 1e6).toFixed(2)}M / yıl`)}</div>
+              <div class="summary-kpi-sub">${numUnits} Aktif Tren (${fuelText((annualFuelTotalSm3 / 1e6).toFixed(2))} M Sm³/yıl)</div>
             </div>
 
             <div class="summary-kpi-card is-warning">
               <div class="summary-kpi-title">İstasyon Karbon Vergisi / Bedeli</div>
-              <div class="summary-kpi-value">$${(annualCo2CostTotalUsd / 1e3).toFixed(0)}k / yıl</div>
-              <div class="summary-kpi-sub">${Math.round(annualCo2TotalTon).toLocaleString()} ton CO₂ ($50/ton)</div>
+              <div class="summary-kpi-value">${fuelText(`$${(annualCo2CostTotalUsd / 1e3).toFixed(0)}k / yıl`)}</div>
+              <div class="summary-kpi-sub">${fuelText(Math.round(annualCo2TotalTon).toLocaleString())} ton CO₂ ($50/ton)</div>
             </div>
 
             <div class="summary-kpi-card">
               <div class="summary-kpi-title">10 Yıllık Kümülatif OPEX</div>
-              <div class="summary-kpi-value text-primary">$${(tenYearOpexUsd / 1e6).toFixed(1)}M</div>
-              <div class="summary-kpi-sub">Yakıt + Emisyon Toplamı (${(annualTotalOpexUsd / 1e6).toFixed(2)}M $/yıl)</div>
+              <div class="summary-kpi-value text-primary">${fuelText(`$${(tenYearOpexUsd / 1e6).toFixed(1)}M`)}</div>
+              <div class="summary-kpi-sub">Yakıt + Emisyon Toplamı (${fuelText((annualTotalOpexUsd / 1e6).toFixed(2))}M $/yıl)</div>
             </div>
           </div>
 
@@ -945,10 +947,9 @@ export function renderResultsView(container) {
         u.site_thermal_efficiency_pct || (heatRateVal > 0 ? 360000.0 / heatRateVal : 0)
       );
       const score = Number(u.selection_score || 85.0);
-      const lhvVal = lhv > 0 ? lhv : 47000;
       const hrForOpex = heatRateVal > 0 ? heatRateVal : 10500;
       const couplingKw = powerMotorPerUnitKw > 0 ? powerMotorPerUnitKw : powerUnitKw;
-      const unitFuelKgH = (couplingKw * hrForOpex) / lhvVal;
+      const unitFuelKgH = hasFuel && lhv > 0 ? (couplingKw * hrForOpex) / lhv : 0;
       const annualFuelCost = fuelKghToSm3h(unitFuelKgH) * 8000 * 0.35;
       const annualCo2Cost = ((unitFuelKgH * 2.75 * 8000) / 1000) * 50.0;
       const unitAnnualOpex = annualFuelCost + annualCo2Cost;
@@ -1010,8 +1011,8 @@ export function renderResultsView(container) {
                 : ""
             }
           </td>
-          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;" title="Yakıt: $${(annualFuelCost / 1e6).toFixed(2)}M • Karbon: $${(annualCo2Cost / 1e3).toFixed(0)}k">
-            $${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;" title="${fuelText(`Yakıt: $${(annualFuelCost / 1e6).toFixed(2)}M • Karbon: $${(annualCo2Cost / 1e3).toFixed(0)}k`)}">
+            ${fuelText(`$${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl`)}
           </td>
           <td style="text-align: center;">
             <span class="badge ${statusBadgeClass}" title="Seçim Skoru: ${score.toFixed(1)}/100">
@@ -1118,7 +1119,7 @@ export function renderResultsView(container) {
             <span class="metric-unit">kJ/kWh</span>
           </div>
           <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
-            LHV: <strong>${Math.round(lhv)} kJ/kg</strong> • HHV: ${Math.round(hhv)}
+            LHV: <strong>${lhv > 0 ? Math.round(lhv) : "-"} kJ/kg</strong> • HHV: ${hhv > 0 ? Math.round(hhv) : "-"}
           </div>
         </div>
 
