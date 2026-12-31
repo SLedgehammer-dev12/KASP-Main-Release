@@ -376,7 +376,8 @@ export function computeInputsSignature(inputs) {
   if (!inputs || typeof inputs !== "object") return "";
   const canonical = {};
   Object.keys(inputs)
-    .filter((k) => k !== "project_name")
+    // Station inputs do not change the design result
+    .filter((k) => k !== "project_name" && k !== "station_inputs")
     .sort()
     .forEach((k) => {
       const val = inputs[k];
@@ -450,7 +451,8 @@ export function hydrateProjectSnapshot(snapshot) {
       ? resObj.warnings
       : [];
 
-  projectStore.setState({
+  projectStore.setState((s) => ({
+    projectEpoch: s.projectEpoch + 1,
     inputs: mergedInputs,
     results: resObj,
     selectedUnits: loadedUnits,
@@ -463,13 +465,14 @@ export function hydrateProjectSnapshot(snapshot) {
     isResultsStale: false,
     hasUnsavedChanges: false,
     error: null,
-  });
+  }));
   recalculateGasTotal();
   recalculateLiveMetrics();
   scheduleRecommendationsRefresh(50);
 }
 
 export const projectStore = createStore({
+  projectEpoch: 0, // increases when another or a new project is opened
   inputs: { ...DEFAULT_DESIGN_INPUTS },
   results: null,
   warnings: [],
@@ -510,6 +513,7 @@ export function resetDesignInputs() {
     custom_kij: {},
   };
   projectStore.setState((s) => ({
+    projectEpoch: s.projectEpoch + 1,
     inputs: nextInputs,
     modules: withoutAirCoolerModule(s.modules),
     isResultsStale: deriveStaleState(nextInputs, s),

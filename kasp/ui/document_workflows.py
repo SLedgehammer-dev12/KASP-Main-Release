@@ -68,6 +68,8 @@ class DocumentWorkflowController:
         self.project_manager = project_manager
         self.reportlab_loaded = reportlab_loaded
         self.logger = logging.getLogger(self.__class__.__name__)
+        # Web station inputs of the open project; the desktop has no fields for them but must not lose them
+        self.station_inputs = None
 
     @staticmethod
     def _qt_widgets():
@@ -102,6 +104,7 @@ class DocumentWorkflowController:
         defaults = get_design_input_defaults()
         self.window._populate_ui_from_inputs(defaults)
         self.window.last_design_inputs = defaults
+        self.station_inputs = None
         self.window.last_design_results_raw = {}
         self.window.last_selected_units = []
         self.window.last_perf_inputs = None
@@ -136,6 +139,8 @@ class DocumentWorkflowController:
             inputs = self.window._get_design_inputs()
             if inputs is None:
                 return
+            if self.station_inputs:
+                inputs = {**inputs, "station_inputs": self.station_inputs}
 
             success, message = self.project_manager.save_project(
                 file_path,
@@ -188,6 +193,7 @@ class DocumentWorkflowController:
 
             self.window._populate_ui_from_inputs(inputs)
             self.window.last_design_inputs = inputs
+            self.station_inputs = inputs.get("station_inputs")
             self.window.last_design_results_raw = results or {}
             self.window.last_selected_units = []
             self.window.last_perf_inputs = None

@@ -28,6 +28,14 @@ import {
   invalidateAirCoolerCache,
   escapeHtml,
 } from "../store/projectStore.js";
+import {
+  STATION_FLOW_UNITS,
+  STATION_PRESSURE_UNITS,
+  restoreStationInputs,
+  saveStationInputs,
+  stationProcessSignature,
+  stationProcessValues,
+} from "../store/stationInputs.js";
 import { showToast, uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 import { api } from "../api/client.js";
@@ -39,10 +47,6 @@ import { openEquipmentTeardown } from "./equipmentTeardown.js";
 export { renderStationSvg };
 
 const TEARDOWN_EQUIP_KEYS = new Set(["air_coolers", "cyclones", "cartridge_filters", "turbo_compressors", "anti_surge", "safety_relief"]);
-
-// Same unit menus as the design sidebar so station inputs stay familiar.
-const STATION_FLOW_UNITS = ["kg/s", "Sm³/h", "Nm³/h", "kg/h", "MMSCFD", "MMSCMD"];
-const STATION_PRESSURE_UNITS = ["bar(a)", "bar(g)", "kPa", "psi"];
 
 function stationFlowDisplay(kgs, unit, gasComp) {
   const value = Number(kgs);
@@ -330,24 +334,6 @@ function bindStation2dControls(container, lang, data) {
   }, true);
 }
 
-function stationProcessSignature(inputs) {
-  return JSON.stringify({
-    flow: inputs?.flow ?? inputs?.mass_flow,
-    flow_unit: inputs?.flow_unit,
-    p_in: inputs?.p_in,
-    p_in_unit: inputs?.p_in_unit,
-    p_out: inputs?.p_out,
-    p_out_unit: inputs?.p_out_unit,
-    t_in: inputs?.t_in,
-    t_in_unit: inputs?.t_in_unit,
-    num_units: inputs?.num_units,
-    gas_comp: inputs?.gas_comp,
-    ambient_temp: inputs?.ambient_temp,
-    ambient_pressure: inputs?.ambient_pressure,
-    altitude: inputs?.altitude,
-  });
-}
-
 function normalizeWarningItem(w, prefix = "") {
   let msg = "";
   if (typeof w === "string") msg = w.trim();
@@ -443,71 +429,7 @@ export function renderStationTab(container) {
   let debounceTimer = null;
 
   const projState = projectStore.getState();
-
-  function toKgs(value, unit, gasComp) {
-    const raw = Number(value) || 0;
-    if (raw <= 0) return 0;
-    return convertFlowWithMW(raw, unit || "kg/s", "kg/s", gasComp || projectStore.getState().inputs?.gas_comp);
-  }
-
-  const initFlow = toKgs(
-    projState?.inputs?.flow ?? projState?.inputs?.mass_flow ?? 120.0,
-    projState?.inputs?.flow_unit || "kg/s",
-    projState?.inputs?.gas_comp
-  );
-  const initPin = convertPressureToBarA(projState?.inputs?.p_in ?? 45.0, projState?.inputs?.p_in_unit || "bar(a)", siteAmbientPressureKpa(projState?.inputs)) || 45.0;
-  const initPout = convertPressureToBarA(projState?.inputs?.p_out ?? 75.0, projState?.inputs?.p_out_unit || "bar(a)", siteAmbientPressureKpa(projState?.inputs)) || 75.0;
-  const initTin = convertTempToC(projState?.inputs?.t_in ?? 25.0, projState?.inputs?.t_in_unit || "°C");
-
-  const projectFlowUnit = String(projState?.inputs?.flow_unit || "kg/s");
-  const projectPinUnit = String(projState?.inputs?.p_in_unit || "bar(a)");
-  const projectPoutUnit = String(projState?.inputs?.p_out_unit || "bar(a)");
-  // Station panel shows discharge pressure in bar(g) by default (design keeps bar(a)).
-  const initialPoutUnit =
-    STATION_PRESSURE_UNITS.includes(projectPoutUnit) && projectPoutUnit !== "bar(a)"
-      ? projectPoutUnit
-      : "bar(g)";
-  let stationInputs = {
-    mass_flow: Math.round(Number(initFlow) * 1e6) / 1e6,
-    mass_flow_unit: STATION_FLOW_UNITS.includes(projectFlowUnit) ? projectFlowUnit : "kg/s",
-    p_in: Math.round(Number(initPin) * 10000) / 10000,
-    p_in_unit: STATION_PRESSURE_UNITS.includes(projectPinUnit) ? projectPinUnit : "bar(a)",
-    p_out: Math.round(Number(initPout) * 10000) / 10000,
-    p_out_unit: initialPoutUnit,
-    t_in: Math.round(Number(initTin) * 10) / 10,
-    comp_op_count: Number(projState?.inputs?.num_units || 0),
-    cyclone_op_count: 0,
-    filter_op_count: 0,
-    cooler_bays_count: 0,
-    pipe_material: "API 5L X70",
-    design_factor_F: 0.50,
-    pipe_standard: "BOTAŞ",
-    psl_level: "PSL2",
-    max_velocity_ms: 20.0,
-    suction_equiv_length_m: 120.0,
-    discharge_equiv_length_m: 150.0,
-    common_header_pipe_size: "",
-    cyclone_inlet_pipe_size: "",
-    cyclone_outlet_pipe_size: "",
-    filter_inlet_pipe_size: "",
-    filter_outlet_pipe_size: "",
-    cooler_air_temp_c: "",
-    cooler_max_outlet_temp_c: 45.0,
-    // Safety valve sizing overrides; empty strings let the engine derive values from Design Tab.
-    psv_set_pressure_bar: "",
-    suction_design_pressure_bar: "",
-    discharge_design_pressure_bar: "",
-    psv_overpressure_pct: 10,
-    psv_back_pressure_bar: "",
-    psv_valve_type: "conventional",
-    psv_count: 2,
-    psv_duty_count: 1,
-    esd_count: 2,
-    esd_duty_count: 1,
-    bdv_depressurization_time_min: 15,
-    esd_hp_volume_m3: 50.0,
-    esd_lp_volume_m3: 40.0,
-  };
+  let stationInputs = restoreStationInputs(projState.inputs);
 
   let last3dState = null;
   function abort2dControls() {
@@ -538,12 +460,14 @@ export function renderStationTab(container) {
 
   async function fetchStationData() {
     isLoading = true;
+    saveStationInputs(stationInputs);
     if (!stationData) {
       render();
     } else {
       setStationBusyState(true);
     }
     const proj = projectStore.getState();
+    const projectChanged = () => projectStore.getState().projectEpoch !== proj.projectEpoch;
     fetchError = "";
     try {
       const mergedInputs = {
@@ -581,6 +505,7 @@ export function renderStationTab(container) {
         ambient_pressure: proj.inputs?.ambient_pressure ?? 101.325,
         altitude: proj.inputs?.altitude ?? 0,
       };
+      delete mergedInputs.station_inputs;
       if (stationInputs.cooler_air_temp_c !== "" && stationInputs.cooler_air_temp_c != null && Number.isFinite(Number(stationInputs.cooler_air_temp_c))) {
         mergedInputs.cooler_air_temp_c = Number(stationInputs.cooler_air_temp_c);
       } else {
@@ -626,15 +551,18 @@ export function renderStationTab(container) {
       const cachedAirCooler = projectStore.getState().modules?.air_cooler?.results;
       if (cachedAirCooler) mergedInputs.air_cooler_design = cachedAirCooler;
 
-      stationData = await api.post("/api/v1/calculations/station", {
+      const calculated = await api.post("/api/v1/calculations/station", {
         inputs: mergedInputs,
         design_results: proj.isResultsStale ? null : proj.results,
       });
+      if (projectChanged()) return; // belongs to the project that was open before
+      stationData = calculated;
       if (cachedAirCooler && !stationData?.equipment_sizing?.air_coolers?.detailed_design) {
         invalidateAirCoolerCache(); // sized for another cooler, must not reach reports either
       }
       setStationData(stationData);
     } catch (err) {
+      if (projectChanged()) return;
       console.error("Station data fetch error:", err);
       fetchError = err.message || "-";
       // Reports and saved projects must not carry a station calculated from other inputs.
@@ -644,10 +572,12 @@ export function renderStationTab(container) {
       isLoading = false;
       setStationBusyState(false);
       render();
+      if (projectChanged()) triggerLiveUpdateDebounced();
     }
   }
 
   function triggerLiveUpdateDebounced() {
+    saveStationInputs(stationInputs);
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       fetchStationData();
@@ -662,23 +592,33 @@ export function renderStationTab(container) {
     poly_eff: projState?.inputs?.poly_eff,
   });
   let lastProcessSig = stationProcessSignature(projState?.inputs || {});
-  let lastDesignFlowUnit = projectFlowUnit;
-  let lastDesignPinUnit = projectPinUnit;
-  let lastDesignPoutUnit = projectPoutUnit;
+  let lastDesignFlowUnit = String(projState.inputs.flow_unit || "kg/s");
+  let lastDesignPinUnit = String(projState.inputs.p_in_unit || "bar(a)");
+  let lastDesignPoutUnit = String(projState.inputs.p_out_unit || "bar(a)");
+  let lastEpoch = projState.projectEpoch;
+
+  function openProjectInputs(state) {
+    const inp = state.inputs;
+    lastEpoch = state.projectEpoch;
+    stationInputs = restoreStationInputs(inp);
+    lastProcessSig = stationProcessSignature(inp);
+    lastDesignFlowUnit = String(inp.flow_unit || "kg/s");
+    lastDesignPinUnit = String(inp.p_in_unit || "bar(a)");
+    lastDesignPoutUnit = String(inp.p_out_unit || "bar(a)");
+    stationData = state.stationData || null;
+    fetchError = "";
+    selectedEquip = null;
+    render();
+  }
 
   function syncStationInputsFromDesign(sourceInputs = projectStore.getState()?.inputs) {
     const inp = sourceInputs || {};
     lastProcessSig = stationProcessSignature(inp);
-    const rawF = Number(inp.flow ?? inp.mass_flow ?? 0);
-    const fKgs = Math.round(toKgs(rawF, inp.flow_unit || "kg/s", inp.gas_comp) * 1e6) / 1e6;
-    const pin = Math.round(convertPressureToBarA(inp.p_in || 0, inp.p_in_unit || "bar(a)", siteAmbientPressureKpa(inp)) * 10000) / 10000;
-    const pout = Math.round(convertPressureToBarA(inp.p_out || 0, inp.p_out_unit || "bar(a)", siteAmbientPressureKpa(inp)) * 10000) / 10000;
-    const tin = Math.round(convertTempToC(inp.t_in ?? 25.0, inp.t_in_unit || "°C") * 10) / 10;
-
-    if (fKgs > 0) stationInputs.mass_flow = fKgs;
-    if (pin > 0) stationInputs.p_in = pin;
-    if (pout > 0) stationInputs.p_out = pout;
-    if (Number.isFinite(tin)) stationInputs.t_in = tin;
+    const { mass_flow, p_in, p_out, t_in } = stationProcessValues(inp);
+    if (mass_flow > 0) stationInputs.mass_flow = mass_flow;
+    if (Number(inp.p_in) > 0) stationInputs.p_in = p_in;
+    if (Number(inp.p_out) > 0) stationInputs.p_out = p_out;
+    if (Number.isFinite(t_in)) stationInputs.t_in = t_in;
 
     // Follow design unit changes, but do not overwrite a local unit choice
     // when only design values change.
@@ -706,6 +646,11 @@ export function renderStationTab(container) {
 
   const unsubscribeStore = projectStore.subscribe(() => {
     const s = projectStore.getState();
+    if (s.projectEpoch !== lastEpoch) {
+      openProjectInputs(s);
+      if (!isLoading) triggerLiveUpdateDebounced(); // a running request starts the new one when it ends
+      return;
+    }
     if (s?.inputs && !isLoading) {
       let changed = false;
 
@@ -2645,7 +2590,7 @@ function renderPipeSizingTable(piping) {
     const stress = spec4500.stress_b313_b318 || {};
     const ac = spec4500.acoustic_pulsation || {};
     const aiv = spec4500.aiv_screening;
-    const aivOk = !(aiv?.mitigation_notes || []).length;
+    const aivOk = !!aiv?.compliant;
     const overallOk = !!spec4500.overall_compliant;
     const empS = sPipe.empirical_dp_bar || {};
     const empDHot = dPipe.empirical_hot_dp_bar || {};
@@ -2735,10 +2680,10 @@ function renderPipeSizingTable(piping) {
               <span style="color: ${badgeColor(aivOk)};">${escapeHtml(aiv.risk_level || "-")}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
-              ${Number(aiv.max_pwl_db ?? 0).toFixed(1)} dB <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ &lt; 165 dB</span>
+              ${Number(aiv.max_pwl_db ?? 0).toFixed(1)} dB <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ &lt; ${Number(aiv.limit_db ?? 165)} dB</span>
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              ${(aiv.cases || []).map((c) => `${escapeHtml(c.tag)}: ${Number(c.mass_flow_kgs).toFixed(1)} kg/s, ${Number(c.pwl_db).toFixed(1)} dB`).join(" • ")}
+              ${(aiv.cases || []).map((c) => `${escapeHtml(c.tag)}: ${Number(c.mass_flow_kgs).toFixed(1)} kg/s, ${Number(c.pwl_db).toFixed(1)} dB`).join(" • ")}<br/>${escapeHtml(t("station_aiv_recycle_note", lang))}${aivOk ? "" : ` ${escapeHtml(t("station_aiv_remedy", lang))}`}
             </div>
           </div>` : ""}
         </div>
