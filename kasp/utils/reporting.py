@@ -5,6 +5,7 @@ import sys
 import io
 import math
 from html import escape
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from release_metadata import APP_VERSION
 
 try:
@@ -21,6 +22,13 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _used_ambient_pressure_kpa(inputs):
+    """The pressure the calculation uses: at altitude the sea-level default is not it."""
+    entered = _safe_float(inputs.get('ambient_pressure', inputs.get('ambient_press')), 101.325)
+    altitude = _safe_float(inputs.get('altitude'), 0.0)
+    return site_ambient_pressure_pa({'ambient_pressure': entered, 'altitude': altitude}) / 1000.0
 
 
 def _safe_float(value, default=0.0):
@@ -198,8 +206,8 @@ class ReportGenerator:
                 or '—'
             )
             amb_temp_val = _safe_float(inputs.get('ambient_temp', inputs.get('t_amb')), 15.0)
-            amb_p_val = _safe_float(inputs.get('ambient_pressure', inputs.get('ambient_press')), 101.325)
-            amb_p_unit = 'kPa' if amb_p_val <= 200.0 else 'mbar'
+            amb_p_val = _used_ambient_pressure_kpa(inputs)
+            amb_p_unit = 'kPa'
 
             project_data = [
                 [_L("Parametre", "Parameter"), _L("Değer", "Value"), _L("Birim", "Unit")],
@@ -869,7 +877,7 @@ class ReportGenerator:
                 [_L("Orifis Yükü", "Orifice Loading"), f"%{_fmt(psv.get('Orifice_Loading_Pct') or psv.get('orifice_loading_pct'), 1)}"],
                 [_L("Akış Tipi", "Flow Type"), str(psv.get('Flow_Type') or psv.get('flow_type') or '-')],
                 [_L("Tahliye Çıkışı", "Vent Outlet"), f"{_fmt(psv.get('vent_exit_velocity_ms'), 0)} m/s, {_fmt(psv.get('vent_outlet_pressure_bar'), 1)} bar(a)" + (_L(", boğulmuş", ", choked") if psv.get('vent_exit_choked') else "")],
-                [_L("Standart", "Standard"), str((module.get('provenance') or {}).get('standard') if isinstance(module, dict) else '-')],
+                [_L("Standart", "Standard"), str((module.get('provenance') or {}).get('standard') or psv.get('standard') or '-')],
             ])
 
         module = modules.get("api5l", {}) if isinstance(modules, dict) else {}
@@ -1016,8 +1024,8 @@ class ReportGenerator:
             
             # 1. TEST KOŞULLARI
             story.append(Paragraph("1. TEST KOŞULLARI", styles['Heading2']))
-            amb_p_val = _safe_float(inputs.get('ambient_pressure', inputs.get('ambient_press')), 101.325)
-            amb_p_unit = 'kPa' if amb_p_val <= 200.0 else 'mbar'
+            amb_p_val = _used_ambient_pressure_kpa(inputs)
+            amb_p_unit = 'kPa'
             unit_name = inputs.get('unit_name', inputs.get('project_name', 'Performans Testi'))
             fuel_flow_val = inputs.get('fuel_flow', results.get('fuel_cons_kg_h', 0.0))
             if fuel_flow_val is None:

@@ -746,7 +746,8 @@ def test_sub_atmospheric_suction_is_calculated_at_its_own_pressure():
     assert lines["comp_suction_header"]["pressure_bar"] == pytest.approx(p_inlet, abs=0.02)
     # 0.65 bar(a), 293 K: 0.428 kg/m3
     assert lines["suction_header"]["gas_density_kgm3"] == pytest.approx(0.428, abs=0.01)
-    assert station["station_summary"]["jt_cooling_screening"]["asv_recycle"]["p_out_bar"] == pytest.approx(p_inlet, abs=0.02)
+    # 0.128 K/bar over 4.5 bar
+    assert station["station_summary"]["jt_cooling_screening"]["asv_recycle"]["jt_delta_t_c"] == pytest.approx(-0.58, abs=0.03)
     # There is nothing to vent to the atmosphere from a section below it
     assert any("ESD-LP-SUCTION" in w and "atmosfer" in w for w in station["warnings"])
 
@@ -773,3 +774,37 @@ def test_the_line_network_keeps_a_low_pressure(p_in_bar):
     else:
         with pytest.raises(ValueError, match="sıfırdan büyük"):
             size()
+
+
+# Final wave, small items: one finding is one line in the warning list
+def test_a_wet_suction_is_reported_once_with_a_reused_design():
+    rich = {"METHANE": 70, "ETHANE": 12, "PROPANE": 9, "BUTANE": 4, "PENTANE": 2, "HEXANE": 1, "NITROGEN": 1, "CARBONDIOXIDE": 1}
+    case = {**BASE, "p_in": 30.0, "p_out": 60.0, "t_in": 10.0, "gas_comp": rich, "eos_method": "pr"}
+    warnings = calculate_station_process_model(case, execute_design_calculation(case))["warnings"]
+    wet = [w for w in warnings if "Kompresör emişi" in w]
+    assert len(wet) == 1
+    assert "29.6 bar(a)" in wet[0]  # the pressure the station calculates with
+
+
+def test_an_unusable_fuel_is_reported_once():
+    case = {
+        **BASE, "p_in": 16.0, "p_out": 40.0, "num_units": 1,
+        "gas_comp": {"CARBONDIOXIDE": 95.0, "METHANE": 3.0, "NITROGEN": 2.0},
+    }
+    warnings = calculate_station_process_model(case)["warnings"]
+    assert sum("Yakıt tüketimi hesaplanmadı" in w for w in warnings) == 1
+
+
+def test_pdf_names_the_psv_standard_and_the_pressure_used(tmp_path):
+    from pypdf import PdfReader
+
+    from kasp.core.thermo import ThermoEngine
+    from kasp.utils.reporting import ReportGenerator
+
+    inputs = {**BASE, "altitude": 1500.0}
+    results = {**execute_design_calculation(inputs), "station_data": calculate_station_process_model(inputs)}
+    path = tmp_path / "design.pdf"
+    ReportGenerator(str(path), ThermoEngine()).generate_design_report(inputs, results, [])
+    pdf = " ".join(" ".join(page.extract_text() for page in PdfReader(str(path)).pages).split())
+    assert "Standart None" not in pdf and "Standart API 520" in pdf
+    assert "Ortam Basıncı 84.56 kPa" in pdf

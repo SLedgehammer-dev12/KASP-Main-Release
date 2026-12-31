@@ -14,6 +14,7 @@ Implements rigorous process engineering sizing for natural gas compressor statio
 
 import logging
 import math
+import re
 from bisect import bisect_left
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
@@ -287,6 +288,11 @@ def _piping_dp_param(station_piping: Dict[str, Any], side: str) -> Dict[str, Any
 def _piping_dp_text(station_piping: Dict[str, Any], side: str) -> str:
     param = _piping_dp_param(station_piping, side)
     return f"{param['value']} {param['unit']}".strip()
+
+
+def _without_state(message: str) -> str:
+    """Warning text without its pressures, temperatures and liquid share, to recognise the same finding."""
+    return re.sub(r"-?\d+(\.\d+)?(?= bar| °C| sıvı)", "", message)
 
 
 def _pressure_after(p_bar: float, dp_bar: float, where: str) -> float:
@@ -1731,9 +1737,10 @@ def calculate_station_process_model(
                     design_flow_per_unit = mass_flow_kgs / comp_op_count
                     solved_at_compressor_inlet = True
                 driver_power_per_unit_kw = _first_number(live_thermo_res.get("power_motor_per_unit_kw"))
-                for w_msg in (live_thermo_res.get("warnings") or []):
-                    if w_msg:
-                        thermo_warnings.append(str(w_msg))
+                live_warnings = [str(w) for w in live_thermo_res.get("warnings") or [] if w]
+                # The same finding at the station inlet pressure gives way to the one at the compressor inlet
+                found_live = {_without_state(w) for w in live_warnings}
+                thermo_warnings = [w for w in thermo_warnings if _without_state(w) not in found_live] + live_warnings
         except Exception as exc:
             logger.warning("Station live ThermoEngine fallback triggered: %s", exc)
             thermo_warnings.append(
@@ -2790,7 +2797,8 @@ def calculate_station_process_model(
     _add_warnings("Termodinamik", thermo_warnings)
     _add_warnings("MFS Siklon", mfs_sizing["design_warnings"])
     _add_warnings("CFS Kartuş Filtre", cfs_sizing["design_warnings"])
-    _add_warnings("Turbo-Kompresör & Yardımcılar", comp_aux["design_warnings"])
+    # The compressor calculation already reports an unusable fuel
+    _add_warnings("Turbo-Kompresör & Yardımcılar", [w for w in comp_aux["design_warnings"] if w not in thermo_warnings])
     _add_warnings("ASV", asv_warnings)
     _add_warnings("PCV", pcv_warnings)
     _add_warnings("TCV", tcv_warnings)
