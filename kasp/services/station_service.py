@@ -289,6 +289,17 @@ def _piping_dp_text(station_piping: Dict[str, Any], side: str) -> str:
     return f"{param['value']} {param['unit']}".strip()
 
 
+def _pressure_after(p_bar: float, dp_bar: float, where: str) -> float:
+    """Pressure behind an equipment loss [bar(a)]; a loss that uses up the pressure is an error, not a lower limit."""
+    value = round(p_bar - dp_bar, 2)
+    if value <= 0.0:
+        raise ValueError(
+            f"{where} basınç kalmıyor: giriş {p_bar:.2f} bar(a), kayıp {dp_bar:.2f} bar. "
+            "Çalışan ekipman sayısını artırın veya giriş basıncını yükseltin."
+        )
+    return value
+
+
 def _blowdown_flow_kgs(volume_m3: float, p0_bar: float, p_atm_bar: float, tau_min: float, rho_kgm3: float) -> float:
     """Initial mass flow that brings the section to near atmospheric pressure in `tau_min` minutes."""
     p_atm = max(0.35, float(p_atm_bar))
@@ -328,6 +339,11 @@ def _size_esd_blowdown_section(
         duty = max(1, int(duty_count or 1))
         vol_m3 = max(0.5, float(piping_volume_m3))
         p_atm_val = max(0.35, float(p_atm_bar))
+        if float(upstream_pressure_bar) <= p_atm_val:
+            return None, [
+                f"{path}: bölüm basıncı ({float(upstream_pressure_bar):.2f} bar(a)) atmosfer basıncının "
+                f"({p_atm_val:.2f} bar(a)) üzerinde değil; atmosfere boşaltma vanası boyutlandırılmadı."
+            ]
         p0_val = max(p_atm_val + 0.20, float(upstream_pressure_bar))
         tau_min = max(1.0, float(depressurization_time_min))
 
@@ -429,7 +445,7 @@ def _size_mfs_cyclone_group(
     unit_capacity_pct = round(100.0 / cyclone_op_count, 1)
     unit_design_capacity_kgs = round(flow_per_cyclone, 2)
 
-    rho_safe = max(1.0, float(rho_in_kgm3))
+    rho_safe = max(0.05, float(rho_in_kgm3))
     q_act_m3s = flow_per_cyclone / rho_safe
 
     # Vessel barrel ID sized from actual volumetric flux (always > 508 mm for ASME VIII > 20" manway)
@@ -549,7 +565,7 @@ def _size_cfs_filter_group(
     unit_capacity_pct = round(100.0 / filter_op_count, 1)
     unit_design_capacity_kgs = round(flow_per_filter, 2)
 
-    rho_safe = max(1.0, float(rho_cfs_in_kgm3))
+    rho_safe = max(0.05, float(rho_cfs_in_kgm3))
     q_act_m3s = flow_per_filter / rho_safe
 
     # Horizontal coalescing vessel ID & length sized dynamically from actual volumetric flow
@@ -886,7 +902,7 @@ def _estimate_cooler_bundle_and_specs(
     """Compute Fin-Fan tube-bundle gas ΔP (Darcy-Haaland) and Spec 5234 / 4500 §5.14 / Özel §4.8.4 data."""
     bays = max(2, int(cooler_bays_count))
     flow_per_bay = max(0.1, float(mass_flow_kgs) / bays)
-    rho_safe = max(1.0, float(rho_gas_kgm3))
+    rho_safe = max(0.05, float(rho_gas_kgm3))
     mu_safe = max(5e-6, float(mu_gas_pas))
 
     # Spec 5234 App. D / API 661 standard finned tube geometry (1" OD = 25.4 mm, 12 BWG = 2.77 mm wall)
@@ -1479,7 +1495,7 @@ def calculate_station_process_model(
         if gas_obj is None:
             return None
         try:
-            p_pa = max(0.5e5, float(p_bar_val) * 1e5)
+            p_pa = float(p_bar_val) * 1e5
             t_k = max(120.0, min(800.0, float(t_c_val) + 273.15))
             return solver.get_properties(p_pa, t_k, gas_obj, eos_key)
         except Exception:
@@ -1513,17 +1529,17 @@ def calculate_station_process_model(
     cyclone_total_count = mfs_sizing["installed_count"]
     flow_per_cyclone = mfs_sizing["flow_per_unit_kgs"]
     dp_cyclone = mfs_sizing["pressure_drop_bar"]
-    p_post_cyclone = round(max(0.5, p_in - dp_cyclone), 2)
+    p_post_cyclone = _pressure_after(p_in, dp_cyclone, "Siklon çıkışında")
 
     # 3. Dynamic CFS Cartridge Coalescing Filter Sizing (PFD 4000 2+1 %50, Spec 5210 & Özel §4.8.2)
-    rho_cfs_in = max(1.0, rho_mfs_in * (p_post_cyclone / max(0.5, p_in)))
+    rho_cfs_in = rho_mfs_in * (p_post_cyclone / p_in)
     user_filter_op = _read_count(inputs, ("filter_op_count", "filters_count"), "Çalışan filtre sayısı", 12)
     cfs_sizing = _size_cfs_filter_group(mass_flow_kgs, rho_cfs_in, ambient_temp_c, user_filter_op)
     filter_op_count = cfs_sizing["operating_count"]
     filter_total_count = cfs_sizing["installed_count"]
     flow_per_filter = cfs_sizing["flow_per_unit_kgs"]
     dp_filter = cfs_sizing["clean_dp_bar"]
-    p_comp_inlet = round(max(0.5, p_post_cyclone - dp_filter), 2)
+    p_comp_inlet = _pressure_after(p_post_cyclone, dp_filter, "Kompresör girişinde")
 
     # 4. Dynamic Turbo-Compressor Train Sizing & Real ThermoEngine Coupling
     dr = design_results or {}
@@ -1560,8 +1576,6 @@ def calculate_station_process_model(
     )
 
     design_t_discharge = _first_number(dr.get("t_out_c"), dr.get("t_out"), summ.get("t_out"), summ.get("t2"))
-    if design_t_discharge is not None and design_t_discharge > 200.0:
-        design_t_discharge -= 273.15
 
     design_head = _first_number(
         dr.get("head_kj_kg"),
@@ -1598,7 +1612,7 @@ def calculate_station_process_model(
         else None
     )
 
-    pr_safe_pre = max(1.001, p_out / max(0.5, p_in))
+    pr_safe_pre = max(1.001, p_out / p_in)
     k_pre = (
         float(inlet_state.k)
         if (inlet_state is not None and getattr(inlet_state, "k", 0) and math.isfinite(inlet_state.k) and inlet_state.k > 1.01)
@@ -1661,7 +1675,7 @@ def calculate_station_process_model(
 
         try:
             live_calc_inputs = {
-                "p_in": max(1.0, p_comp_inlet),
+                "p_in": p_comp_inlet,
                 "p_in_unit": "bar(a)",
                 "p_out": p_out,
                 "p_out_unit": "bar(a)",
@@ -1706,8 +1720,6 @@ def calculate_station_process_model(
                 if design_eff is None or design_eff <= 0:
                     design_eff = live_eff_val
                 live_tout = _first_number(live_thermo_res.get("t_out_c"), live_thermo_res.get("t_out"))
-                if live_tout is not None and live_tout > 200.0:
-                    live_tout -= 273.15
                 if live_tout is not None:
                     design_t_discharge = live_tout
                 live_p_unit = _first_number(
@@ -1731,7 +1743,7 @@ def calculate_station_process_model(
                 f"Kompresör hesabı seçilen yöntemle yapılamadı; güç ve sıcaklık yaklaşık formülle bulundu ({exc})."
             )
 
-    pr_safe = max(1.001, p_out / max(0.5, p_in))
+    pr_safe = max(1.001, p_out / p_in)
 
     if design_eff and design_eff > 0:
         polytropic_eff = round(design_eff, 2)
@@ -1816,8 +1828,8 @@ def calculate_station_process_model(
         try:
             from kasp.integrations.control_valve.adapter import ControlValveAdapter
 
-            p_in_val = max(0.5, float(p_in_bar))
-            p_out_val = max(0.1, float(p_out_bar))
+            p_in_val = float(p_in_bar)
+            p_out_val = float(p_out_bar)
             if p_in_val <= p_out_val:
                 return None, [
                     f"Vana boyutlandırılmadı: çıkış basıncı ({p_out_val:.2f} bar(a)) giriş basıncından "
@@ -1870,7 +1882,7 @@ def calculate_station_process_model(
     else:
         t_target_pipeline = min(round(cooler_max_outlet_temp_c, 1), t_cooler_inlet_c)
 
-    p_cooler_out = round(max(0.5, p_out - 0.40), 2)  # nominal ΔP for the duty; the bundle ΔP follows from it
+    p_cooler_out = round(p_out - 0.40, 2)  # nominal ΔP for the duty; the bundle ΔP follows from it
     user_cooler_bays = _read_count(
         inputs, ("cooler_bays_count",), "Hava soğutucu bay sayısı", _COOLER_MAX_BAYS, low=2
     )
@@ -2168,7 +2180,7 @@ def calculate_station_process_model(
     dp_cooler = cooler_bundle_spec["dp_cooler_bar"]
     _, cooled_phase_warning = check_single_phase_gas(
         "Gaz soğutucu çıkışı",
-        max(0.5, p_out - dp_cooler) * 1e5,
+        _pressure_after(p_out, dp_cooler, "Gaz soğutucu çıkışında") * 1e5,
         t_target_pipeline + 273.15,
         gas_comp,
         cooled_state,
@@ -2212,7 +2224,7 @@ def calculate_station_process_model(
             f"Fin-Fan gaz tarafı basınç kaybı ({dp_cooler:.3f} bar, ön kontrol), Spec 5234 / API 661 tavsiye edilen "
             f"{cooler_bundle_spec['allowable_dp_bar']:.2f} bar sınırını aşıyor; {advice}"
         )
-    p_post_cooler = round(max(0.5, p_out - dp_cooler), 2)
+    p_post_cooler = _pressure_after(p_out, dp_cooler, "Gaz soğutucu çıkışında")
 
     tcv_sizing, tcv_warnings = _size_control_valve(
         "TCV", mass_flow_kgs * 0.35, p_out, p_post_cooler, t_cooler_inlet_c
@@ -2639,15 +2651,15 @@ def calculate_station_process_model(
         try:
             from kasp.core.vle import calculate_isenthalpic_jt_flash
             asv_jt = calculate_isenthalpic_jt_flash(
-                p_in_pa=max(1.0, p_out) * 1e5,
+                p_in_pa=p_out * 1e5,
                 t_in_k=max(120.0, float(t_cooler_inlet_c) + 273.15),
-                p_out_pa=max(1.0, p_comp_inlet) * 1e5,
+                p_out_pa=p_comp_inlet * 1e5,
                 gas_obj=gas_obj,
                 thermo_solver=solver,
                 eos=eos_key,
             )
             bdv_jt = calculate_isenthalpic_jt_flash(
-                p_in_pa=max(1.0, p_out) * 1e5,
+                p_in_pa=p_out * 1e5,
                 t_in_k=max(120.0, float(t_target_pipeline) + 273.15),
                 p_out_pa=2.0e5,
                 gas_obj=gas_obj,

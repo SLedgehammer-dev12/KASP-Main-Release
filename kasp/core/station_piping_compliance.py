@@ -88,7 +88,7 @@ def compute_empirical_dp_crosscheck(
 
     def _dp_from_f(f_darcy: float) -> float:
         delta_p2 = max(0.0, f_darcy * geom_factor)
-        p2_sq = max(STD_PRESS_PA ** 2, (p1_pa ** 2) - delta_p2)
+        p2_sq = max(min(STD_PRESS_PA, 0.5 * p1_pa) ** 2, (p1_pa ** 2) - delta_p2)
         p2_pa = math.sqrt(p2_sq)
         return round(max(0.0, (p1_pa - p2_pa) / 1e5), 4)
 
@@ -654,7 +654,7 @@ def evaluate_station_piping_compliance(
         gas_mw=gas_mw,
         eos_state_fn=eos_state_fn,
     )
-    p_cold_start = max(1.01325, float(p_cooled_bar or (p_out_bar - float(dp_cooler_bar or 0.0))))
+    p_cold_start = float(p_cooled_bar or (p_out_bar - float(dp_cooler_bar or 0.0)))
     disch_cold_hyd = calculate_compressible_pipe_dp(
         mass_flow_kgs=mass_flow_kgs,
         p_in_bar=p_cold_start,

@@ -719,3 +719,57 @@ def test_station_inputs_survive_api_export_import_and_desktop_save(tmp_path, mon
     controller.new_project()
     controller.save_project()
     assert "station_inputs" not in json.loads(desktop_file.read_text(encoding="utf-8"))["inputs"]
+
+
+# Final wave 2: a suction below 1 bar(a) was raised to 1 bar(a) without a word
+LOW_SUCTION = {
+    "p_in": 0.65, "p_in_unit": "bar(a)", "p_out": 5.0, "p_out_unit": "bar(a)", "t_in": 20.0, "t_in_unit": "°C",
+    "flow": 5.0, "flow_unit": "kg/s", "poly_eff": 80.0, "mech_eff": 98.0, "therm_eff": 35.0,
+    "num_units": 1, "num_stages": 1, "eos_model": "pr", "gas_comp": {"METHANE": 100.0},
+    "calc_method": "Metot 6: Schultz 3-Üslü Gerçek Gaz",
+}
+
+
+def test_sub_atmospheric_suction_is_calculated_at_its_own_pressure():
+    station = calculate_station_process_model(LOW_SUCTION)
+    p_inlet = next(n["pressure_bar"] for n in station["nodes"] if n["id"] == "N04_FILTER_OUTLET")
+    assert 0.0 < p_inlet < 0.65
+    design = execute_design_calculation({**LOW_SUCTION, "p_in": p_inlet, "eos_method": "pr", "method": LOW_SUCTION["calc_method"]})
+    assert station["station_summary"]["total_power_kw"] == pytest.approx(design["power_shaft_total_kw"], rel=2e-3)
+
+    # 257 °C is above 200, which the station took for kelvin and turned into the inlet temperature
+    assert node(station, 5)["temp_c"] == pytest.approx(design["t_out"], abs=0.1)
+    assert design["t_out"] > 200.0
+
+    lines = station["station_piping"]["lines"]
+    assert lines["suction_header"]["pressure_bar"] == 0.65
+    assert lines["comp_suction_header"]["pressure_bar"] == pytest.approx(p_inlet, abs=0.02)
+    # 0.65 bar(a), 293 K: 0.428 kg/m3
+    assert lines["suction_header"]["gas_density_kgm3"] == pytest.approx(0.428, abs=0.01)
+    assert station["station_summary"]["jt_cooling_screening"]["asv_recycle"]["p_out_bar"] == pytest.approx(p_inlet, abs=0.02)
+    # There is nothing to vent to the atmosphere from a section below it
+    assert any("ESD-LP-SUCTION" in w and "atmosfer" in w for w in station["warnings"])
+
+
+def test_a_suction_that_the_filters_use_up_is_an_error():
+    case = {**LOW_SUCTION, "p_in": 0.5, "flow": 200.0, "cyclone_op_count": 1, "filter_op_count": 1}
+    with pytest.raises(ValueError, match="basınç kalmıyor"):
+        calculate_station_process_model(case)
+    response = client.post("/api/v1/calculations/station", json={"inputs": case})
+    assert response.status_code == 422
+    assert "basınç kalmıyor" in response.text
+
+
+@pytest.mark.parametrize("p_in_bar", [0.65, 0.0])
+def test_the_line_network_keeps_a_low_pressure(p_in_bar):
+    def size():
+        return PipeSizingService.size_station_network(
+            mass_flow_kgs=5.0, p_in_bar=p_in_bar, p_out_bar=5.0, t_in_c=20.0, t_discharge_c=95.0, t_cooled_c=45.0,
+            comp_op_count=1, cyclone_op_count=2, filter_op_count=2, cooler_bays_count=2,
+        )
+
+    if p_in_bar > 0:
+        assert size()["lines"]["mainline_inlet"]["pressure_bar"] == p_in_bar
+    else:
+        with pytest.raises(ValueError, match="sıfırdan büyük"):
+            size()

@@ -118,7 +118,7 @@ class PipeSizingService:
         except (TypeError, ValueError):
             mass_flow_kgs = 50.0
         try:
-            p_in_bar = max(1.0, float(p_in_bar))
+            p_in_bar = float(p_in_bar)
         except (TypeError, ValueError):
             p_in_bar = 25.0
         try:
@@ -173,7 +173,7 @@ class PipeSizingService:
             if key not in state_cache:
                 try:
                     t_k = max(100.0, min(800.0, float(t_c_val) + 273.15))
-                    p_pa = max(1.0e5, float(p_bar_val) * 1e5)
+                    p_pa = float(p_bar_val) * 1e5
                     st = solver.get_properties(p_pa, t_k, gas_obj, eos_key)
                     rho_val = float(st.density) if st.density and math.isfinite(st.density) and st.density > 0 else None
                     z_val = float(st.Z) if st.Z and math.isfinite(st.Z) and st.Z > 0 else None
@@ -282,7 +282,7 @@ class PipeSizingService:
 
         # Sizing 16 key process lines with explicit hierarchy & battery-limit boundaries
         lines: Dict[str, Dict[str, Any]] = {}
-        p_cooled = max(1.0, round(p_out_bar - dp_clr, 2))
+        p_cooled = round(p_out_bar - dp_clr, 2)
 
         # 1. Mainline Transmission Inlet (Before station inlet pig trap)
         lines["mainline_inlet"] = {
@@ -350,7 +350,7 @@ class PipeSizingService:
         }
 
         # 3b. Cyclone Separator Outlet Branches (MFS top outlets -> MFS collector / CFS inlet tie at p_cfs)
-        p_cfs = max(1.0, round(p_in_bar - dp_cyc, 2))
+        p_cfs = round(p_in_bar - dp_cyc, 2)
         lines["cyclone_outlet_branch"] = {
             "tag": "L-103A",
             "name": "Siklon Seperatör Çıkış Borulaması (MFS Çıkış / CFS Ara Bağlantı)",
@@ -407,7 +407,7 @@ class PipeSizingService:
         }
 
         # 4b. Cartridge Filter Outlet Branches (CFS outlet nozzles & collector -> Station Suction Header at p_comp_in)
-        p_comp_in = max(1.0, round(p_cfs - dp_flt, 2))
+        p_comp_in = round(p_cfs - dp_flt, 2)
         lines["filter_outlet_branch"] = {
             "tag": "L-104A",
             "name": "Kartuş Filtre Çıkış Borulaması (CFS Çıkış Branşmanı)",
