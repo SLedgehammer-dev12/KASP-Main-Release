@@ -465,7 +465,7 @@ def test_layer_diagram_style_stays_inside_the_diagram():
     from kasp.ui.diagram_svg import generate_3layer_diagram_svg
 
     style = generate_3layer_diagram_svg({}).split("<style>")[1].split("</style>")[0]
-    assert all(rule.strip().startswith(".kasp-layers ") for rule in style.strip().splitlines())
+    assert all(rule.strip().startswith(".kasp-architecture ") for rule in style.strip().splitlines())
 
 
 STATION_STORE = """
