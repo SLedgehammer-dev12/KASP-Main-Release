@@ -16,7 +16,7 @@ import datetime
 # Alt Bileşenler (V4.4 Modular Architecture)
 from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.contracts import design_range_errors
-from kasp.core.properties import ThermodynamicSolver, ignored_kij_warning
+from kasp.core.properties import THERMO_DATA_LOCK, ThermodynamicSolver, ignored_kij_warning
 from kasp.core.aerodynamics import CompressorAerodynamics
 from kasp.core.selection import TurbineSelector
 from kasp.core.performance_corrections import (
@@ -412,7 +412,8 @@ class ThermoEngine:
                     elif chem_name == "Isopentane": chem_name = "Isopentane"
                     elif chem_name == "Isobutane": chem_name = "Isobutane"
                     
-                    chem = Chemical(chem_name)
+                    with THERMO_DATA_LOCK:
+                        chem = Chemical(chem_name)
                     if chem.Hc:
                         hhv_kj_kg = abs(chem.Hc) / 1000.0
                         

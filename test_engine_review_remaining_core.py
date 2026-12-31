@@ -1,6 +1,9 @@
 """Engine review, remaining core, API and desktop items (findings 47, 48, 49, 52 and low items)."""
 
+import json
 import math
+import subprocess
+import sys
 
 import CoolProp.CoolProp as CP
 import pytest
@@ -360,3 +363,40 @@ def test_new_desktop_texts_are_translated():
         i18n.set_language(before)
     for text in translated:
         assert not set(text) & set("ğışİŞĞ"), text
+
+
+# --- First PR/SRK calculations of a process, in several threads at once -------------------
+
+# `chemicals` marks its tables as loaded before they are: the other thread failed and the engine changed the EOS.
+FIRST_CALCULATIONS = """
+import json, sys, threading
+from kasp.core.thermo import ThermoEngine
+
+SOURCES = ["kasp", "thermo"] * 4
+start, results = threading.Barrier(len(SOURCES)), []
+
+def run(index, source):
+    engine = ThermoEngine()
+    start.wait()
+    result = engine.calculate_design_performance({
+        "p_in": 40, "p_in_unit": "bar(a)", "t_in": 20, "t_in_unit": "°C", "p_out": 80, "p_out_unit": "bar(a)",
+        "flow": 50, "flow_unit": "kg/s", "poly_eff": 80, "gas_comp": {"METHANE": 90, "ETHANE": 6, "CARBONDIOXIDE": 4},
+        "eos_method": "pr" if index % 4 < 2 else "srk", "method": "Metot 1: Ortalama Özellikler", "lhv_source": source,
+    })
+    results.append([index, result["effective_eos"], result["fallback_used"], result["lhv"]])
+
+threads = [threading.Thread(target=run, args=item) for item in enumerate(SOURCES)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+print("RESULTS" + json.dumps(sorted(results)))
+"""
+
+
+def test_first_calculations_in_several_threads_keep_the_chosen_eos():
+    run = subprocess.run([sys.executable, "-c", FIRST_CALCULATIONS], capture_output=True, text=True, timeout=120)
+    lines = [line for line in run.stdout.splitlines() if line.startswith("RESULTS")]
+    assert lines, run.stderr[-2000:]
+    results = json.loads(lines[0][len("RESULTS"):])
+    assert [row[1:3] for row in results] == [["pr", False], ["pr", False], ["srk", False], ["srk", False]] * 2
+    for source in (0, 1):
+        assert len({row[3] for row in results if row[0] % 2 == source}) == 1

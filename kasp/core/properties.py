@@ -47,6 +47,10 @@ except Exception as _ccp_err:  # noqa: BLE001 - eksik veri dosyası vb. tüm hat
 
 logger = logging.getLogger(__name__)
 
+# chemicals, tablolarını ilk kullanımda yükler ve daha bitmeden "yüklendi" der; aynı anda gelen ikinci
+# iş parçacığı NameError alır ve EOS değişirdi. Kilit bütün motorlar için ortaktır.
+THERMO_DATA_LOCK = threading.Lock()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PR/SRK ikili etkileşim katsayıları (kij) — literatür derlemesi.
@@ -813,8 +817,8 @@ class ThermodynamicSolver:
         pkg_key = tuple(ids)
         with self._as_lock:
             if pkg_key not in self._package_cache:
-                constants, properties = ChemicalConstantsPackage.from_IDs(ids)
-                self._package_cache[pkg_key] = (constants, properties)
+                with THERMO_DATA_LOCK:
+                    self._package_cache[pkg_key] = ChemicalConstantsPackage.from_IDs(ids)
             return self._package_cache[pkg_key]
 
     def _get_coolprop_abstract_state(self, mixture_string: str):
