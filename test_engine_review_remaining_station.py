@@ -324,11 +324,15 @@ def test_wall_result_does_not_depend_on_earlier_requests():
 # --- Carried item (i): control valve without a pressure drop -------------------------------------------
 
 def test_control_valve_without_pressure_drop_is_not_sized_with_an_invented_outlet(monkeypatch):
-    import kasp.services.station_service as svc
+    from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
 
-    real = svc._estimate_cooler_bundle_and_specs
-    monkeypatch.setattr(svc, "_estimate_cooler_bundle_and_specs",
-                        lambda **kw: {**real(**kw), "dp_cooler_bar": 0.0})
+    real = AirCoolerAdapter.calculate
+
+    def without_pressure_drop(self, *args):
+        rating = real(self, *args)
+        return {**rating, "results": {**rating["results"], "gas_pressure_drop_bar": 0.0}}
+
+    monkeypatch.setattr(AirCoolerAdapter, "calculate", without_pressure_drop)
     result = station()
     assert result["equipment_sizing"]["air_coolers"]["cooler_bypass_valve_sizing"] is None
     assert any(w.startswith("TCV") and "boyutlandırılmadı" in w for w in result["warnings"])
