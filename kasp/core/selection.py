@@ -175,6 +175,18 @@ class TurbineSelector:
                 "sınırı üzerinde; güç, eğrinin son değeri ortam basınç oranıyla azaltılarak tahmin edildi. "
                 "Üretici verisiyle doğrulayın."
             )
+        elif alt_points:
+            # Gaz türbini gücü yaklaşık ortam basıncıyla orantılıdır; düşüşün yarısını bile göstermeyen eğri şüphelidir
+            loss = 1.0 - TurbineSelector._site_pressure_ratio(p_amb, alt)
+            factor = TurbineSelector._interpolate_curve(
+                alt_points, corr_data["altitude_correction"].get("power_factor"), site_alt
+            )
+            if loss > 0.02 and factor is not None and 1.0 - factor < 0.5 * loss:
+                warnings.append(
+                    f"Türbin rakım eğrisi {site_alt:.0f} m için gücü yalnız %{(1.0 - factor) * 100.0:.1f} azaltıyor; "
+                    f"ortam basıncı %{loss * 100.0:.1f} düşük. Güç olduğundan yüksek görünebilir; "
+                    "katalog kaydındaki eğriyi üretici verisiyle doğrulayın."
+                )
         return warnings
 
     @staticmethod

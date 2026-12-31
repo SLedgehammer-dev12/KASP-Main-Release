@@ -366,3 +366,20 @@ def test_f68_mechanical_loss_is_counted_once(engine, design):
     assert fraction["motor_power_kw"] == pytest.approx(result["motor_power_kw"])
     with pytest.raises(ValueError, match="Mekanik verim"):
         evaluate_field_performance(_field(design, mech_eff=0), design, engine=engine)
+
+
+# --- Final wave: an edited row keeps the published flat altitude curve ----------------------------
+
+@pytest.mark.parametrize("site, count", [
+    ({"alt": 1500.0}, 1), ({"p_amb": 84.556}, 1), ({"alt": 0.0}, 0), ({"alt": 3500.0}, 1),
+])
+def test_flat_altitude_curve_is_reported_once(site, count):
+    turbine = {"performance_correction_data": _shipped_faulty_curves()}
+    warnings = TurbineSelector._curve_range_warnings(15.0, site.get("p_amb"), site.get("alt", 0.0), turbine)
+    assert len(warnings) == count, warnings
+    assert all("rakım eğrisi" in w for w in warnings)
+
+
+def test_a_realistic_altitude_curve_is_not_reported():
+    curve = {**_shipped_faulty_curves(), "altitude_correction": {"points": [0, 1000, 2000], "power_factor": [1.0, 0.9, 0.8]}}
+    assert TurbineSelector._curve_range_warnings(15.0, None, 1500.0, {"performance_correction_data": curve}) == []
