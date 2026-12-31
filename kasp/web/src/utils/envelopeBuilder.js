@@ -1,8 +1,10 @@
 /**
- * Client-side API 617 / ASME PTC-10 Operating Envelope & Anti-Surge Curve Builder.
- * Mirrors chart_data_builder.build_operating_envelope_data so switching selected
- * turbine units updates both KPI tables and Plotly charts instantaneously.
+ * Client-side operating envelope illustration.
+ * Mirrors chart_data_builder.build_operating_envelope_data. No compressor map is entered
+ * anywhere, so the curves are examples and no surge or choke margin is given.
  */
+
+import { t } from "../i18n/locales.js";
 
 const SPEEDS = [
   { ratio: 1.05, label: "105% N (MCS / Maksimum Sürekli)", color: "#0369a1", width: 2 },
@@ -19,7 +21,7 @@ export function getTurbineUnitKey(unit) {
   return `${mfr}::${model}`;
 }
 
-export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = null) {
+export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = null, lang = "tr") {
   const baseOp = baseEnvelope?.operating_point || {};
   const res = results || {};
 
@@ -42,53 +44,16 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
   const activeUnit = unit && typeof unit === "object" ? unit : null;
   const turbineModel = activeUnit
     ? String(activeUnit.model || activeUnit.name || "Gaz Türbini")
-    : String(baseOp.turbine_model || "Standart Sürücü");
+    : String(baseOp.turbine_model || "—");
   const turbineMfr = activeUnit
     ? String(activeUnit.manufacturer || "")
     : String(baseOp.turbine_manufacturer || "");
 
-  let surgeRatio = 0.68;
-  let chokeRatio = 1.34;
-  let basis = "parametric";
-
-  if (activeUnit) {
-    let sfAcmh = Number(activeUnit.surge_flow_acmh || 0);
-    let swAcmh = Number(activeUnit.stonewall_flow_acmh || 0);
-    if (!(sfAcmh > 0) && Number(activeUnit.surge_flow_kgs || 0) > 0 && rhoIn > 0) {
-      sfAcmh = (Number(activeUnit.surge_flow_kgs) / rhoIn) * 3600.0;
-    }
-    if (!(swAcmh > 0) && Number(activeUnit.stonewall_flow_kgs || 0) > 0 && rhoIn > 0) {
-      swAcmh = (Number(activeUnit.stonewall_flow_kgs) / rhoIn) * 3600.0;
-    }
-    if (!(sfAcmh > 0) && activeUnit.surge_margin_pct !== null && activeUnit.surge_margin_pct !== undefined) {
-      const smRaw = Number(activeUnit.surge_margin_pct);
-      if (Number.isFinite(smRaw) && smRaw > -90) {
-        sfAcmh = qAcmh / (1.0 + smRaw / 100.0);
-      }
-    }
-    if (!(swAcmh > 0) && activeUnit.stonewall_margin_pct !== null && activeUnit.stonewall_margin_pct !== undefined) {
-      const swRaw = Number(activeUnit.stonewall_margin_pct);
-      if (Number.isFinite(swRaw) && swRaw > -90) {
-        swAcmh = qAcmh * (1.0 + swRaw / 100.0);
-      }
-    }
-
-    if (sfAcmh > 0 && swAcmh > sfAcmh && qAcmh > 0) {
-      const candSr = sfAcmh / qAcmh;
-      const candCr = swAcmh / qAcmh;
-      if (candSr >= 0.05 && candSr <= 1.50 && candCr > candSr + 0.10) {
-        surgeRatio = candSr;
-        chokeRatio = candCr;
-        basis = "oem";
-      }
-    }
-  }
-
+  const surgeRatio = 0.68;
+  const chokeRatio = 1.34;
   const traces = [];
   const surgeQ = [];
   const surgeH = [];
-  const asclQ = [];
-  const asclH = [];
   const chokeQ = [];
   const chokeH = [];
 
@@ -101,7 +66,7 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
       qCurve.push(Math.round((qSurgeS + (qChokeS - qSurgeS) * (i / 24.0)) * 10) / 10);
     }
 
-    const hShutoff = 1.18 * headKj * (s * s);
+    const hShutoff = 1.0964 * headKj * (s * s); // the 100 % curve passes through the operating point
     const hDrop = 0.36 * headKj * (s * s);
     const span = Math.max(1.0, qChokeS - qSurgeS);
     const hCurve = qCurve.map((q) => {
@@ -120,8 +85,6 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
 
     surgeQ.push(qSurgeS);
     surgeH.push(hCurve[0]);
-    asclQ.push(Math.round(qSurgeS * 1.10 * 10) / 10);
-    asclH.push(hCurve[0]);
     chokeQ.push(qChokeS);
     chokeH.push(hCurve[hCurve.length - 1]);
   }
@@ -130,39 +93,24 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
     x: surgeQ,
     y: surgeH,
     mode: "lines+markers",
-    name: "Surge Sınır Hattı (SLL - Dalgalanma Sınırı)",
+    name: t("envelope_example_surge", lang),
     line: { color: "#ef4444", width: 3, dash: "solid" },
     marker: { size: 6, color: "#ef4444", symbol: "diamond" },
-    hovertemplate: "<b>SURGE SINIR HATTI (SLL)</b><br>Kritik Minimum Debi: %{x:,.0f} ACMH<br>Head: %{y:.2f} kJ/kg<extra></extra>",
-  });
-
-  traces.push({
-    x: asclQ,
-    y: asclH,
-    mode: "lines",
-    name: "Anti-Surge Kontrol Hattı (ASCL - +%10 Marj)",
-    line: { color: "#f59e0b", width: 2.5, dash: "dash" },
-    hovertemplate: "<b>ANTİ-SURGE KONTROL HATTI (ASCL)</b><br>Vana Modülasyon Başlangıcı: %{x:,.0f} ACMH<br>Head: %{y:.2f} kJ/kg<extra></extra>",
+    hoverinfo: "skip",
   });
 
   traces.push({
     x: chokeQ,
     y: chokeH,
     mode: "lines+markers",
-    name: "Boğulma / Choke Hattı (Stonewall Sınırı)",
+    name: t("envelope_example_choke", lang),
     line: { color: "#8b5cf6", width: 2, dash: "dot" },
     marker: { size: 5, color: "#8b5cf6", symbol: "circle" },
-    hovertemplate: "<b>BOĞULMA HATTI (STONEWALL)</b><br>Maksimum Boğulma Debisi: %{x:,.0f} ACMH<br>Head: %{y:.2f} kJ/kg<extra></extra>",
+    hoverinfo: "skip",
   });
 
-  const surgeFlowAcmh = Math.round(surgeRatio * qAcmh * 10) / 10;
-  const asclFlowAcmh = Math.round(surgeFlowAcmh * 1.10 * 10) / 10;
-  const stonewallFlowAcmh = Math.round(chokeRatio * qAcmh * 10) / 10;
-  const surgeMarginPct = Math.round((((qAcmh - surgeRatio * qAcmh) / (surgeRatio * qAcmh)) * 100.0) * 10) / 10;
-  const chokeMarginPct = Math.round((((chokeRatio * qAcmh - qAcmh) / qAcmh) * 100.0) * 10) / 10;
   const opQ = Math.round(qAcmh * 10) / 10;
   const opHead = Math.round(headKj * 100) / 100;
-  const isSafe = surgeMarginPct >= 10.0 && chokeMarginPct >= 5.0;
 
   traces.push({
     x: [opQ],
@@ -171,10 +119,10 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
     name: "Mevcut Çalışma Noktası (Tasarım)",
     text: ["Çalışma Noktası"],
     textposition: "top right",
-    textfont: { color: isSafe ? "#10b981" : "#ef4444", size: 11, family: "Inter, sans-serif" },
+    textfont: { color: "#10b981", size: 11, family: "Inter, sans-serif" },
     marker: {
       size: 14,
-      color: isSafe ? "#10b981" : "#ef4444",
+      color: "#10b981",
       symbol: "circle",
       line: { color: "#FFFFFF", width: 2.5 },
     },
@@ -182,36 +130,29 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
       "<b>ÇALIŞMA NOKTASI (TASARIM)</b><br>" +
       `Debi: ${opQ.toLocaleString("tr-TR", { maximumFractionDigits: 1 })} ACMH<br>` +
       `Head: ${opHead.toFixed(2)} kJ/kg (PR=${pr.toFixed(2)})<br>` +
-      `Surge Emniyet Marjı: ${surgeMarginPct >= 0 ? "+" : ""}%${surgeMarginPct.toFixed(1)}<br>` +
-      `Choke Marjı: ${chokeMarginPct >= 0 ? "+" : ""}%${chokeMarginPct.toFixed(1)}<br>` +
       `Sürücü Türbin: ${turbineMfr ? `${turbineMfr} ` : ""}${turbineModel}<extra></extra>`,
   });
 
   return {
-    title: baseEnvelope?.title || "Kompresör Aerodinamik Çalışma Zarfı & Anti-Surge Haritası (API 617)",
+    title: t("envelope_example_title", lang),
     x_label: baseEnvelope?.x_label || "Giriş Hacimsel Debisi Q [m³/h - ACMH]",
     y_label: baseEnvelope?.y_label || "Politropik Head H [kJ/kg]",
     operating_point: {
       q_acmh: opQ,
       head_kj_kg: opHead,
       pr: Math.round(pr * 100) / 100,
-      surge_margin_pct: surgeMarginPct,
-      choke_margin_pct: chokeMarginPct,
-      surge_flow_acmh: surgeFlowAcmh,
-      ascl_flow_acmh: asclFlowAcmh,
-      stonewall_flow_acmh: stonewallFlowAcmh,
-      basis,
-      status: isSafe
-        ? "Güvenli Çalışma Bölgesi (API 617 Uyumlu)"
-        : "Zarf Sınır İhlali / Riskli Bölge (API 617)",
+      surge_margin_pct: null,
+      choke_margin_pct: null,
+      basis: "illustration",
+      status: t("envelope_no_map", lang),
       turbine_model: turbineModel,
       turbine_manufacturer: turbineMfr,
       num_units: numUnits,
     },
     data: traces,
-    layout: baseEnvelope?.layout || {
+    layout: {
       title: {
-        text: "<b>Kompresör Çalışma Zarfı & Anti-Surge Haritası</b> (API 617 / ASME PTC 10)",
+        text: `<b>${t("envelope_example_title", lang)}</b>`,
         font: { size: 13 },
         x: 0.05,
       },
@@ -220,5 +161,22 @@ export function buildUnitOperatingEnvelope(baseEnvelope, unit = null, results = 
       legend: { orientation: "h", yanchor: "bottom", y: 1.02, xanchor: "right", x: 1, font: { size: 9 } },
       hovermode: "closest",
     },
+  };
+}
+
+/** Saved projects can hold charts with invented turbines (no turbine fitted) or a surge axis. */
+export function currentDerateChart(chart, units) {
+  if (!chart || (units || []).length > 0) return chart;
+  return { ...chart, data: (chart.data || []).slice(-1) };
+}
+
+export function currentRadarChart(chart) {
+  const surge = (chart?.categories || []).indexOf("Surge Marjı");
+  if (surge < 0) return chart;
+  const drop = (list) => list.filter((_, i) => i !== surge);
+  return {
+    ...chart,
+    categories: drop(chart.categories),
+    series: (chart.series || []).map((s) => ({ ...s, values: drop(s.values || []) })),
   };
 }

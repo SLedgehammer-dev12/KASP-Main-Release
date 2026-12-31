@@ -975,7 +975,7 @@ class GraphGenerator:
             canvas = _new_canvas(8, 6)
             ax = canvas.fig.add_subplot(111, polar=True)
 
-            categories = ["Güç Uygunluğu", "Isıl Verim", "Surge Marjı", "Stonewall", "Tip Skoru"]
+            categories = ["Güç Uygunluğu", "Isıl Verim", "Tip Skoru"]
             N = len(categories)
             angles = np.linspace(0, 2 * np.pi, N, endpoint=False).tolist()
             angles += angles[:1]
@@ -1010,26 +1010,8 @@ class GraphGenerator:
                     ),
                 )
 
-                sm_raw = getattr(unit, "surge_margin_percent", None)
-                if sm_raw is None:
-                    surge = 60.0
-                else:
-                    sm = max(0.0, float(sm_raw))
-                    if sm >= 20.0:
-                        surge = 100.0
-                    elif sm >= 10.0:
-                        surge = 80.0 + (sm - 10.0) * 2.0
-                    elif sm > 0:
-                        surge = sm * 8.0
-                    else:
-                        surge = 0.0
-
-                stm_raw = getattr(unit, "stonewall_margin_percent", None)
-                stm = float(stm_raw) if stm_raw is not None else 10.0
-                stonewall = min(100.0, max(0.0, stm * 5.0))
-
                 type_score = float(EngineSettings.TURBINE_TYPE_SCORES.get(getattr(unit, "type_str", ""), 65))
-                values = [power, hr, surge, stonewall, type_score]
+                values = [power, hr, type_score]
                 values += values[:1]
                 color = colors_line[i % len(colors_line)]
                 label = f"{unit.manufacturer} {unit.model}"[:25]

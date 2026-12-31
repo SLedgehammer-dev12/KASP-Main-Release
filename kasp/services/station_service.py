@@ -283,8 +283,6 @@ def _size_esd_blowdown_section(
     mw_g_mol: float,
     composition: Dict[str, Any],
     eos_model: str,
-    allowable_dp_bar: float,
-    valve_type: str,
     duty_count: int = 1,
 ) -> tuple[Optional[Dict[str, Any]], List[str]]:
     """Size an ESD / BDV depressurization valve bank from user piping volume & Design Tab atmospheric P/T.
@@ -354,7 +352,6 @@ def _size_esd_blowdown_section(
         return (
             {
                 "path": path,
-                "valve_type": valve_type,
                 "duty_count": duty,
                 "piping_volume_m3": round(vol_m3, 2),
                 "upstream_pressure_bar": round(p0_val, 2),
@@ -368,7 +365,6 @@ def _size_esd_blowdown_section(
                 "flow_per_valve_kgs": round(flow_per_valve, 4),
                 "line_size_in": round(float(line_size_in), 2),
                 "line_dn_mm": round(line_dn_mm, 1),
-                "allowable_dp_bar": round(float(allowable_dp_bar), 3),
                 "required_cv": round(required_cv_per_valve, 4),
                 "required_cv_total": round(required_cv_total, 4),
                 "calculated_dn_mm": round(calculated_dn, 1) if calculated_dn > 0 else None,
@@ -462,6 +458,8 @@ def _size_mfs_cyclone_group(
         "actual_vol_flow_m3s_per_unit": round(q_act_m3s, 3),
         "pressure_drop_bar": dp_cyclone_bar,
         "clean_dp_mbar": round(dp_cyclone_bar * 1000.0, 1),
+        # Below the tube limit the count follows from a chosen tube velocity, so ΔP is that choice, not a result
+        "pressure_drop_assumed": raw_tubes <= internal_cyclone_elements,
         "max_clean_dp_bar": max_clean_dp_bar,
         "dirty_alarm_dp_bar": dirty_alarm_dp_bar,
         "vessel_diameter_mm": vessel_diameter_mm,
@@ -974,6 +972,9 @@ def _size_station_utilities_and_relief(
     return {
         "power_gas": {
             "design_pressure_bar": pg_design_bar,
+            "design_pressure_basis": (
+                "%110 MAOP" if p_maop_g > 75.0 else "varsayım: en az 75 bar(g) MAOP × %110"
+            ),
             "takeoff": "Ana hat çift blok vana baypas hattından çekvalfli çift bağlantı (4500 §7.1)",
             "methanol_dehydrator": {
                 "included": True,
@@ -1437,6 +1438,13 @@ def calculate_station_process_model(
             return None
 
     inlet_state = _safe_eos_state(p_in, t_in)
+    effective_eos = eos_key
+    if inlet_state is None:
+        effective_eos = "ideal_gas"
+    elif inlet_state.raw_props.get("fallback"):
+        effective_eos = str(inlet_state.raw_props.get("fallback_to") or "ideal_gas")
+    if effective_eos != eos_key:
+        input_warnings.append(f"İstenen EOS '{eos_key}' kullanılamadı; hesaplama '{effective_eos}' ile yapıldı.")
     std_state = _safe_eos_state(1.01325, 15.0)
 
     if std_state is not None and std_state.density and math.isfinite(std_state.density) and std_state.density > 0:
@@ -2256,10 +2264,6 @@ def calculate_station_process_model(
     cooler_nozzle_class = _flange_label(p_lines["cooler_bay_inlet_header"]["flange_class"])
     pig_receiver_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {receiver_class}"
     pig_launcher_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {launcher_class}"
-    esd_allowable_dp_bar = _read_number(inputs, "esd_allowable_dp_bar", 0.5, "ESD izin verilen basınç kaybı (bar)", 0.05)
-    esd_valve_type = str(inputs.get("esd_valve_type") or "full_bore_ball").strip().lower()
-    if esd_valve_type not in ("full_bore_ball", "ball", "butterfly", "gate"):
-        raise ValueError(f"Bilinmeyen ESD vana tipi: {esd_valve_type}")
     esd_count = _read_count(inputs, ("esd_count",), "ESD/BDV vana adedi", 6, zero_is_auto=False) or 2
     esd_duty_count = _read_count(inputs, ("esd_duty_count",), "Eşzamanlı ESD/BDV adedi", esd_count, zero_is_auto=False) or 1
     esd_suction_line_in = _line_size_in("suction_header", float(mainline_nps))
@@ -2284,8 +2288,6 @@ def calculate_station_process_model(
         mw_g_mol=mw,
         composition=gas_comp,
         eos_model=eos_key,
-        allowable_dp_bar=esd_allowable_dp_bar,
-        valve_type=esd_valve_type,
         duty_count=esd_duty_count,
     )
     esd_discharge, esd_discharge_warnings = _size_esd_blowdown_section(
@@ -2301,8 +2303,6 @@ def calculate_station_process_model(
         mw_g_mol=mw,
         composition=gas_comp,
         eos_model=eos_key,
-        allowable_dp_bar=esd_allowable_dp_bar,
-        valve_type=esd_valve_type,
         duty_count=esd_duty_count,
     )
     esd_warnings = list(esd_suction_warnings) + list(esd_discharge_warnings)
@@ -2348,8 +2348,6 @@ def calculate_station_process_model(
         {"key": "esd_count", "label": "ESD/BDV vana adedi (toplam)", "value": esd_count, "source": "user" if _has_explicit_value(inputs, "esd_count") else "derived"},
         {"key": "esd_duty_count", "label": "Eşzamanlı aktif ESD/BDV adedi", "value": esd_duty_count, "source": "user" if _has_explicit_value(inputs, "esd_duty_count") else "derived"},
         {"key": "bdv_depressurization_time_min", "label": "Hedef boşaltma süresi (dk)", "value": bdv_depressurization_time_min, "source": "user" if _has_explicit_value(inputs, "bdv_depressurization_time_min") else "derived"},
-        {"key": "esd_allowable_dp_bar", "label": "Hat ESD izin verilen basınç kaybı (bar)", "value": esd_allowable_dp_bar, "source": "user" if _has_explicit_value(inputs, "esd_allowable_dp_bar") else "derived"},
-        {"key": "esd_valve_type", "label": "ESD vana tipi", "value": esd_valve_type, "source": "user" if _has_explicit_value(inputs, "esd_valve_type") else "derived"},
         {"key": "esd_suction_line_size_in", "label": "Emiş ESD hat çapı (inç)", "value": esd_suction_line_in, "source": "calculated"},
         {"key": "esd_discharge_line_size_in", "label": "Basma ESD hat çapı (inç)", "value": esd_discharge_line_in, "source": "calculated"},
     ]
@@ -2737,21 +2735,6 @@ def calculate_station_process_model(
             },
         },
         "coupling_checks": {
-            "compressor_outlet_equals_cooler_inlet": {
-                "verified": bool(
-                    abs(nodes_by_id["N05_COMPRESSOR_DISCHARGE"]["temp_c"] - t_cooler_inlet_c) < 0.05
-                    and abs(nodes_by_id["N06_DISCHARGE_HEADER"]["temp_c"] - t_cooler_inlet_c) < 0.05
-                    and abs(p_lines["unit_discharge_header"]["temp_c"] - t_cooler_inlet_c) < 0.05
-                ),
-                "compressor_outlet_temp_c": nodes_by_id["N05_COMPRESSOR_DISCHARGE"]["temp_c"],
-                "unit_discharge_header_temp_c": p_lines["unit_discharge_header"]["temp_c"],
-                "cooler_inlet_temp_c": t_cooler_inlet_c,
-                "summary_tr": (
-                    f"Kompresör çıkış sıcaklığı ({t_cooler_inlet_c:.1f} °C) doğrudan Unit Discharge Header "
-                    f"({p_lines['unit_discharge_header']['temp_c']:.1f} °C) ve Gaz Soğutucu giriş sıcaklığı "
-                    f"({t_cooler_inlet_c:.1f} °C) olarak alınmaktadır."
-                ),
-            },
             "headers_equalized_to_max_nps": {
                 "verified": len(common_hdr_nps_set) == 1,
                 "mode": hdr_rule.get("mode", "auto"),
@@ -2767,39 +2750,6 @@ def calculate_station_process_model(
                     else f"Ekipman bağlantı borulaması hariç tüm header hesapları içindeki en büyük çap ({common_hdr_nps}, "
                     f"belirleyici: {gov_hdr_key}) Station Suction, Unit Suction, Unit Discharge ve Station Discharge "
                     f"header'larına ortak olarak atanmıştır (v_max = {max_velocity_ms:.1f} m/s)."
-                ),
-            },
-            "esd_uses_design_atm_and_volumes": {
-                "verified": bool(
-                    esd_discharge is not None
-                    and esd_suction is not None
-                    and abs(esd_discharge["upstream_pressure_bar"] - round(p_out, 2)) < 0.05
-                    and abs(esd_suction["upstream_pressure_bar"] - round(p_in, 2)) < 0.05
-                    and abs(esd_auto_inputs["p_atm_bar"] - round(p_atm_bar, 5)) < 1e-4
-                    and abs(esd_auto_inputs["ambient_temp_c"] - round(ambient_temp_c, 2)) < 0.05
-                ),
-                "hp_pressure_bar": round(p_out, 2),
-                "hp_volume_m3": round(esd_hp_volume_m3, 2),
-                "lp_pressure_bar": round(p_in, 2),
-                "lp_volume_m3": round(esd_lp_volume_m3, 2),
-                "p_atm_bar": round(p_atm_bar, 5),
-                "ambient_temp_c": round(ambient_temp_c, 2),
-                "summary_tr": (
-                    f"ESD/BDV hesabı YB={p_out:.2f} bar(a) ({esd_hp_volume_m3:.1f} m³), DB={p_in:.2f} bar(a) "
-                    f"({esd_lp_volume_m3:.1f} m³), Tasarım Sekmesi P_atm={p_atm_bar:.4f} bar(a) ve T_atm={ambient_temp_c:.1f} °C ile doğrulandı."
-                ),
-            },
-            "psv_uses_design_atm_and_temp": {
-                "verified": bool(
-                    abs(psv_auto_inputs["p_atm_bar"] - round(p_atm_bar, 5)) < 1e-4
-                    and abs(psv_auto_inputs["ambient_temp_c"] - round(ambient_temp_c, 2)) < 0.05
-                ),
-                "p_atm_bar": round(p_atm_bar, 5),
-                "ambient_temp_c": round(ambient_temp_c, 2),
-                "psv_back_pressure_bar": round(psv_back_pressure_bar, 5),
-                "summary_tr": (
-                    f"PSV hesabı Tasarım Sekmesi atmosferik basıncı P_atm={p_atm_bar:.4f} bar(a) ({ambient_pressure_kpa:.2f} kPa) "
-                    f"ve ortam sıcaklığı T_atm={ambient_temp_c:.1f} °C ile doğrulandı."
                 ),
             },
             "spec_4500_piping_compliance": {
@@ -2834,7 +2784,7 @@ def calculate_station_process_model(
                     {"param": "inlet_pressure_bar", "label": "Giriş Basıncı", "value": round(p_in, 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi p_in"},
                     {"param": "unit_cap_cyclone_kgs", "label": "Birim Siklon Tasarım Kapasitesi", "value": mfs_sizing["unit_design_capacity_kgs"], "unit": "kg/s", "source": "station_3d_calc", "origin_detail": f"Dinamik boyutlandırma: Toplam Debi / N = %{mfs_sizing['unit_capacity_pct']} ünite yükü ({cyclone_op_count} çalışan + 1 yedek)"},
                     {"param": "operating_count", "label": "Çalışan Siklon Sayısı (N)", "value": cyclone_op_count, "unit": "adet", "source": cyc_cnt_src, "origin_detail": "PFD 4000 & Özel §4.8.2 (2+1 %50) veya 3D Kullanıcı Seçimi (+1 Yedek)"},
-                    {"param": "pressure_drop_bar", "label": "Siklon Temiz Basınç Kaybı (ΔP)", "value": dp_cyclone, "unit": "bar", "source": "station_3d_calc", "origin_detail": f"Çoklu siklon tüp hızı ΔP (Spec 5260: temiz ≤ 400 mbar, kirli alarm 700 mbar)"},
+                    {"param": "pressure_drop_bar", "label": "Siklon Temiz Basınç Kaybı (ΔP)", "value": dp_cyclone, "unit": "bar", "source": "fixed_default" if mfs_sizing["pressure_drop_assumed"] else "station_3d_calc", "origin_detail": "Varsayım: seçilen tüp hızına karşılık gelen ΔP; tüp sayısı bu hıza göre belirlenir" if mfs_sizing["pressure_drop_assumed"] else "Tüp sayısı sınırda; gerçek tüp hızından hesaplanan ΔP"},
                     {"param": "efficiency_spec", "label": "Ayırma Hassasiyeti & Mekanik", "value": f"≥ 8 µm %100 · ≥ 4 µm %90 · {mfs_sizing['corrosion_allowance_mm']} mm CA", "unit": "ASME VIII", "source": "fixed_default", "origin_detail": "Spec 4-NGTL 0-GN-P-002-5260 Attachment-I (Spherical Fixed Head, SS iç cıvata)"},
                     {"param": "heat_tracing_min_c", "label": "Blow-Flask & Heat Tracing", "value": mfs_sizing["heat_tracing"]["min_temp_c"], "unit": "°C min", "source": "fixed_default", "origin_detail": f"Spec 4500 §5.2 yatay blow-flask ({mfs_sizing['blow_flask']['diameter_mm']}×{mfs_sizing['blow_flask']['length_mm']} mm) + 2 seviye şişesi + ≥ 2 °C ısıtma"},
                     {"param": "inlet_pipe_size", "label": "MFS Giriş Bağlantı Çapı", "value": p_lines["cyclone_branch"]["nominal_size_in"], "unit": "NPS", "source": p_lines["cyclone_branch"].get("diameter_source", "station_3d_calc"), "origin_detail": f"L-103 tekil giriş branşmanı (min {p_lines['cyclone_branch'].get('velocity_min_nominal_in')} @ v ≤ {max_velocity_ms:.1f} m/s)"},
@@ -2861,7 +2811,7 @@ def calculate_station_process_model(
                 "tag": "C-101..N",
                 "name": "Santrifüj Turbo-Kompresör Trenleri",
                 "parameters": [
-                    {"param": "gas_comp", "label": "Doğal Gaz Karışımı & EOS", "value": eos_key.upper(), "unit": "mol%", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Gaz Kompozisyonu ve EOS Seçimi"},
+                    {"param": "gas_comp", "label": "Doğal Gaz Karışımı & EOS", "value": effective_eos.upper(), "unit": "mol%", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Gaz Kompozisyonu ve EOS Seçimi"},
                     {"param": "suction_pressure_bar", "label": "Emiş Basıncı (p_in)", "value": round(p_in, 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Kompresör Giriş Basıncı"},
                     {"param": "discharge_pressure_bar", "label": "Basma Basıncı (p_out)", "value": round(p_out, 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Kompresör Çıkış Basıncı"},
                     {"param": "suction_temp_c", "label": "Emiş Sıcaklığı (t_in)", "value": round(t_in, 1), "unit": "°C", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Giriş Sıcaklığı"},
@@ -2934,7 +2884,7 @@ def calculate_station_process_model(
                     {"param": "upstream_pressure_bar", "label": "Vana Giriş Basıncı", "value": round(p_out, 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Kompresör Çıkış Basıncı (p_out)"},
                     {"param": "downstream_pressure_bar", "label": "Vana Çıkış Basıncı", "value": round(max(p_in, p_comp_inlet), 2), "unit": "bar(a)", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Kompresör Giriş Basıncı (p_in)"},
                     {"param": "inlet_temp_c", "label": "Sıcak Gaz Giriş Sıcaklığı", "value": t_cooler_inlet_c, "unit": "°C", "source": "station_3d_calc", "origin_detail": "Kompresör Çıkış Sıcaklığı"},
-                    {"param": "surge_ratio", "label": "ASV Surge Sınır Debi Oranı", "value": 0.68, "unit": "oran", "source": "fixed_default", "origin_detail": "Sabit Default API 617 %68 ünite debisi oranı"},
+                    {"param": "surge_ratio", "label": "ASV Surge Sınır Debi Oranı", "value": 0.68, "unit": "oran", "source": "fixed_default", "origin_detail": "Varsayım: ünite debisinin %68'i (kompresör haritası girilmedi)"},
                     {"param": "pcv_cv", "label": "PCV / ASV IEC 60534 Cv & Çap", "value": (pcv_sizing or {}).get("valve_inch", "-"), "unit": "NPS", "source": "station_3d_calc", "origin_detail": "ControlValveAdapter IEC 60534-2-1 gerçek gaz hesabı"},
                 ],
             },
@@ -2988,7 +2938,8 @@ def calculate_station_process_model(
                 "parameters": [
                     {"param": "mass_flow_kgs", "label": "İstasyon Gaz Debisi", "value": round(mass_flow_kgs, 2), "unit": "kg/s", "source": "design_tab", "origin_detail": "Tasarım Sekmesi Toplam İstasyon Debisi"},
                     {"param": "spec_5250_pump", "label": "Ex-Proof Dalgıç Pompa (Spec 5250 / 4190)", "value": f"{cond_pump_flow_m3h}±20% m³/h @ 5 m · {cond_pump_motor_kw} kW", "unit": "DIN 6608 / St37", "source": "station_3d_calc", "origin_detail": f"Spec 5250 ({standard_flow_sm3h} Sm³/h): baz {spec_5250_base_tank_m3} m³ · 15× blow-flask={min_15x_blowflask_m3} m³ · 2 bar hidrostatik test"},
-                    {"param": "collection_tank_volume_m3", "label": "Kondensat Tank Hacmi", "value": condensate_tank_volume_m3, "unit": "m³", "source": "station_3d_calc", "origin_detail": "max(Spec 5250, 15× blow-flask, 2.5 gün depolama) dinamik tank hacmi"},
+                    {"param": "collection_tank_volume_m3", "label": "Kondensat Tank Hacmi", "value": condensate_tank_volume_m3, "unit": "m³", "source": "station_3d_calc", "origin_detail": "max(Spec 5250, 15× blow-flask, varsayılan sıvı debisiyle 2.5 gün depolama)"},
+                    {"param": "estimated_liquid_rate_m3h", "label": "Kondensat Sıvı Debisi", "value": liquid_condensate_rate_m3h, "unit": "m³/h", "source": "fixed_default", "origin_detail": "Varsayım: gaz debisinin (kg/s) 0,008 katı; gaz bileşiminden hesaplanmaz"},
                 ],
             },
             {
@@ -3049,7 +3000,7 @@ def calculate_station_process_model(
             "gas_mw": round(mw, 2),
             "suction_density_kgm3": round(rho_suction, 2),
             "suction_z_factor": round(z_in_real, 4),
-            "eos_model": eos_key,
+            "eos_model": effective_eos,
             "max_pipe_velocity_limit_ms": round(max_velocity_ms, 2),
             "common_header_size_in": common_hdr_nps,
             "governing_header_key": gov_hdr_key,
@@ -3141,7 +3092,6 @@ def calculate_station_process_model(
                 "air_outlet_temp_c": round(cooler_air_out_c, 1),
                 "approach_temp_c": round(t_target_pipeline - cooler_air_temp_c, 1),
                 "lmtd_c": round(cooler_lmtd_c, 2),
-                "compressor_outlet_coupled": True,
                 "pressure_drop_bar": dp_cooler,
                 "tube_bundle": {
                     "allowable_dp_bar": cooler_bundle_spec["allowable_dp_bar"],
@@ -3209,7 +3159,6 @@ def calculate_station_process_model(
                 "psv_pilot_supply": '2" Pilot Supply Hattı + Pulsasyon Snubber + Çift Çıkış + Field Test Connection + Önünde Küresel Vana (4500 §5.10 / Özel §5.4)',
                 "ambient_pressure_bar": round(p_atm_bar, 5),
                 "ambient_temp_c": round(ambient_temp_c, 2),
-                "relief_capacity_pct": 100.0,
                 "bdv_valves_count": esd_count,
                 "bdv_valve_type": "Lubricated Flanged Plug Vana · Gas-over-Oil (1 s/inch) · Fail-Open · ESD Sonrası Manuel Kapama (4500 §5.11)",
                 "depressurization_time_min": bdv_depressurization_time_min,
@@ -3223,8 +3172,6 @@ def calculate_station_process_model(
             "esd_sizing": {
                 "esd_count": esd_count,
                 "esd_duty_count": esd_duty_count,
-                "valve_type": esd_valve_type,
-                "allowable_dp_bar": esd_allowable_dp_bar,
                 "depressurization_time_min": bdv_depressurization_time_min,
                 "esd_hp_volume_m3": round(esd_hp_volume_m3, 2),
                 "esd_lp_volume_m3": round(esd_lp_volume_m3, 2),

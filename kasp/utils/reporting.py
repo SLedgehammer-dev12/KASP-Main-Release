@@ -628,7 +628,7 @@ class ReportGenerator:
                 uncertainty_intro = """
                 <b>Ölçüm Belirsizliği Analizi (ASME PTC 10 Appendix B — kısmi):</b><br/>
                 Birleşik belirsizlik yalnızca Tip-B enstrüman katkısıyla RSS (Root-Sum-Square) yöntemiyle
-                hesaplanmıştır. Tip-A (tekrarlanabilirlik), akışkan-model (EOS) belirsizliği ve Welch-Satterthwaite
+                hesaplanır; doğruluk sınırları standart belirsizliğe √3 ile bölünerek çevrilir. Tip-A (tekrarlanabilirlik), akışkan-model (EOS) belirsizliği ve Welch-Satterthwaite
                 serbestlik derecesi düzeltmesi DAHİL DEĞİLDİR. Sonuçlar %95 güven aralığı varsayımıyla (k=2) raporlanır.<br/><br/>
                 """
                 story.append(Paragraph(uncertainty_intro, styles['Normal']))
@@ -636,13 +636,11 @@ class ReportGenerator:
                 
                 # Measurement uncertainties table
                 uncertainty_data = [
-                    ['Ölçüm Parametresi', 'Enstrüman Tipi', 'Standart Belirsizlik', 'Birim'],
-                    ['Giriş Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', '%FS (tam ölçek)'],
-                    ['Çıkış Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', '%FS (tam ölçek)'],
+                    ['Ölçüm Parametresi', 'Enstrüman Tipi', 'Doğruluk Sınırı', 'Birim'],
+                    ['Giriş Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', 'okuma (tam ölçek girilmedi)'],
+                    ['Çıkış Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', 'okuma (tam ölçek girilmedi)'],
                     ['Giriş Sıcaklığı', 'RTD Class A', '±0.15°C', '@ 0°C'],
                     ['Çıkış Sıcaklığı', 'RTD Class A', '±0.15°C', '@ 0°C'],
-                    ['Kütlesel Debi', 'Coriolis Akış Ölçer', '±0.10%', 'of rate'],
-                    ['Güç Ölçümü', 'Dijital Wattmetre', '±0.20%', 'of reading']
                 ]
                 
                 unc_table = Table(uncertainty_data, colWidths=[120, 120, 100, 80])

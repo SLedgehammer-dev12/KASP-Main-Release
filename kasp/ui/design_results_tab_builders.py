@@ -22,7 +22,7 @@ def get_basic_result_definitions():
 
 
 def get_turbine_table_headers():
-    return ["Sıra", "Türbin", "Güç (kW)", "Isı Oranı", "Verimlilik", "Surge Margin", "Seçim Puanı", "Öneri"]
+    return ["Sıra", "Türbin", "Güç (kW)", "Isı Oranı", "Verimlilik", "Seçim Puanı", "Öneri"]
 
 
 def get_detailed_analysis_tab_titles():
@@ -144,7 +144,7 @@ def build_turbine_selection_tab(window):
     layout = QVBoxLayout(window.turbine_selection_tab)
 
     window.turbine_table = QTableWidget()
-    window.turbine_table.setColumnCount(8)
+    window.turbine_table.setColumnCount(7)
     window.turbine_table.setHorizontalHeaderLabels(get_turbine_table_headers())
     header = window.turbine_table.horizontalHeader()
     header.setSectionResizeMode(1, QHeaderView.Stretch)

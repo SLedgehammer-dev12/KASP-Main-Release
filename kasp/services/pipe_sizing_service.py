@@ -264,7 +264,7 @@ class PipeSizingService:
         flow_per_cyclone = mass_flow_kgs / cyclone_op_count
         flow_per_filter = mass_flow_kgs / filter_op_count
         flow_per_bay = mass_flow_kgs / cooler_bays_count
-        surge_flow = flow_per_comp * 0.68  # API 617 surge limit flow
+        surge_flow = flow_per_comp * 0.68  # Assumed surge flow; no compressor map is entered
         bypass_flow = mass_flow_kgs * 0.35  # TCV bypass line
 
         # Sizing 16 key process lines with explicit hierarchy & battery-limit boundaries

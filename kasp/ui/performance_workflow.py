@@ -346,6 +346,11 @@ class PerformanceResultsPresenter:
         if hasattr(self.window, "perf_res_status"):
             self.window.perf_res_status.setText(tr((results.get("performance_status") or {}).get("status", "—")))
         self.window.perf_res_poly_eff.setText(fmt(results, "poly_eff", ".2f", "%"))
+        expanded = ((results.get("uncertainty") or {}).get("polytropic_efficiency") or {}).get("expanded_uncertainty")
+        if expanded is not None:
+            self.window.perf_res_poly_eff.setText(
+                f"{self.window.perf_res_poly_eff.text()} ± {expanded * 100.0:.1f} {tr('puan (k=2)')}"
+            )
         self.window.perf_res_isen_eff.setText(fmt(results, "isen_eff", ".2f", "%"))
         self.window.perf_res_head.setText(fmt(results, "poly_head_kj_kg", ".1f"))
         self.window.perf_res_power_gas.setText(fmt(results, "gas_power_kw", ".0f"))

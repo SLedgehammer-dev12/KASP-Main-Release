@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, is_dataclass
 
+from kasp.i18n import tr
+
 
 GRAPH_KEY_BY_LABEL = {
     "T-s Diyagramı": "ts_diagram",
@@ -176,14 +178,6 @@ def get_selected_unit_value(unit, *keys, default=None):
     return default
 
 
-def format_margin_percent(value):
-    """Surge/stonewall marji None ise 'hesaplanamadi' gosterir (P1-7)."""
-    try:
-        return f"{float(value):.1f}%"
-    except (TypeError, ValueError):
-        return "— (hesaplanamadı)"
-
-
 def describe_selected_turbine(unit):
     return {
         "turbine_name": get_selected_unit_value(unit, "turbine_name", "turbine", default="Bilinmiyor"),
@@ -192,7 +186,6 @@ def describe_selected_turbine(unit):
         "site_heat_rate": get_selected_unit_value(unit, "site_heat_rate", default=0.0),
         "efficiency_rating": get_selected_unit_value(unit, "efficiency_rating", default="-"),
         "power_margin": get_selected_unit_value(unit, "power_margin_percent", default=0.0),
-        "surge_margin": get_selected_unit_value(unit, "surge_margin_percent", "surge_margin", default=None),
         "recommendation": get_selected_unit_value(unit, "recommendation_level", default="-"),
     }
 
@@ -202,7 +195,7 @@ def build_selected_turbine_labels(details):
         "turbine_name": str(details["turbine_name"]),
         "power": f"{details['available_power']:.0f} kW (ISO: {details['iso_power']:.0f} kW)",
         "efficiency": f"Isi Orani: {details['site_heat_rate']:.0f} kJ/kWh ({details['efficiency_rating']})",
-        "margin": f"Guc: {details['power_margin']:.1f}%, Surge: {format_margin_percent(details['surge_margin'])}",
+        "margin": f"Guc: {details['power_margin']:.1f}%",
         "recommendation": str(details["recommendation"]),
     }
 
@@ -483,9 +476,8 @@ class DesignResultsPresenter:
             self.window.turbine_table.setItem(row, 2, QTableWidgetItem(f"{details['available_power']:.0f}"))
             self.window.turbine_table.setItem(row, 3, QTableWidgetItem(f"{details['site_heat_rate']:.0f}"))
             self.window.turbine_table.setItem(row, 4, QTableWidgetItem(str(details["efficiency_rating"])))
-            self.window.turbine_table.setItem(row, 5, QTableWidgetItem(format_margin_percent(details['surge_margin'])))
-            self.window.turbine_table.setItem(row, 6, QTableWidgetItem(f"{score:.1f}"))
-            self.window.turbine_table.setItem(row, 7, QTableWidgetItem(str(details["recommendation"])))
+            self.window.turbine_table.setItem(row, 5, QTableWidgetItem(f"{score:.1f}"))
+            self.window.turbine_table.setItem(row, 6, QTableWidgetItem(str(details["recommendation"])))
 
     def populate_detailed_tables(self, results):
         QTableWidgetItem = self._qt_table_widget_item()
@@ -583,15 +575,17 @@ class DesignResultsPresenter:
 
         if dimless:
             dim_data = [
-                ("ψ (Kademe Basınç katsayısı)", str(dimless["psi"])),
-                ("φ (Debi katsayısı)", str(dimless["phi"])),
+                (tr("ψ (Basınç katsayısı, varsayım)"), str(dimless["psi"])),
+                (tr("φ (Debi katsayısı, varsayım)"), str(dimless["phi"])),
                 ("Re (Reynolds sayısı)", str(dimless["Re"])),
                 ("Ma (Çark ucu Mach)", str(dimless["Ma"])),
+                (tr("Çark sayısı (tahmin)"), str(dimless["estimated_impellers"])),
+                (tr("H_çark (kJ/kg)"), str(dimless["head_per_impeller_kj_kg"])),
                 ("U_tahmini (m/s)", str(dimless["U_est_m_s"])),
                 ("RPM_tahmini", str(dimless["RPM_est"])),
                 ("D_ref (m)", str(dimless.get("D_ref_m", "-"))),
-                ("Ns (Balje Özgül Hız, rad)", str(dimless.get("Ns", "-"))),
-                ("Ds (Balje Özgül Çap)", str(dimless.get("Ds", "-"))),
+                (tr("Ns (Balje Özgül Hız, ψ ve φ varsayımından)"), str(dimless.get("Ns", "-"))),
+                (tr("Ds (Balje Özgül Çap, ψ ve φ varsayımından)"), str(dimless.get("Ds", "-"))),
                 ("H_kademe (kJ/kg)", str(dimless.get("head_stage_kj_kg", "-"))),
             ]
         else:
@@ -716,8 +710,8 @@ class DesignResultsPresenter:
                 "Comparative bar charts of P, T, η_poly, Head values for each stage."
             ),
             "Türbin Radarı": (
-                "5 eksenli radar grafik: Güç uygunluğu, Isıl verim, Surge marjı, Stonewall marjı, Tip skoru.",
-                "5-axis radar chart: Power fitness, Thermal efficiency, Surge margin, Stonewall margin, Type score."
+                "3 eksenli radar grafik: Güç uygunluğu, Isıl verim, Tip skoru.",
+                "3-axis radar chart: Power fitness, Thermal efficiency, Type score."
             ),
             "Yakınsama Dashboard": (
                 "3 panelli: η yakınsaması, T çıkış sıcaklığı, logaritmik kalıntı (residual).",

@@ -396,10 +396,9 @@ class TestParameterProvenanceMatrixAndWebSyntax:
         assert {"design_tab", "station_3d_calc", "user_input", "fixed_default"}.issubset(set(ps["categories"].keys()))
 
         checks = ps["coupling_checks"]
-        assert checks["compressor_outlet_equals_cooler_inlet"]["verified"] is True
         assert checks["headers_equalized_to_max_nps"]["verified"] is True
-        assert checks["esd_uses_design_atm_and_volumes"]["verified"] is True
-        assert checks["psv_uses_design_atm_and_temp"]["verified"] is True
+        # Review finding 57: the other checks compared a value with its own copy
+        assert set(checks) == {"headers_equalized_to_max_nps", "spec_4500_piping_compliance"}
 
         expected_equip = {
             "pig_traps",

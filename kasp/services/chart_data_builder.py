@@ -530,11 +530,10 @@ def build_stage_overview_data(inputs: Optional[Dict[str, Any]] = None, results: 
 
 
 def build_turbine_radar_data(selected_units: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Generate 5-axis polar comparison for top selected turbines."""
+    """Generate 4-axis polar comparison for top selected turbines."""
     categories = [
         "Güç Uyumu (%)",
         "Isıl Verim Puanı",
-        "Surge Marjı",
         "Optimal Yük Derecesi",
         "Uyum Puanı"
     ]
@@ -565,9 +564,6 @@ def build_turbine_radar_data(selected_units: List[Dict[str, Any]]) -> Dict[str, 
         else:
             eff_score = 85.0
 
-        surge_val = _safe_float(unit.get("surge_margin_pct"), 15.0)
-        surge = min(100.0, max(0.0, surge_val * 5.0))
-
         if raw_margin is not None:
             # Optimal turbine continuous loading is ~88% (margin ~13.6%)
             load_pct = 100.0 / max(0.25, 1.0 + margin_val / 100.0)
@@ -579,7 +575,7 @@ def build_turbine_radar_data(selected_units: List[Dict[str, Any]]) -> Dict[str, 
 
         series.append({
             "name": unit.get("model", unit.get("name", "Türbin")),
-            "values": [round(margin, 1), round(eff_score, 1), round(surge, 1), round(load_score, 1), round(total_score, 1)]
+            "values": [round(margin, 1), round(eff_score, 1), round(load_score, 1), round(total_score, 1)]
         })
 
     return {
@@ -608,20 +604,15 @@ def build_turbine_derate_chart_data(
         req_power_kw = 2500.0
 
     units = selected_units or results.get("selected_units", [])
-    if not units:
-        units = [
-            {"model": "Standart Endüstriyel Türbin", "iso_power_kw": req_power_kw * 1.25, "iso_heat_rate_kj_kwh": 10500.0, "type": "Industrial"},
-            {"model": "Yüksek Verimli Aero-Türevi Türbin", "iso_power_kw": req_power_kw * 1.35, "iso_heat_rate_kj_kwh": 9500.0, "type": "Aero-Derivative"},
-        ]
 
     temperatures = [-20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
     colors = ["#0284c7", "#10b981", "#f59e0b", "#8b5cf6"]
     traces = []
 
     for idx, u in enumerate(units[:4]):
-        iso_pwr = _safe_float(u.get("iso_power_kw"), req_power_kw * 1.2)
+        iso_pwr = _safe_float(u.get("iso_power_kw"), 0.0)
         if iso_pwr <= 0:
-            iso_pwr = req_power_kw * 1.2
+            continue
         iso_hr = _safe_float(u.get("iso_heat_rate_kj_kwh") or u.get("iso_heat_rate"), 10500.0)
         if iso_hr <= 0:
             iso_hr = 10500.0
@@ -694,6 +685,7 @@ def build_turbine_derate_chart_data(
         "y_label": "Kullanılabilir Saha Gücü P_site [kW]",
         "site_temp_c": site_temp,
         "required_power_kw": round(req_power_kw, 1),
+        "no_turbine_fits": not units,
         "data": traces,
         "layout": {
             "title": {
@@ -729,7 +721,10 @@ def build_operating_envelope_data(
     selected_units: Optional[List[Dict[str, Any]]] = None,
     selected_unit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Generate API 617 centrifugal compressor operating envelope and anti-surge control curves."""
+    """Generate illustrative compressor curves through the operating point.
+
+    No compressor map is entered anywhere, so no surge or choke margin is given.
+    """
     inputs = inputs or {}
     results = results or {}
 
@@ -756,7 +751,7 @@ def build_operating_envelope_data(
     top_turbine_name = (
         (active_unit.get("model") or active_unit.get("name") or "Gaz Türbini")
         if active_unit
-        else "Standart Sürücü"
+        else "—"
     )
     top_turbine_mfr = active_unit.get("manufacturer", "") if active_unit else ""
 
@@ -771,38 +766,11 @@ def build_operating_envelope_data(
     traces = []
     surge_q = []
     surge_h = []
-    ascl_q = []
-    ascl_h = []
     choke_q = []
     choke_h = []
 
     surge_ratio = 0.68
     choke_ratio = 1.34
-    basis = "parametric"
-
-    if active_unit:
-        sf_acmh = active_unit.get("surge_flow_acmh")
-        sw_acmh = active_unit.get("stonewall_flow_acmh")
-        if (sf_acmh is None or sf_acmh <= 0) and active_unit.get("surge_flow_kgs") and rho_in > 0:
-            sf_acmh = _safe_float(active_unit.get("surge_flow_kgs"), 0.0) / rho_in * 3600.0
-        if (sw_acmh is None or sw_acmh <= 0) and active_unit.get("stonewall_flow_kgs") and rho_in > 0:
-            sw_acmh = _safe_float(active_unit.get("stonewall_flow_kgs"), 0.0) / rho_in * 3600.0
-        if (sf_acmh is None or sf_acmh <= 0) and active_unit.get("surge_margin_pct") is not None:
-            sm_raw = _safe_float(active_unit.get("surge_margin_pct"), -999.0)
-            if sm_raw > -90.0:
-                sf_acmh = q_acmh / (1.0 + sm_raw / 100.0)
-        if (sw_acmh is None or sw_acmh <= 0) and active_unit.get("stonewall_margin_pct") is not None:
-            sw_raw = _safe_float(active_unit.get("stonewall_margin_pct"), -999.0)
-            if sw_raw > -90.0:
-                sw_acmh = q_acmh * (1.0 + sw_raw / 100.0)
-
-        if sf_acmh and sw_acmh and sf_acmh > 0 and sw_acmh > sf_acmh and q_acmh > 0:
-            cand_sr = sf_acmh / q_acmh
-            cand_cr = sw_acmh / q_acmh
-            if 0.05 <= cand_sr <= 1.50 and cand_cr > cand_sr + 0.10:
-                surge_ratio = cand_sr
-                choke_ratio = cand_cr
-                basis = "oem"
 
     for sp in speeds:
         s = sp["ratio"]
@@ -811,7 +779,7 @@ def build_operating_envelope_data(
 
         q_curve = [round(q_s_surge + (q_s_choke - q_s_surge) * (i / 24.0), 1) for i in range(25)]
 
-        h_shutoff = 1.18 * head_kj * (s ** 2)
+        h_shutoff = 1.0964 * head_kj * (s ** 2)  # the 100 % curve passes through the operating point
         h_drop = 0.36 * head_kj * (s ** 2)
 
         h_curve = []
@@ -832,9 +800,6 @@ def build_operating_envelope_data(
         surge_q.append(q_s_surge)
         surge_h.append(h_curve[0])
 
-        ascl_q.append(round(q_s_surge * 1.10, 1))
-        ascl_h.append(h_curve[0])
-
         choke_q.append(q_s_choke)
         choke_h.append(h_curve[-1])
 
@@ -842,41 +807,21 @@ def build_operating_envelope_data(
         "x": surge_q,
         "y": surge_h,
         "mode": "lines+markers",
-        "name": "Surge Sınır Hattı (SLL - Dalgalanma Sınırı)",
+        "name": "Surge Hattı (örnek)",
         "line": {"color": "#ef4444", "width": 3, "dash": "solid"},
         "marker": {"size": 6, "color": "#ef4444", "symbol": "diamond"},
-        "hovertemplate": "<b>SURGE SINIR HATTI (SLL)</b><br>Kritik Minimum Debi: %{x:,.0f} ACMH<br>Head: %{y:.2f} kJ/kg<extra></extra>",
-    })
-
-    traces.append({
-        "x": ascl_q,
-        "y": ascl_h,
-        "mode": "lines",
-        "name": "Anti-Surge Kontrol Hattı (ASCL - +%10 Marj)",
-        "line": {"color": "#f59e0b", "width": 2.5, "dash": "dash"},
-        "hovertemplate": "<b>ANTİ-SURGE KONTROL HATTI (ASCL)</b><br>Vana Modülasyon Başlangıcı: %{x:,.0f} ACMH<br>Head: %{y:.2f} kJ/kg<extra></extra>",
+        "hoverinfo": "skip",
     })
 
     traces.append({
         "x": choke_q,
         "y": choke_h,
         "mode": "lines+markers",
-        "name": "Boğulma / Choke Hattı (Stonewall Sınırı)",
+        "name": "Choke Hattı (örnek)",
         "line": {"color": "#8b5cf6", "width": 2, "dash": "dot"},
         "marker": {"size": 5, "color": "#8b5cf6", "symbol": "circle"},
-        "hovertemplate": "<b>BOĞULMA HATTI (STONEWALL)</b><br>Maksimum Boğulma Debisi: %{x:,.0f} ACMH<br>Head: %{y:.2f} kJ/kg<extra></extra>",
+        "hoverinfo": "skip",
     })
-
-    surge_margin_pct = round(((q_acmh - surge_ratio * q_acmh) / (surge_ratio * q_acmh)) * 100.0, 1)
-    choke_margin_pct = round(((choke_ratio * q_acmh - q_acmh) / q_acmh) * 100.0, 1)
-    surge_flow_acmh = round(surge_ratio * q_acmh, 1)
-    ascl_flow_acmh = round(surge_flow_acmh * 1.10, 1)
-    stonewall_flow_acmh = round(choke_ratio * q_acmh, 1)
-    env_status = (
-        "Güvenli Çalışma Bölgesi (API 617 Uyumlu)"
-        if surge_margin_pct >= 10.0 and choke_margin_pct >= 5.0
-        else "Zarf Sınır İhlali / Riskli Bölge (API 617)"
-    )
 
     traces.append({
         "x": [round(q_acmh, 1)],
@@ -896,27 +841,22 @@ def build_operating_envelope_data(
             "<b>🎯 ÇALIŞMA NOKTASI (TASARIM)</b><br>"
             f"Debi: {round(q_acmh, 1):,.1f} ACMH<br>"
             f"Head: {round(head_kj, 2)} kJ/kg (PR={pr:.2f})<br>"
-            f"Surge Emniyet Marjı: +%{surge_margin_pct:.1f} (API 617 Uyumlu)<br>"
-            f"Choke Marjı: +%{choke_margin_pct:.1f}<br>"
             f"Sürücü Türbin: {top_turbine_name}<extra></extra>"
         ),
     })
 
     return {
-        "title": "Kompresör Aerodinamik Çalışma Zarfı & Anti-Surge Haritası (API 617)",
+        "title": "Kompresör Çalışma Zarfı (örnek eğriler)",
         "x_label": "Giriş Hacimsel Debisi Q [m³/h - ACMH]",
         "y_label": "Politropik Head H [kJ/kg]",
         "operating_point": {
             "q_acmh": round(q_acmh, 1),
             "head_kj_kg": round(head_kj, 2),
             "pr": round(pr, 2),
-            "surge_margin_pct": surge_margin_pct,
-            "choke_margin_pct": choke_margin_pct,
-            "surge_flow_acmh": surge_flow_acmh,
-            "ascl_flow_acmh": ascl_flow_acmh,
-            "stonewall_flow_acmh": stonewall_flow_acmh,
-            "basis": basis,
-            "status": env_status,
+            "surge_margin_pct": None,
+            "choke_margin_pct": None,
+            "basis": "illustration",
+            "status": "Kompresör haritası girilmedi; surge ve choke payı hesaplanmadı",
             "turbine_model": top_turbine_name,
             "turbine_manufacturer": top_turbine_mfr,
             "num_units": num_units,
@@ -924,7 +864,7 @@ def build_operating_envelope_data(
         "data": traces,
         "layout": {
             "title": {
-                "text": "<b>Kompresör Çalışma Zarfı & Anti-Surge Haritası</b> (API 617 / ASME PTC 10)",
+                "text": "<b>Kompresör Çalışma Zarfı</b> (örnek eğriler)",
                 "font": {"size": 13},
                 "x": 0.05,
             },

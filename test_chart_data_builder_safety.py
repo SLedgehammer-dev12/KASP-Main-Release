@@ -21,5 +21,5 @@ def test_build_turbine_radar_data_none_surge_and_margins():
     radar = build_turbine_radar_data(units)
     assert "series" in radar
     assert len(radar["series"]) == 2
-    assert len(radar["series"][0]["values"]) == 5
+    assert len(radar["series"][0]["values"]) == 4  # review finding 40: no surge axis
     assert all(isinstance(v, (int, float)) for v in radar["series"][0]["values"])

@@ -43,15 +43,11 @@ def test_turbine_selector_uses_normalized_score():
         turbine_type="Aero-Derivative",
         corrected_heat_rate=9000.0,
         power_margin_pct=10.0,
-        surge_margin_pct=15.0,
-        stonewall_margin_pct=10.0,
     )
     score_spaced = TurbineSelector._calculate_turbine_score(
         turbine_type="Aero Derivative",
         corrected_heat_rate=9000.0,
         power_margin_pct=10.0,
-        surge_margin_pct=15.0,
-        stonewall_margin_pct=10.0,
     )
     assert score_standard == score_spaced
     assert score_standard > 85.0

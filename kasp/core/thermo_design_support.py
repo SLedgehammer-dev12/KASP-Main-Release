@@ -460,16 +460,6 @@ def build_design_results_payload(
     }
 
 
-def build_uncertainty_measurements(inputs):
-    inp = inputs if isinstance(inputs, dict) else {}
-    return {
-        "p_in": _coerce_float(inp.get("p_in"), 101325.0),
-        "p_out": _coerce_float(inp.get("p_out"), 300000.0),
-        "t_in": _coerce_float(inp.get("t_in"), 300.0),
-        "flow": _coerce_float(inp.get("flow"), 10.0),
-    }
-
-
 def build_uncertainty_payload(uncertainty_result, actual_poly_efficiency):
     compliant = bool(uncertainty_result.get("fully_compliant", False))
     reasons = []

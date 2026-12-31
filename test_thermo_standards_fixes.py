@@ -468,7 +468,6 @@ def test_thermo_design_support_edge_cases_safety():
         optimize_stage_pressure_ratios,
         calculate_total_actual_poly_efficiency,
         build_design_results_payload,
-        build_uncertainty_measurements,
     )
 
     # 1. compute_stage_pressure_ratio: dp >= 1.0 or percentage
@@ -532,11 +531,6 @@ def test_thermo_design_support_edge_cases_safety():
         method="average",
     )
     assert payload["compression_ratio"] == 1.0
-
-    # 5. build_uncertainty_measurements: None / empty input
-    meas = build_uncertainty_measurements(None)
-    assert meas["p_in"] == 101325.0
-    assert meas["flow"] == 10.0
 
 
 

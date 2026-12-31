@@ -17,15 +17,10 @@ class EngineSettings:
     # Ön kontrol sınırı: CO2/N2 ile seyreltilmiş metanın yanabilirlik sınırına yakın değer
     MIN_FUEL_LHV_KJ_KG = 5000.0
     
-    # ─── API 617 Emniyet Marjları ───
-    API617_MIN_SURGE_MARGIN = 10.0      # %10'dan az surge mesafesi tehlikelidir
-    API617_MIN_STONEWALL_MARGIN = 5.0   # %5'ten az Stonewall (Choke) mesafesi tehlikelidir
-    
     # ─── Türbin Puanlama / Derecelendirme Ağırlıkları (Toplam 1.0) ───
-    SCORE_WEIGHT_POWER = 0.40           # İstenen güce yakınlık (oversize/undersize)
-    SCORE_WEIGHT_EFFICIENCY = 0.30      # Isıl verim oranı (Heat Rate bazlı)
-    SCORE_WEIGHT_SURGE = 0.20           # Aerodinamik emniyet (API 617 limit aşımı)
-    SCORE_WEIGHT_TYPE = 0.10            # Sistem türü (Aero, HD, Endüstriyel)
+    SCORE_WEIGHT_POWER = 0.50           # İstenen güce yakınlık (oversize/undersize)
+    SCORE_WEIGHT_EFFICIENCY = 0.375     # Isıl verim oranı (Heat Rate bazlı)
+    SCORE_WEIGHT_TYPE = 0.125           # Sistem türü (Aero, HD, Endüstriyel)
     
     # ─── Isıl Verim Optimizasyon Sınırları (kJ/kWh) ───
     HR_REF_BEST = 8500.0                # Çok İyi (100 puan sınırı, %40+ verim)

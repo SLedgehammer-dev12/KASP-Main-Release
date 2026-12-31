@@ -327,6 +327,9 @@ export function renderPerformanceTab(container) {
                 </div>
                 <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
                   ${escapeHtml(t("perf_design_value", lang))}: <strong>${typeof evalResults.design_poly_eff === "number" ? `%${evalResults.design_poly_eff.toFixed(1)}` : "—"}</strong> (${fmtDev(evalResults.deviation_poly_eff)}) • η_s: %${Number(evalResults.isen_eff || 0).toFixed(1)}
+                  ${Number.isFinite(evalResults.uncertainty?.polytropic_efficiency?.expanded_uncertainty)
+                    ? `<br>${escapeHtml(t("perf_uncertainty", lang))}: ±${(evalResults.uncertainty.polytropic_efficiency.expanded_uncertainty * 100).toFixed(1)} ${escapeHtml(t("uncertainty_points", lang))}`
+                    : ""}
                 </div>
               </div>
 

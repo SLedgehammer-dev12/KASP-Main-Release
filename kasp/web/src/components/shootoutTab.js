@@ -9,6 +9,7 @@ import { icon } from "../../vendor/icons.js";
 import { projectStore, updateInput, escapeHtml } from "../store/projectStore.js";
 import { uiStore, showToast } from "../store/uiStore.js";
 import { api } from "../api/client.js";
+import { t } from "../i18n/locales.js";
 
 const AVAILABLE_EOS = [
   { id: "coolprop", name: "CoolProp (HEOS Referans)", core: true },
@@ -248,7 +249,7 @@ export function renderShootoutTab(container) {
           ${
             isSuccess
               ? `<div style="display: inline-flex; align-items: center; gap: 6px;">
-                   <span class="badge ${hasFallback ? "badge-warning" : "badge-success"}">${hasFallback ? "Yedek EOS" : "Doğrulandı"}</span>
+                   <span class="badge ${hasFallback ? "badge-warning" : "badge-success"}">${hasFallback ? "Yedek EOS" : escapeHtml(t("eos_no_fallback", uiStore.getState().lang))}</span>
                    <button type="button" class="btn btn-sm shootout-apply-btn" data-eos="${escapeHtml(effEos || reqEos)}" data-method="${escapeHtml(r.method)}" aria-label="${escapeHtml(reqEos.toUpperCase())} ve ${escapeHtml(shortMethodLabel(r.method))} kombinasyonunu tasarıma uygula" style="height: 22px; padding: 0 7px; font-size: 10px;">
                      Uygula
                    </button>

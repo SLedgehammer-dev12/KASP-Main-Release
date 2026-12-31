@@ -4475,7 +4475,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       const ac = eq.air_coolers || {};
       const tb = ac.tube_bundle || {};
       rows = [
-        ["Kompresör Çıkışı = Soğutucu Girişi:", `${ac.inlet_temp_c ?? 68.0} °C (${ac.compressor_outlet_coupled ? "✓ Doğrulandı" : "Aktif"})`],
+        ["Kompresör Çıkışı = Soğutucu Girişi:", `${ac.inlet_temp_c ?? 68.0} °C`],
         ["Hava / Maks. Çıkış Sınırı (4500):", `${ac.air_inlet_temp_c ?? 15.0} °C (Ref ≤40 °C) → ≤ ${ac.requested_max_outlet_temp_c ?? 45.0} °C (${ac.outlet_temp_c ?? 38.0} °C)`],
         ["Toplam Isıl Yük / LMTD:", `${ac.total_heat_duty_mw || 14.8} MWth • LMTD ${ac.lmtd_c ?? "-"} °C (Approach ${ac.approach_temp_c ?? 15.0} °C)`],
         ["Dinamik Tüp Demeti ΔP (5234):", `${ac.pressure_drop_bar || 0.35} bar (İzin ≤${tb.allowable_dp_bar ?? 0.50} bar · v=${tb.tube_velocity_ms ?? "-"} m/s · ${tb.tubes_per_bay ?? "-"} tüp/bay · 12 BWG)`],
@@ -4542,7 +4542,6 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       ];
     } else if (key === "esd_valves") {
       const esd = eq.esd_sizing || {};
-      const utilBdv = eq.station_utilities?.safety_and_bypass?.bdv_4500 || {};
       const auto = esd.auto_inputs || {};
       const suct = esd.suction || {};
       const disch = esd.discharge || {};
@@ -4564,7 +4563,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Hesaplanan Boşaltma Çapı:", `YB: ${disch.calculated_size_in || disch.selected_size_in || '-'}" (DN${disch.calculated_dn_mm || '-'}) • DB: ${suct.calculated_size_in || suct.selected_size_in || '-'}" (DN${suct.calculated_dn_mm || '-'})`],
         ["Tam Geçişli Hat ESD Çapı:", `Basma: ${disch.selected_size_in || '-'}" • Emiş: ${suct.selected_size_in || '-'}"`],
         ["Önerilen Paralel BDV Sayısı:", `${disch.recommended_duty_count || 1} Aktif (Kurulu: ${esd.esd_count || 2} Adet)`],
-        ["Spec 4500 §5.11 ESD Şartı:", `Binalara ≥35 m · 1 barg ≤60 s (${utilBdv.esd_60s_compliant ? "✓ UYGUN" : `Mevcut ${esd.depressurization_time_min ?? 15} dk`}) · Yağlamalı Plug · Gas-over-Oil Fail-Open`],
+        ["Spec 4500 §5.11 ESD Şartı:", `Binalara ≥35 m · 1 barg ≤60 s (Girilen hedef süre: ${esd.depressurization_time_min ?? "-"} dk) · Yağlamalı Plug · Gas-over-Oil Fail-Open`],
       ];
     } else if (key === "ultrasonic_meter") {
       const usm = eq.ultrasonic_meter || {};
@@ -4626,7 +4625,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["ASV Loop Çapı:", `${antiSurgeLine.nominal_size_in || '5"'} (${antiSurgeLine.flow_kgs || 8.16} kg/s)`],
         ["ASV Header Çapı:", `${pLines.station_recycle?.nominal_size_in || '6"'} (mevcut ara header)`],
         ["Stroking Süresi:", `< ${eq.turbo_compressors?.anti_surge_stroke_time_s || 1.5} saniye (Tam Açılma)`],
-        ["Surge Sınır Debisi:", `${eq.turbo_compressors?.surge_limit_flow_kgs || (sm.total_mass_flow_kgs / numComps * 0.65).toFixed(1)} kg/s`],
+        ["Varsayılan Surge Debisi (%68):", `${eq.turbo_compressors?.surge_limit_flow_kgs ?? "-"} kg/s`],
         ["Kontrol Mantığı:", `SLL + %10 ASCL Emniyet Çizgisi`],
         ["Akustik İyileştirme:", `Kademeli difüzör trim / düşük gürültülü trim`],
       ];
@@ -4668,7 +4667,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Basınçlı Hava & Kurutucu:", `${ca.demand_nm3h || "-"} Nm³/h · ${ca.compressor_configuration || "1+1 %100 VFD Eş-Yaşlandırma"}`],
         ["Hava Kalitesi & Tank (4320/4330):", `${ca.dewpoint_c ?? -40} °C Çiy Noktası (Alarm ${ca.high_dewpoint_alarm_c ?? -20} °C) · Tank ${ca.receiver_volume_m3 ?? 25} m³ (≥${ca.holdup_time_min ?? 10} dk) · ≥304 SS`],
         ["Kullanım Gazı Skidi (Özel §4.8.6):", `Çekiş: ${ug.takeoff_location || "Gas Cooler Girişi"} · Kapasite ${ug.calculated_demand_sm3h || 1485} Sm³/h (Min 1485) · Harici MCC Elektrik Isıtıcı + Odorizer + PE`],
-        ["Power Gas & Metanol Dehidratör:", `${pg.design_pressure_bar ?? 82.5} bar(g) (%110 MAOP) · Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C · 1\" Drop / 1/2\" SS`],
+        ["Power Gas & Metanol Dehidratör:", `${pg.design_pressure_bar ?? 82.5} bar(g) (${pg.design_pressure_basis || "%110 MAOP"}) · Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C · 1\" Drop / 1/2\" SS`],
         ["Isıtma Glikol & Emniyet (§11 / §5.12-13):", `${hg.heat_load_kw || "-"} kWth (${hg.medium || "90/70 °C %50/%50 Glikol"} · 2×70% Kazan · 3×50% Pompa) · ${sb.station_bypass_check || "Non-Slam Check Bypass"}`],
       ];
     } else if (key === "guard_shelter") {
@@ -4837,8 +4836,6 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       const esd = eq.esd_sizing || {};
       const esdCountVal = Number(esd.esd_count || 2);
       const esdDutyVal = Number(esd.esd_duty_count || 1);
-      const esdDpVal = esd.allowable_dp_bar ?? 0.5;
-      const esdTypeVal = esd.valve_type || "full_bore_ball";
       const bdvTimeVal = esd.depressurization_time_min ?? 15;
       const hpVolVal = esd.esd_hp_volume_m3 ?? 50.0;
       const lpVolVal = esd.esd_lp_volume_m3 ?? 40.0;
@@ -4866,19 +4863,6 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
               Eşzamanlı Aktif ESD
               <select id="hud-esd-duty" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:4px; padding:2px 4px; font-size:10px;">
                 ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${esdDutyVal === n ? "selected" : ""}>${n} Aktif</option>`).join("")}
-              </select>
-            </label>
-            <label style="color:#cbd5e1; display:flex; flex-direction:column; gap:2px;">
-              İzin Verilen ΔP (bar)
-              <input type="number" id="hud-esd-dp" step="0.05" min="0.05" value="${escapeHtml(esdDpVal)}" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:4px; padding:2px 4px; font-size:10px; font-family:monospace;" />
-            </label>
-            <label style="color:#cbd5e1; display:flex; flex-direction:column; gap:2px;">
-              ESD Vana Tipi
-              <select id="hud-esd-type" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:4px; padding:2px 4px; font-size:10px;">
-                <option value="full_bore_ball" ${esdTypeVal === "full_bore_ball" ? "selected" : ""}>Full-Bore Ball</option>
-                <option value="ball" ${esdTypeVal === "ball" ? "selected" : ""}>Ball</option>
-                <option value="butterfly" ${esdTypeVal === "butterfly" ? "selected" : ""}>Butterfly</option>
-                <option value="gate" ${esdTypeVal === "gate" ? "selected" : ""}>Gate</option>
               </select>
             </label>
             <label style="grid-column: 1 / -1; color:#cbd5e1; display:flex; justify-content:space-between; align-items:center; gap:6px;">
@@ -5272,16 +5256,12 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         if (typeof options.onUpdateSafetyInputs !== "function") return;
         const esdCount = parseInt(hudEl.querySelector("#hud-esd-count")?.value || "2", 10);
         const esdDuty = parseInt(hudEl.querySelector("#hud-esd-duty")?.value || "1", 10);
-        const esdDp = parseFloat(hudEl.querySelector("#hud-esd-dp")?.value);
-        const esdType = hudEl.querySelector("#hud-esd-type")?.value || "full_bore_ball";
         const bdvTime = parseFloat(hudEl.querySelector("#hud-esd-bdv-time")?.value);
         const hpVol = parseFloat(hudEl.querySelector("#hud-esd-hp-vol")?.value);
         const lpVol = parseFloat(hudEl.querySelector("#hud-esd-lp-vol")?.value);
         options.onUpdateSafetyInputs({
           esd_count: Number.isFinite(esdCount) ? esdCount : 2,
           esd_duty_count: Number.isFinite(esdDuty) ? Math.min(esdCount, esdDuty) : 1,
-          esd_allowable_dp_bar: Number.isFinite(esdDp) && esdDp > 0 ? esdDp : 0.5,
-          esd_valve_type: esdType,
           bdv_depressurization_time_min: Number.isFinite(bdvTime) && bdvTime > 0 ? bdvTime : 15,
           esd_hp_volume_m3: Number.isFinite(hpVol) && hpVol > 0 ? hpVol : 50.0,
           esd_lp_volume_m3: Number.isFinite(lpVol) && lpVol > 0 ? lpVol : 40.0,

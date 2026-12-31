@@ -502,8 +502,6 @@ export function renderStationTab(container) {
     psv_duty_count: 1,
     esd_count: 2,
     esd_duty_count: 1,
-    esd_allowable_dp_bar: 0.5,
-    esd_valve_type: "full_bore_ball",
     bdv_depressurization_time_min: 15,
     esd_hp_volume_m3: 50.0,
     esd_lp_volume_m3: 40.0,
@@ -574,8 +572,6 @@ export function renderStationTab(container) {
         psv_duty_count: stationInputs.psv_duty_count,
         esd_count: stationInputs.esd_count,
         esd_duty_count: stationInputs.esd_duty_count,
-        esd_allowable_dp_bar: stationInputs.esd_allowable_dp_bar,
-        esd_valve_type: stationInputs.esd_valve_type,
         bdv_depressurization_time_min: stationInputs.bdv_depressurization_time_min,
         esd_hp_volume_m3: Number(stationInputs.esd_hp_volume_m3) > 0 ? Number(stationInputs.esd_hp_volume_m3) : 50.0,
         esd_lp_volume_m3: Number(stationInputs.esd_lp_volume_m3) > 0 ? Number(stationInputs.esd_lp_volume_m3) : 40.0,
@@ -1137,14 +1133,6 @@ export function renderStationTab(container) {
       stationInputs.esd_duty_count = parseInt(e.target.value, 10);
       triggerLiveUpdateDebounced();
     });
-    container.querySelector("#input-param-esd-dp")?.addEventListener("change", (e) => {
-      stationInputs.esd_allowable_dp_bar = Number(e.target.value);
-      triggerLiveUpdateDebounced();
-    });
-    container.querySelector("#select-param-esd-type")?.addEventListener("change", (e) => {
-      stationInputs.esd_valve_type = e.target.value;
-      triggerLiveUpdateDebounced();
-    });
     container.querySelector("#input-param-esd-bdv-time")?.addEventListener("change", (e) => {
       stationInputs.bdv_depressurization_time_min = Number(e.target.value);
       triggerLiveUpdateDebounced();
@@ -1200,8 +1188,6 @@ export function renderStationTab(container) {
         psv_duty_count: 1,
         esd_count: 2,
         esd_duty_count: 1,
-        esd_allowable_dp_bar: 0.5,
-        esd_valve_type: "full_bore_ball",
         bdv_depressurization_time_min: 15,
         esd_hp_volume_m3: 50.0,
         esd_lp_volume_m3: 40.0,
@@ -1803,7 +1789,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Vana Çapı</td><td>ASV ${escapeHtml(eq.turbo_compressors.anti_surge_valve_size_in)}" Hızlı Açılan Küresel/Kafesli Vana</td></tr>
           <tr><td>Stroking Süresi</td><td>&lt; ${eq.turbo_compressors.anti_surge_stroke_time_s} saniye (Tam Açılma)</td></tr>
-          <tr><td>Surge Kontrol Sınırı</td><td>${eq.turbo_compressors.surge_limit_flow_kgs} kg/s</td></tr>
+          <tr><td>Varsayılan Surge Debisi (%68)</td><td>${eq.turbo_compressors.surge_limit_flow_kgs} kg/s</td></tr>
           <tr><td>Akustik İyileştirme</td><td>Gürültü ve titreşim önleyici kademeli difüzör trim</td></tr>
           ${eq.turbo_compressors.anti_surge_valve_sizing ? `<tr><td>IEC 60534 Kapasite</td><td>${escapeHtml(eq.turbo_compressors.anti_surge_valve_sizing.valve_inch)} • Cv ${Number(eq.turbo_compressors.anti_surge_valve_sizing.required_cv).toFixed(1)} • Gürültü ${Number(eq.turbo_compressors.anti_surge_valve_sizing.noise_db || 0).toFixed(1)} dB • EOS: ${escapeHtml((eq.turbo_compressors.anti_surge_valve_sizing.eos_model || "pr").toUpperCase())}</td></tr>` : ''}
         </table>
@@ -1888,7 +1874,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <p><b>İşlev:</b> Kompresörden çıkan sıcak doğal gazı (${eq.air_coolers.inlet_temp_c}°C) ${eq.air_coolers.outlet_temp_c}°C'ye soğutur${eq.air_coolers.capacity_limited ? ` (bay kapasitesi ${eq.air_coolers.requested_max_outlet_temp_c}°C sınırı için yetersiz)` : ""}.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Toplam Isıl Yük &amp; LMTD</td><td>${eq.air_coolers.total_heat_duty_mw} MWth • LMTD: ${eq.air_coolers.lmtd_c ?? "-"} °C</td></tr>
-          <tr><td>Gaz Giriş (= Kompresör Çıkış)</td><td><b>${eq.air_coolers.inlet_temp_c}°C</b> (${eq.air_coolers.compressor_outlet_coupled ? "✓ Doğrulandı" : "-"})</td></tr>
+          <tr><td>Gaz Giriş (= Kompresör Çıkış)</td><td><b>${eq.air_coolers.inlet_temp_c}°C</b></td></tr>
           <tr><td>Maks. Gaz Çıkış Sınırı / Gerçek Çıkış</td><td>${eq.air_coolers.requested_max_outlet_temp_c ?? eq.air_coolers.outlet_temp_c}°C → <b>${eq.air_coolers.outlet_temp_c}°C</b></td></tr>
           <tr><td>Soğutma Havası Giriş / Çıkış</td><td>${eq.air_coolers.air_inlet_temp_c ?? 15}°C → ${eq.air_coolers.air_outlet_temp_c ?? 30}°C</td></tr>
           <tr><td>Fan Modülü &amp; Tahrik</td><td>${eq.air_coolers.total_fans} Adet Forced-Draft VFD (IEEE 519 · ≥%95 Verim · ≤${eq.air_coolers.max_fan_tip_speed_ms ?? 50} m/s · ≤${eq.air_coolers.fan_motor_max_kw ?? 29.8} kW)</td></tr>
@@ -1943,7 +1929,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           <tr><td>YB ESD/BDV Hesaplanan / Hat Çapı</td><td><b>${escapeHtml(disch.calculated_size_in || '-')}"</b> (DN${escapeHtml(disch.calculated_dn_mm || '-')}) / Hat: ${escapeHtml(disch.selected_size_in || '-')}" • Cv ${Number(disch.required_cv || 0).toFixed(1)}</td></tr>
           <tr><td>DB ESD/BDV Hesaplanan / Hat Çapı</td><td><b>${escapeHtml(suct.calculated_size_in || '-')}"</b> (DN${escapeHtml(suct.calculated_dn_mm || '-')}) / Hat: ${escapeHtml(suct.selected_size_in || '-')}" • Cv ${Number(suct.required_cv || 0).toFixed(1)}</td></tr>
           <tr><td>Kurulu / Önerilen Aktif Sayı</td><td>${esd.esd_count || 2} Kurulu (${esd.esd_duty_count || 1} Aktif • Önerilen: ${disch.recommended_duty_count || 1})</td></tr>
-          <tr><td>Spec 4500 §5.11 ESD Şartı</td><td>Binalara ≥35 m · 1 barg ≤60 s (${eq.station_utilities?.safety_and_bypass?.bdv_4500?.esd_60s_compliant ? "✓ UYGUN" : `Mevcut ${esd.depressurization_time_min ?? 15} dk`}) · Yağlamalı Plug · Gas-over-Oil Fail-Open</td></tr>
+          <tr><td>Spec 4500 §5.11 ESD Şartı</td><td>Binalara ≥35 m · 1 barg ≤60 s (Girilen hedef süre: ${esd.depressurization_time_min ?? "-"} dk) · Yağlamalı Plug · Gas-over-Oil Fail-Open</td></tr>
         </table>
         ${renderDrawerWarnings(esdWarn, lang)}
       </div>
@@ -2070,7 +2056,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           <tr><td>Basınçlı Hava &amp; Kompresör</td><td>${ca.demand_nm3h ?? "-"} Nm³/h • ${escapeHtml(ca.compressor_configuration || "1+1 %100 VFD Eş-Yaşlandırma")}</td></tr>
           <tr><td>Kurutucu &amp; ASME/CE Tank</td><td>${escapeHtml(ca.dryers || "-")} • Tank: <b>${ca.receiver_volume_m3 ?? 25} m³</b> (≥${ca.holdup_time_min ?? 10} dk) • ≥304 SS</td></tr>
           <tr><td>Kullanım Gazı Skidi</td><td>Çekiş: ${escapeHtml(ug.takeoff_location || "Gas Cooler Girişi")} • <b>${ug.calculated_demand_sm3h ?? 1485} Sm³/h</b> (Min 1485) • Harici MCC Isıtıcı + Odorizer + PE</td></tr>
-          <tr><td>Power Gas &amp; Metanol</td><td>${pg.design_pressure_bar ?? "-"} bar(g) (%110 MAOP) • Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C • 1" Drop / 1/2" SS</td></tr>
+          <tr><td>Power Gas &amp; Metanol</td><td>${pg.design_pressure_bar ?? "-"} bar(g) (${escapeHtml(pg.design_pressure_basis || "%110 MAOP")}) • Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C • 1" Drop / 1/2" SS</td></tr>
           <tr><td>Glikol Isıtma &amp; Bypass</td><td>${hg.heat_load_kw ?? "-"} kWth (${escapeHtml(hg.medium || "90/70 °C %50 Glikol")}) • ${escapeHtml(sb.station_bypass_check || "4500 §5.13 Check Bypass")}</td></tr>
         </table>
       </div>
@@ -2174,7 +2160,7 @@ function renderBotasPfdModal(lang = "tr") {
         <!-- Modal Footer -->
         <div class="kasp-modal-footer" style="padding: 10px 20px; border-top: 1px solid var(--color-border); display: flex; justify-content: space-between; align-items: center; background: var(--color-surface); font-size: 11px; color: var(--color-text-secondary);">
           <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
-            <span style="font-weight: 600; color: var(--color-primary);">Doğrulanan Sistemler:</span>
+            <span style="font-weight: 600; color: var(--color-primary);">${escapeHtml(t("pfd_contents", lang))}</span>
             <span>48" Ana Hat &amp; Pig Kovanları</span>
             <span>•</span>
             <span>MFS Çoklu Siklon</span>
@@ -2584,19 +2570,6 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                         ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(inputs.esd_duty_count || 1) === n ? "selected" : ""}>${n}Akt</option>`).join("")}
                       </select>
                     </div>
-                  </label>
-                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                    ΔP (bar)
-                    <input type="number" id="input-param-esd-dp" step="0.05" min="0.05" value="${inputs.esd_allowable_dp_bar}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                  </label>
-                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                    Vana Tipi
-                    <select id="select-param-esd-type" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
-                      <option value="full_bore_ball" ${inputs.esd_valve_type === "full_bore_ball" ? "selected" : ""}>Full-Bore Ball</option>
-                      <option value="ball" ${inputs.esd_valve_type === "ball" ? "selected" : ""}>Ball</option>
-                      <option value="butterfly" ${inputs.esd_valve_type === "butterfly" ? "selected" : ""}>Butterfly</option>
-                      <option value="gate" ${inputs.esd_valve_type === "gate" ? "selected" : ""}>Gate</option>
-                    </select>
                   </label>
                 </div>
               </div>
@@ -3097,24 +3070,17 @@ function renderParameterProvenancePanel(paramSources, filterSource = "all", sear
         </div>
       </div>
 
-      <!-- Dynamic Coupling Verification Banner -->
+      <!-- Results of the two real checks; the other panels only repeated values set from each other -->
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-bottom: 12px;">
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.10); border: 1px solid rgba(16, 185, 129, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #34d399;">✓ Kompresör Çıkış = Gas Cooler Giriş</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">N05 Basma &amp; E-101 Giriş Sıcaklığı birebir kenetli (${couplingChecks.compressor_outlet_equals_cooler_inlet ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(56, 189, 248, 0.10); border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #38bdf8;">✓ 4 Ana/Ünite Header Ortak Çap Kuralı</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">Station/Unit Suction &amp; Discharge en büyük header çapına eşit (${couplingChecks.headers_equalized_to_max_non_equipment_header ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #fbbf24;">✓ ESD &amp; PSV Atmosfer Şartları</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">P_atm &amp; T_atm Tasarım Sekmesinden dinamik alınır (${couplingChecks.esd_and_psv_coupled_to_design_ambient ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(168, 85, 247, 0.10); border: 1px solid rgba(168, 85, 247, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #c084fc;">✓ ESD Basınç &amp; Hacim Eşleşmesi</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">YB = P_out, DB = P_in + kullanıcı boşaltma hacimleri (${couplingChecks.esd_hp_uses_compressor_p_out_and_lp_uses_p_in ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
+        ${[
+          ["header_common_size", couplingChecks.headers_equalized_to_max_nps],
+          ["spec_4500_dp_limits", couplingChecks.spec_4500_piping_compliance],
+        ].filter(([, check]) => check).map(([key, check]) => `
+          <div style="padding: 7px 10px; border-radius: 6px; background: ${check.verified ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.10)"}; border: 1px solid ${check.verified ? "rgba(16, 185, 129, 0.35)" : "rgba(245, 158, 11, 0.35)"}; font-size: 10.5px;">
+            <div style="font-weight: 700; color: ${check.verified ? "#34d399" : "#fbbf24"};">${escapeHtml(t(key, lang))}: ${escapeHtml(t(check.verified ? "check_passed" : "check_failed", lang))}</div>
+            <div style="color: var(--color-text-secondary); margin-top: 2px;">${escapeHtml(check.summary_tr || "")}</div>
+          </div>
+        `).join("")}
       </div>
 
       <div style="display: grid; grid-template-columns: 1fr; gap: 12px;">

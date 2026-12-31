@@ -292,8 +292,8 @@ def test_chart_data_builder_uses_real_thermodynamic_states_and_turbine_metrics()
     sankey_total_fuel_kw = sankey_links[0]["value"] + sankey_links[1]["value"]
     assert sankey_total_fuel_kw == pytest.approx(expected_fuel_kw, rel=0.03)
 
-    # 5. Radar differentiates efficiency (axis 1) and load factor (axis 3) across turbines
+    # 5. Radar differentiates efficiency (axis 1) and load factor (axis 2) across turbines
     t0_r = charts["turbine_radar"]["series"][0]["values"]
     t1_r = charts["turbine_radar"]["series"][1]["values"]
     assert t0_r[1] > t1_r[1] + 5.0, f"Radar efficiency score did not differentiate: {t0_r[1]} vs {t1_r[1]}"
-    assert t0_r[3] != t1_r[3], f"Radar load score remained identical: {t0_r[3]} vs {t1_r[3]}"
+    assert t0_r[2] != t1_r[2], f"Radar load score remained identical: {t0_r[2]} vs {t1_r[2]}"

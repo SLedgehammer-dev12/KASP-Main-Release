@@ -29,7 +29,6 @@ from kasp.core.thermo_design_orchestration import ThermoDesignOrchestrator
 from kasp.core.thermo_design_support import (
     apply_fallback_tracking,
     build_design_results_payload,
-    build_uncertainty_measurements,
     build_uncertainty_payload,
     compute_stage_pressure_ratio,
     fuel_not_combustible_warning,
@@ -752,6 +751,7 @@ class ThermoEngine:
             'fuel_gas_properties': self.calculate_fuel_gas_properties(fuel_composition),
             'warnings': perf_warnings,
         }
+        self._set_uncertainty(results, poly_eff, p1, t1, p2, t2, inputs['gas_comp'], eos)
         if hasattr(self.thermo_solver, "_fallback_tracker"):
             nonconv = self.thermo_solver._fallback_tracker.solver_nonconverged_info()
             if nonconv:
@@ -1130,59 +1130,60 @@ class ThermoEngine:
         finally:
             self.thermo_solver._active_eos_chain = saved_chain
 
-    def _add_uncertainty_result(self, results, inputs, p_in_pa, p_out_pa, t_in_k, mass_flow_per_unit):
-        if not self.uncertainty_analyzer or not inputs.get("enable_uncertainty", False):
-            results["uncertainty"] = None
+    def _measured_efficiency_uncertainty(self, poly_eff, p1_pa, t1_k, p2_pa, t2_k, gas_comp, eos):
+        """Uncertainty of the polytropic efficiency found from measured P1, T1, P2 and T2 (single section)."""
+        gas_obj = self._create_gas_object(gas_comp, eos)
+
+        def measured_efficiency(m):
+            state_in = self.thermo_solver.get_properties(m["p_in"], m["t_in"], gas_obj, eos)
+            state_out = self.thermo_solver.get_properties(m["p_out"], m["t_out"], gas_obj, eos)
+            eta = CompressorAerodynamics.calculate_polytropic_efficiency(
+                state_in, state_out, R_UNIVERSAL_J_MOL_K / (state_in.MW / 1000.0),
+                thermo_solver=self.thermo_solver, gas_obj=gas_obj, eos=eos,
+            )
+            if not 0.0 < eta < 1.0:  # 0 and 1 are error and clamp values; they would hide the sensitivity
+                raise ValueError("politropik verim fiziksel sınırların dışında")
+            return eta
+
+        analysis = self.uncertainty_analyzer.analyze_uncertainty(
+            {"p_in": p1_pa, "t_in": t1_k, "p_out": p2_pa, "t_out": t2_k},
+            {
+                "p_in": "pressure_transducer_high",
+                "t_in": "temperature_rtd_pt100",
+                "p_out": "pressure_transducer_high",
+                "t_out": "temperature_rtd_pt100",
+            },
+            measured_efficiency,
+        )
+        if analysis["sensitivity_failures"]:
+            raise ValueError("duyarlılığı bulunamayan ölçümler: " + ", ".join(analysis["sensitivity_failures"]))
+        return build_uncertainty_payload(analysis, poly_eff)
+
+    def _set_uncertainty(self, results, *measurements):
+        """Store the efficiency uncertainty, or None and a visible warning when it cannot be found."""
+        results["uncertainty"] = None
+        if not self.uncertainty_analyzer:
             return
-
-        def recalc_poly_eff(perturbed_measurements):
-            """Pertürbe edilmiş ölçümlerle tasarım hesaplamasını yeniden çalıştırır."""
-            modified_inputs = dict(inputs)
-            modified_inputs.update({
-                "p_in": float(perturbed_measurements["p_in"]),
-                "p_in_unit": "bar",
-                "p_out": float(perturbed_measurements["p_out"]),
-                "p_out_unit": "bar",
-                "t_in": float(perturbed_measurements["t_in"]),
-                "t_in_unit": "K",
-                "flow": float(perturbed_measurements["flow"]),
-                "flow_unit": "kg/s",
-                "enable_uncertainty": False,
-            })
-            try:
-                recalc_result = self.calculate_design_performance(modified_inputs)
-                return recalc_result.get("actual_poly_efficiency", 0.0)
-            except Exception as error:
-                # Basarisiz pertürbasyonu "sifir duyarlilik" gibi gosterme; yukari ilet (P3-21)
-                self.logger.warning(f"Belirsizlik pertürbasyon hesabi basarisiz: {error}")
-                raise
-
         try:
-            uncertainty_result = self.uncertainty_analyzer.analyze_uncertainty(
-                build_uncertainty_measurements(
-                    {
-                        "p_in": p_in_pa / 1e5,
-                        "p_out": p_out_pa / 1e5,
-                        "t_in": t_in_k,
-                        "flow": mass_flow_per_unit,
-                    }
-                ),
-                {
-                    "p_in": "pressure_transducer_high",
-                    "p_out": "pressure_transducer_high",
-                    "t_in": "temperature_rtd_pt100",
-                    "flow": "flow_orifice",
-                },
-                recalc_poly_eff,
-                "polytropic_efficiency",
-            )
-            results["uncertainty"] = build_uncertainty_payload(
-                uncertainty_result,
-                results["actual_poly_efficiency"],
-            )
+            results["uncertainty"] = self._measured_efficiency_uncertainty(*measurements)
         except Exception as error:
             self.logger.warning(f"Belirsizlik modulu basarisiz: {error}")
-            results["uncertainty"] = None
+            results.setdefault("warnings", []).append(f"Politropik verim belirsizliği hesaplanamadı: {error}")
+
+    def _add_uncertainty_result(self, results, inputs, context, eos):
+        """The efficiency is a design input, so this is the uncertainty of a test that would measure it."""
+        results["uncertainty"] = None
+        if not inputs.get("enable_uncertainty", False):
+            return
+        if context["num_stages"] > 1:
+            results.setdefault("warnings", []).append(
+                "Belirsizlik hesaplanmadı: ölçülen verim yalnızca tek kesit için tanımlıdır, kademeler ayrı değerlendirilmelidir."
+            )
+            return
+        self._set_uncertainty(
+            results, results["actual_poly_efficiency"], context["p_in_pa"], context["t_in_k"],
+            context["p_out_pa"], results["t_out"] + 273.15, inputs["gas_comp"], eos,
+        )
 
     def _calculate_design_energy_context(self, inputs, context, stage_loop):
         final_t_out_k = stage_loop["final_t_out_k"]
@@ -1404,10 +1405,8 @@ class ThermoEngine:
                     self._add_uncertainty_result(
                         results,
                         inputs,
-                        context["p_in_pa"],
-                        context["p_out_pa"],
-                        context["t_in_k"],
-                        context["mass_flow_per_unit"],
+                        context,
+                        context["eos"],
                     )
                 finally:
                     if eos_chain is not None:
@@ -1567,10 +1566,8 @@ class ThermoEngine:
                 self._add_uncertainty_result(
                     results,
                     final_inputs,
-                    context["p_in_pa"],
-                    context["p_out_pa"],
-                    context["t_in_k"],
-                    context["mass_flow_per_unit"],
+                    context,
+                    results.get("effective_eos") or context["eos"],
                 )
             except Exception as e:
                 self.logger.debug("Tutarlilik sonrasi belirsizlik ekleme hatasi: %s", e)
