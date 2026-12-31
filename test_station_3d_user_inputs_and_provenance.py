@@ -208,8 +208,13 @@ class TestCompressorToGasCoolerCouplingAndUserInputs:
         ac_38 = st_cool_38["equipment_sizing"]["air_coolers"]
         nodes_38 = {n["id"]: n for n in st_cool_38["nodes"]}
 
-        # Exact verification: Compressor outlet temp == Gas cooler inlet temp
-        assert ac_38["inlet_temp_c"] == pytest.approx(design_res["t_out_c"], abs=0.15)
+        # Exact verification: Compressor outlet temp == Gas cooler inlet temp, solved from the
+        # pressure after cyclone + filter (engine review finding 56), so above the design tab value
+        nozzle_res = execute_design_calculation(
+            {**design_inputs, "p_in": nodes_38["N04_FILTER_OUTLET"]["pressure_bar"]}
+        )
+        assert ac_38["inlet_temp_c"] == pytest.approx(nozzle_res["t_out_c"], abs=0.15)
+        assert ac_38["inlet_temp_c"] > design_res["t_out_c"]
         assert nodes_38["N05_COMPRESSOR_DISCHARGE"]["temp_c"] == pytest.approx(ac_38["inlet_temp_c"], abs=0.05)
         assert nodes_38["N06_DISCHARGE_HEADER"]["temp_c"] == pytest.approx(ac_38["inlet_temp_c"], abs=0.05)
         assert st_cool_38["station_piping"]["lines"]["unit_discharge_header"]["temp_c"] == pytest.approx(

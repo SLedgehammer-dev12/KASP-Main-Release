@@ -154,8 +154,11 @@ def test_station_uses_real_design_results():
         },
     }
     res = calculate_station_process_model(inputs, design_results=design)
-    assert res["station_summary"]["total_power_mw"] == pytest.approx(3.0, abs=0.01)
-    assert res["nodes"][4]["temp_c"] == pytest.approx(111.0, abs=0.1)
+    # Engine review finding 56: the design tab power is shown, the station solves from the filter outlet pressure.
+    assert res["station_summary"]["design_basis_power_kw"] == pytest.approx(2999.0)
+    live = calculate_station_process_model({**inputs, "poly_eff": 80.0})  # the efficiency the design tab reached
+    assert res["station_summary"]["total_power_mw"] == live["station_summary"]["total_power_mw"]
+    assert res["nodes"][4]["temp_c"] == live["nodes"][4]["temp_c"]
 
 
 def test_station_mfs_dynamic_sizing_and_spec_5260_4500_compliance():

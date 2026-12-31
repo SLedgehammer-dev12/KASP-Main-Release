@@ -151,10 +151,12 @@ def test_thin_branch_wall_fails_hoop_check_and_overall(monkeypatch):
 
 
 def test_requested_size_without_adequate_wall_is_reported():
-    # 40" X70 needs 25.9 mm nominal under B31.3; the catalogue stops at 20.62 mm.
-    res = network(pipe_standard="ASME B31.3", common_header_nominal="40")
-    assert res["lines"]["unit_discharge_header"]["nominal_key"] != "40"
-    assert any("L-109A" in w and '40"' in w for w in res["warnings"])
+    # Finding 58: 40" X70 needs 25.9 mm nominal under B31.3; the thicker catalogue walls now cover it.
+    line = network(pipe_standard="ASME B31.3", common_header_nominal="40")["lines"]["unit_discharge_header"]
+    assert line["nominal_key"] == "40" and line["wall_thickness_mm"] >= 25.9
+    # Still no wall that thick: an error naming the line and size, not a silently smaller pipe.
+    with pytest.raises(ValueError, match='40"'):
+        network(pipe_standard="ASME B31.3", common_header_nominal="40", p_out_bar=250.0)
 
 
 def test_impossible_design_factor_is_rejected():
@@ -219,13 +221,17 @@ SUCTION_SIDE = {
 
 def test_suction_flanges_cover_settle_out_pressure():
     # 40 -> 75 bar: 50 bar design alone gives CL300 (51.1 bar); settle-out is (75*50 + 40*40)/90 = 59.4 bar.
-    res = station(p_in=40)
+    # Finding 60: settle-out is now the default design pressure of these lines.
+    lines = station(p_in=40)["station_piping"]["lines"]
+    assert lines["suction_header"]["design_pressure_bar"] == pytest.approx(59.44, abs=0.01)
+    # A lower entered design pressure is kept, but the class still covers settle-out and says so.
+    res = station(p_in=40, suction_design_pressure_bar=49)
     lines = res["station_piping"]["lines"]
-    assert lines["suction_header"]["design_pressure_bar"] == pytest.approx(50.0)
+    assert lines["suction_header"]["design_pressure_bar"] == pytest.approx(50.0, abs=0.02)
     assert {key: lines[key]["flange_class"] for key in SUCTION_SIDE} == dict.fromkeys(SUCTION_SIDE, "CL600")
     assert res["pid_topology"]["pressure_classes"]["suction"] == "CL600"
     # Upstream of the station isolation valve the trapped gas cannot reach the line.
-    assert lines["mainline_inlet"]["flange_class"] == "CL300"
+    assert station(p_in=40)["station_piping"]["lines"]["mainline_inlet"]["flange_class"] == "CL300"
     notes = [w for w in res["warnings"] if w.startswith("Flanş Sınıfı")]
     assert len(notes) == 1
     assert "59.4 bar" in notes[0] and "tahmini" in notes[0] and "L-102" in notes[0]
@@ -240,8 +246,13 @@ def test_settle_out_uses_entered_volumes():
 
 def test_wall_that_cannot_hold_settle_out_is_warned_not_resized():
     # 45 -> 75 bar: 61.7 bar * 508 / (2 * 6.31) = 248 MPa on L-102, limit 0.5 * 483 = 241.5 MPa.
-    res = station()
+    # Finding 60: only reachable with an entered design pressure below settle-out (55 bar(a) here).
+    res = station(suction_design_pressure_bar=54)
     warning = next(w for w in res["warnings"] if "denge" in w and "et kalınlığı" in w)
     assert "61.7 bar" in warning and "L-102" in warning
     assert "L-103" not in warning  # 14" line: 174 MPa
     assert res["station_piping"]["lines"]["suction_header"]["wall_thickness_mm"] == 6.35
+    # Without that input the lines are sized for settle-out.
+    default = station()
+    assert default["station_piping"]["lines"]["suction_header"]["wall_thickness_mm"] == 9.52
+    assert not [w for w in default["warnings"] if "denge" in w and "et kalınlığı" in w]

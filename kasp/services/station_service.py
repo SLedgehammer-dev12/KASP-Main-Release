@@ -19,6 +19,7 @@ from kasp.core.constants import MOLAR_MASSES, R_UNIVERSAL_J_MOL_K, normalize_com
 from kasp.core.contracts import design_range_errors
 from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.performance_corrections import ambient_pressure_from_altitude_kpa, site_ambient_pressure_pa
+from kasp.core.pipe_sizing import default_design_pressure_bar, nd_sort_key
 from kasp.core.thermo import ThermoEngine
 from kasp.core.thermo_design_support import fuel_not_combustible_warning
 from kasp.core.units import UnitSystem
@@ -271,6 +272,18 @@ def _next_standard_dn(dn_mm: float) -> float:
     return float(dn_mm)
 
 
+def _blowdown_flow_kgs(volume_m3: float, p0_bar: float, p_atm_bar: float, tau_min: float, rho_kgm3: float) -> float:
+    """Initial mass flow that brings the section to near atmospheric pressure in `tau_min` minutes."""
+    p_atm = max(0.35, float(p_atm_bar))
+    p0 = max(p_atm + 0.20, float(p0_bar))
+    # Target depressurization pressure tied to site atmospheric pressure (API 521 blowdown to atmospheric vent)
+    p_target = max(p_atm * 1.25, p_atm + 0.15)
+    if p0 <= p_target:
+        p_target = 0.5 * (p0 + p_atm)
+    inventory_kg = max(0.5, float(volume_m3)) * max(0.05, float(rho_kgm3))
+    return max(0.005, inventory_kg / (max(1.0, float(tau_min)) * 60.0) * math.log(max(1.02, p0 / p_target)))
+
+
 def _size_esd_blowdown_section(
     path: str,
     piping_volume_m3: float,
@@ -300,17 +313,10 @@ def _size_esd_blowdown_section(
         p_atm_val = max(0.35, float(p_atm_bar))
         p0_val = max(p_atm_val + 0.20, float(upstream_pressure_bar))
         tau_min = max(1.0, float(depressurization_time_min))
-        tau_s = tau_min * 60.0
-
-        # Target depressurization pressure tied to site atmospheric pressure (API 521 blowdown to atmospheric vent)
-        p_target_bar = max(p_atm_val * 1.25, p_atm_val + 0.15)
-        if p0_val <= p_target_bar:
-            p_target_bar = 0.5 * (p0_val + p_atm_val)
 
         rho_0 = max(0.05, float(gas_density_kgm3))
         gas_inventory_kg = vol_m3 * rho_0
-        log_ratio = math.log(max(1.02, p0_val / max(0.05, p_target_bar)))
-        blowdown_mass_flow_total_kgs = max(0.005, (gas_inventory_kg / tau_s) * log_ratio)
+        blowdown_mass_flow_total_kgs = _blowdown_flow_kgs(vol_m3, p0_val, p_atm_val, tau_min, rho_0)
         flow_per_valve = blowdown_mass_flow_total_kgs / duty
 
         # Effective mean BDV inlet gas temperature incorporating ambient wall heat transfer (API 521)
@@ -630,6 +636,7 @@ def _size_compressor_auxiliaries(
     p_in_bar: float,
     p_out_bar: float,
     ambient_temp_c: float,
+    driver_power_per_unit_kw: float,
 ) -> Dict[str, Any]:
     """Size turbo-compressor unit auxiliaries per Spec 4500 §5.5-5.8, §6.x, §8.x & Ozel §4.8, §6.1."""
     warnings: List[str] = []
@@ -676,7 +683,7 @@ def _size_compressor_auxiliaries(
 
     fuel_warning = fuel_not_combustible_warning(lhv_kj_kg)
     if fuel_warning is None:
-        fuel_per_unit_kgh = round((power_per_unit_kw * heat_rate_kj_kwh) / lhv_kj_kg, 1)
+        fuel_per_unit_kgh = round((driver_power_per_unit_kw * heat_rate_kj_kwh) / lhv_kj_kg, 1)
         fuel_per_unit_sm3h = round(fuel_per_unit_kgh / max(0.05, std_rho_kg_sm3), 1)
     else:
         fuel_per_unit_kgh = None
@@ -1108,7 +1115,7 @@ def _assign_flange_classes(
         line["flange_class"] = flange_class
     if settle_out_tags:
         warnings.append(
-            f"{', '.join(settle_out_tags)}: sınıfı tasarım basıncı değil, tahmini denge (settle-out) basıncı "
+            f"{', '.join(settle_out_tags)}: sınıfı girilen tasarım basıncı değil, tahmini denge (settle-out) basıncı "
             f"{settle_out_bar:.1f} bar(a) belirledi (ESD hacimlerinden)."
         )
     return warnings
@@ -1167,9 +1174,13 @@ def _build_pid_topology(
     psv_set_bar: float,
     bdv_time_min: float,
     asv_size_in: str,
+    psv_size_in: str,
+    bdv_lp_size_in: str,
+    bdv_hp_size_in: str,
     suction_pressure_bar: float,
     discharge_pressure_bar: float,
     total_mass_flow_kgs: float,
+    export_mass_flow_kgs: float,
 ) -> Dict[str, Any]:
     """Build structured ANSI/ISA-5.1 + ISO 10628-2 P&ID topology contract."""
     pid_lines: List[Dict[str, Any]] = []
@@ -1216,9 +1227,9 @@ def _build_pid_topology(
         {"tag": "NRV-BP-101", "valve_type": "check", "actuator": "none", "fail_action": "NA", "size_in": disch_nps, "equip_key": "station_bypass_valve"},
         {"tag": "PCV-101", "valve_type": "globe", "actuator": "pneumatic", "fail_action": "FC", "size_in": recycle_nps, "equip_key": "station_recycle"},
         {"tag": "TCV-101", "valve_type": "globe", "actuator": "pneumatic", "fail_action": "FO", "size_in": disch_nps, "equip_key": "cooler_bypass"},
-        {"tag": "PSV-101A/B", "valve_type": "psv", "actuator": "spring", "fail_action": "FO", "size_in": '8"x10"', "equip_key": "safety_relief"},
-        {"tag": "BDV-LP", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": '6"', "equip_key": "esd_valves"},
-        {"tag": "BDV-HP", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": '6"', "equip_key": "esd_valves"},
+        {"tag": "PSV-101A/B", "valve_type": "psv", "actuator": "spring", "fail_action": "FO", "size_in": psv_size_in, "equip_key": "safety_relief"},
+        {"tag": "BDV-LP", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": bdv_lp_size_in, "equip_key": "esd_valves"},
+        {"tag": "BDV-HP", "valve_type": "ball", "actuator": "hydraulic", "fail_action": "FO", "size_in": bdv_hp_size_in, "equip_key": "esd_valves"},
     ]
     for idx in range(comp_op_count + 1):
         valves.append({
@@ -1247,7 +1258,7 @@ def _build_pid_topology(
         {"tag_code": "PT", "loop_num": "301", "mount": "field", "signal": "electric", "value": n7_pres, "unit": "bar"},
         {"tag_code": "ESD", "loop_num": "101", "mount": "sis", "signal": "electric", "value": f"{int(round(bdv_time_min))}m", "unit": ""},
         {"tag_code": "PT", "loop_num": "401", "mount": "field", "signal": "electric", "value": n8_pres, "unit": "bar"},
-        {"tag_code": "FT", "loop_num": "401", "mount": "field", "signal": "electric", "value": round(total_mass_flow_kgs, 1), "unit": "kg/s"},
+        {"tag_code": "FT", "loop_num": "401", "mount": "field", "signal": "electric", "value": round(export_mass_flow_kgs, 1), "unit": "kg/s"},
     ]
 
     interlocks = [
@@ -1613,7 +1624,17 @@ def calculate_station_process_model(
     thermo_warnings: List[str] = [
         str(w.get("message") if isinstance(w, dict) else w) for w in dr.get("warnings") or [] if w
     ]
-    if (design_head is None or design_t_discharge is None or design_power_per_unit is None) and gas_obj is not None:
+    # Design results are for the pressure at the station inlet. The compressor sees the pressure after the cyclones
+    # and filters, so the station always solves at that pressure and shows the design power next to its own.
+    design_basis_power_kw = (
+        round(design_power_per_unit * comp_op_count * (
+            (mass_flow_kgs / comp_op_count) / design_flow_per_unit if design_flow_per_unit else 1.0
+        ), 1)
+        if design_power_per_unit and design_power_per_unit > 0 else None
+    )
+    driver_power_per_unit_kw = None
+    solved_at_compressor_inlet = False
+    if gas_obj is not None:
         raw_poly_eff = _first_number(inputs.get("poly_eff"), design_eff, 82.5)
 
         try:
@@ -1653,11 +1674,10 @@ def calculate_station_process_model(
             if live_thermo_res:
                 live_head_kj = _first_number(live_thermo_res.get("head_kj_kg"))
                 live_head_j = _first_number(live_thermo_res.get("head_polytropic"))
-                if design_head is None:
-                    if live_head_kj and live_head_kj > 0:
-                        design_head = live_head_kj
-                    elif live_head_j and live_head_j > 0:
-                        design_head = live_head_j / 1000.0
+                if live_head_kj and live_head_kj > 0:
+                    design_head = live_head_kj
+                elif live_head_j and live_head_j > 0:
+                    design_head = live_head_j / 1000.0
                 live_eff_val = _first_number(live_thermo_res.get("actual_poly_efficiency"), raw_poly_eff)
                 if live_eff_val is not None and 0.0 < live_eff_val <= 1.0:
                     live_eff_val *= 100.0
@@ -1666,21 +1686,26 @@ def calculate_station_process_model(
                 live_tout = _first_number(live_thermo_res.get("t_out_c"), live_thermo_res.get("t_out"))
                 if live_tout is not None and live_tout > 200.0:
                     live_tout -= 273.15
-                if design_t_discharge is None and live_tout is not None:
+                if live_tout is not None:
                     design_t_discharge = live_tout
                 live_p_unit = _first_number(
                     live_thermo_res.get("power_shaft_per_unit_kw"),
                     live_thermo_res.get("power_unit_kw"),
                 )
-                if design_power_per_unit is None and live_p_unit and live_p_unit > 0:
+                if live_p_unit and live_p_unit > 0:
                     design_power_per_unit = live_p_unit
                     design_flow_per_unit = mass_flow_kgs / comp_op_count
+                    solved_at_compressor_inlet = True
+                driver_power_per_unit_kw = _first_number(live_thermo_res.get("power_motor_per_unit_kw"))
                 for w_msg in (live_thermo_res.get("warnings") or []):
                     if w_msg:
                         thermo_warnings.append(str(w_msg))
         except Exception as exc:
             logger.warning("Station live ThermoEngine fallback triggered: %s", exc)
             thermo_warnings.append(
+                f"Kompresör hesabı filtre çıkış basıncında yapılamadı; tasarım sekmesinin gücü kullanıldı, "
+                f"filtre kaybı dahil değildir ({exc})."
+                if design_basis_power_kw else
                 f"Kompresör hesabı seçilen yöntemle yapılamadı; güç ve sıcaklık yaklaşık formülle bulundu ({exc})."
             )
 
@@ -1726,6 +1751,13 @@ def calculate_station_process_model(
         )
         power_per_unit_kw = round(total_power_kw / comp_op_count, 1)
 
+    power_basis = (
+        f"filtre çıkışındaki {p_comp_inlet:.2f} bar(a) emiş basıncında; siklon ve filtre kaybı "
+        f"({p_in - p_comp_inlet:.2f} bar) dahil, boru kayıpları hariç"
+        if solved_at_compressor_inlet
+        else f"istasyon girişindeki {p_in:.2f} bar(a) basıncında; siklon ve filtre kaybı hariç"
+    )
+
     shelter_width_m = 24.0
     shelter_length_m = round(14.0 * comp_total_count + 8.0, 1)
     shelter_height_m = 12.5
@@ -1745,7 +1777,12 @@ def calculate_station_process_model(
         p_in_bar=p_in,
         p_out_bar=p_out,
         ambient_temp_c=ambient_temp_c,
+        driver_power_per_unit_kw=driver_power_per_unit_kw or power_per_unit_kw,
     )
+    # Fuel leaves the process gas upstream of the cooler. A fuel gas with its own composition comes from elsewhere.
+    # Cooler, valves and pipes stay sized for the full flow, which also covers running on external fuel.
+    fuel_flow_kgs = 0.0 if inputs.get("fuel_gas_comp") else (comp_aux["fuel_gas_system"]["total_fuel_kgh"] or 0.0) / 3600.0
+    export_flow_kgs = mass_flow_kgs - fuel_flow_kgs
 
     # 5. Anti-Surge & Recycle Lines Sizing (with selected eos_model)
     surge_flow_limit = round(0.68 * flow_per_comp, 2)
@@ -1760,7 +1797,10 @@ def calculate_station_process_model(
             p_in_val = max(0.5, float(p_in_bar))
             p_out_val = max(0.1, float(p_out_bar))
             if p_in_val <= p_out_val:
-                p_out_val = p_in_val * 0.8
+                return None, [
+                    f"Vana boyutlandırılmadı: çıkış basıncı ({p_out_val:.2f} bar(a)) giriş basıncından "
+                    f"({p_in_val:.2f} bar(a)) düşük değil."
+                ]
 
             res = ControlValveAdapter().calculate(
                 {
@@ -2209,9 +2249,6 @@ def calculate_station_process_model(
         1,
     )
 
-    # 8. Mainline Pigging Units
-    mainline_nps = 24 if mass_flow_kgs < 50 else (36 if mass_flow_kgs < 120 else 48)
-
     # 9. Process Nodes Matrix (Compressor Outlet == Unit Discharge Header == Gas Cooler Inlet)
     nodes = [
         {
@@ -2269,7 +2306,7 @@ def calculate_station_process_model(
             "name": "Ünite Basma Kolektörü / Soğutucu Girişi (Unit Discharge Header)",
             "pressure_bar": round(p_out - 0.05, 2),
             "temp_c": t_cooler_inlet_c,
-            "flow_kgs": round(mass_flow_kgs, 2),
+            "flow_kgs": round(export_flow_kgs, 2),
             "phase": "Basma Kolektör Gazı (Soğutucu Girişi)",
             "state_desc": "Gaz soğutucu sıcak girişi ve ana recycle ayrım noktası",
             "color": "#dc2626",
@@ -2279,7 +2316,7 @@ def calculate_station_process_model(
             "name": "Soğutucu Çıkışı (Post-Cooler)",
             "pressure_bar": p_post_cooler,
             "temp_c": round(t_target_pipeline, 1),
-            "flow_kgs": round(mass_flow_kgs, 2),
+            "flow_kgs": round(export_flow_kgs, 2),
             "phase": "Soğutulmuş Hat Gazı",
             "state_desc": f"{cooler_bays_count} bay hava soğutucu çıkışı",
             "color": "#10b981",
@@ -2289,7 +2326,7 @@ def calculate_station_process_model(
             "name": "Ana Hat İletim Basma (Mainline Out)",
             "pressure_bar": round(p_post_cooler - 0.05, 2),
             "temp_c": round(t_target_pipeline, 1),
-            "flow_kgs": round(mass_flow_kgs, 2),
+            "flow_kgs": round(export_flow_kgs, 2),
             "phase": "Şebeke Teslim Gazı",
             "state_desc": "Pig Atıcı (Trap) sonrası ana iletim hattı",
             "color": "#059669",
@@ -2319,6 +2356,72 @@ def calculate_station_process_model(
     disch_len_user_override = _has_explicit_value(inputs, "discharge_equiv_length_m")
     suction_equiv_length_m = _read_number(inputs, "suction_equiv_length_m", 120.0, "Emiş eşdeğer boru uzunluğu (m)", 1.0, 50000.0)
     discharge_equiv_length_m = _read_number(inputs, "discharge_equiv_length_m", 150.0, "Basma eşdeğer boru uzunluğu (m)", 1.0, 50000.0)
+
+    # 10a. Design pressure per side. Without an entry the default covers normal operation, the PSV set pressure
+    # (discharge) and the pressure of the trapped gas after a trip (suction side of the isolation valves).
+    esd_hp_user_override = _has_explicit_value(inputs, "esd_hp_volume_m3")
+    esd_lp_user_override = _has_explicit_value(inputs, "esd_lp_volume_m3")
+    esd_hp_volume_m3 = _read_number(inputs, "esd_hp_volume_m3", 50.0, "Yüksek basınç boşaltma hacmi (m³)", 0.5)
+    esd_lp_volume_m3 = _read_number(inputs, "esd_lp_volume_m3", 40.0, "Düşük basınç boşaltma hacmi (m³)", 0.5)
+    esd_count = _read_count(inputs, ("esd_count",), "ESD/BDV vana adedi", 6, zero_is_auto=False) or 2
+    esd_duty_count = _read_count(inputs, ("esd_duty_count",), "Eşzamanlı ESD/BDV adedi", esd_count, zero_is_auto=False) or 1
+    settle_out_bar = (p_out * esd_hp_volume_m3 + p_in * esd_lp_volume_m3) / (esd_hp_volume_m3 + esd_lp_volume_m3)
+    psv_set_bar_a = psv_set_pressure_bar + p_atm_bar
+
+    def _side_design_pressure(key: str, side: str, p_oper: float, cover_bar_a: float, cover_label: str) -> Dict[str, Any]:
+        entered = _read_number(inputs, key, None, f"{side} tasarım basıncı (bar(g))")
+        margin = default_design_pressure_bar(p_oper)
+        if entered is None:
+            covered = cover_bar_a > margin
+            return {
+                "value_bar_a": round(max(margin, cover_bar_a), 2),
+                "source": "derived",
+                "basis": f"{cover_label} {cover_bar_a:.1f} bar(a)" if covered else "işletme basıncı + %15 (en az 10 bar)",
+                "covers_all": True,
+            }
+        value = entered + p_atm_bar
+        if value <= p_oper:
+            raise ValueError(
+                f"{side} tasarım basıncı ({entered:g} bar(g)) işletme basıncından "
+                f"({p_oper - p_atm_bar:.2f} bar(g)) büyük olmalıdır."
+            )
+        return {
+            "value_bar_a": round(value, 2),
+            "source": "user",
+            "basis": "kullanıcı girişi",
+            "covers_all": value >= cover_bar_a - 0.005,
+        }
+
+    design_pressures = {
+        "suction": _side_design_pressure(
+            "suction_design_pressure_bar", "Emiş", p_in, settle_out_bar, "tahmini denge (settle-out) basıncı"
+        ),
+        "discharge": _side_design_pressure(
+            "discharge_design_pressure_bar", "Basma", p_out, psv_set_bar_a, "PSV ayar basıncı"
+        ),
+    }
+    design_pressure_warnings: List[str] = []
+    suction_design, discharge_design = design_pressures["suction"], design_pressures["discharge"]
+    if not suction_design["covers_all"]:
+        design_pressure_warnings.append(
+            f"Emiş tasarım basıncı ({suction_design['value_bar_a'] - p_atm_bar:.1f} bar(g)) tahmini denge (settle-out) "
+            f"basıncının ({settle_out_bar - p_atm_bar:.1f} bar(g)) altında."
+        )
+    elif suction_design["source"] == "derived" and settle_out_bar > default_design_pressure_bar(p_in):
+        design_pressure_warnings.append(
+            f"Emiş tasarım basıncı girilmedi; ESD hacimlerinden bulunan tahmini denge (settle-out) basıncı "
+            f"{settle_out_bar:.1f} bar(a) kullanıldı."
+        )
+    if not discharge_design["covers_all"]:
+        design_pressure_warnings.append(
+            f"Basma tasarım basıncı ({discharge_design['value_bar_a'] - p_atm_bar:.1f} bar(g)) PSV ayar basıncının "
+            f"({psv_set_pressure_bar:.1f} bar(g)) altında; PSV boruyu korumaz."
+        )
+    rho_hp_discharge = (
+        float(hot_state.density)
+        if (hot_state is not None and getattr(hot_state, "density", None) and math.isfinite(hot_state.density) and hot_state.density > 0)
+        else max(0.2, (p_out * 1e5) / (max(0.1, z_in_real) * R_gas * max(120.0, t_cooler_inlet_c + 273.15)))
+    )
 
     station_piping = PipeSizingService.size_station_network(
         mass_flow_kgs=mass_flow_kgs,
@@ -2350,42 +2453,38 @@ def calculate_station_process_model(
         filter_outlet_nominal=filter_outlet_pipe_choice,
         suction_equiv_length_m=suction_equiv_length_m,
         discharge_equiv_length_m=discharge_equiv_length_m,
+        # Upstream of the inlet valve the trapped gas cannot reach the line
+        inlet_design_bar=suction_design["value_bar_a"] if suction_design["source"] == "user" else None,
+        suction_design_bar=suction_design["value_bar_a"],
+        discharge_design_bar=discharge_design["value_bar_a"],
+        bdv_flow_kgs=_blowdown_flow_kgs(
+            esd_hp_volume_m3, p_out, p_atm_bar, bdv_depressurization_time_min, rho_hp_discharge
+        ) / esd_duty_count,
     )
     p_lines = station_piping["lines"]
+    station_piping["design_pressures"] = design_pressures
+    if not (suction_design["covers_all"] and discharge_design["covers_all"]):
+        station_piping["spec_4500_compliance"]["overall_compliant"] = False
 
     # 10b. Emergency Shutdown & Depressurization (ESD / BDV) Sizing:
     # HP blowdown uses user `esd_hp_volume_m3` at Compressor Outlet Pressure (`p_out`)
     # LP blowdown uses user `esd_lp_volume_m3` at Compressor Inlet Pressure (`p_in`)
     # Both discharge to Design Tab atmospheric pressure (`p_atm_bar`) and ambient temp (`ambient_temp_c`).
-    def _line_size_in(key: str, fallback: float) -> float:
-        raw = (p_lines.get(key) or {}).get("nominal_size_in")
-        try:
-            return float(str(raw).replace('"', "").strip())
-        except (TypeError, ValueError):
-            return fallback
+    def _line_size_in(key: str) -> float:
+        return nd_sort_key(p_lines[key]["nominal_key"])
 
-    esd_hp_user_override = _has_explicit_value(inputs, "esd_hp_volume_m3")
-    esd_lp_user_override = _has_explicit_value(inputs, "esd_lp_volume_m3")
-    esd_hp_volume_m3 = _read_number(inputs, "esd_hp_volume_m3", 50.0, "Yüksek basınç boşaltma hacmi (m³)", 0.5)
-    esd_lp_volume_m3 = _read_number(inputs, "esd_lp_volume_m3", 40.0, "Düşük basınç boşaltma hacmi (m³)", 0.5)
-    settle_out_bar = (p_out * esd_hp_volume_m3 + p_in * esd_lp_volume_m3) / (esd_hp_volume_m3 + esd_lp_volume_m3)
-    flange_warnings = _assign_flange_classes(p_lines, p_in, psv_set_pressure_bar + p_atm_bar, settle_out_bar)
+    def _trap_size(line_key: str, flange_class: str) -> str:
+        return f"{p_lines[line_key]['nominal_size_in']} x {_line_size_in(line_key) + 4:g}\" {flange_class}"
+
+    flange_warnings = _assign_flange_classes(p_lines, p_in, psv_set_bar_a, settle_out_bar)
     settle_out_wall_warnings = _check_walls_at_settle_out(p_lines, settle_out_bar)
     receiver_class = _flange_label(p_lines["mainline_inlet"]["flange_class"])
     launcher_class = _flange_label(p_lines["mainline_outlet"]["flange_class"])
     cooler_nozzle_class = _flange_label(p_lines["cooler_bay_inlet_header"]["flange_class"])
-    pig_receiver_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {receiver_class}"
-    pig_launcher_size = f"{mainline_nps}\" x {mainline_nps + 4}\" {launcher_class}"
-    esd_count = _read_count(inputs, ("esd_count",), "ESD/BDV vana adedi", 6, zero_is_auto=False) or 2
-    esd_duty_count = _read_count(inputs, ("esd_duty_count",), "Eşzamanlı ESD/BDV adedi", esd_count, zero_is_auto=False) or 1
-    esd_suction_line_in = _line_size_in("suction_header", float(mainline_nps))
-    esd_discharge_line_in = _line_size_in("discharge_header", float(mainline_nps))
-
-    rho_hp_discharge = (
-        float(hot_state.density)
-        if (hot_state is not None and getattr(hot_state, "density", None) and math.isfinite(hot_state.density) and hot_state.density > 0)
-        else max(0.2, (p_out * 1e5) / (max(0.1, z_in_real) * R_gas * max(120.0, t_cooler_inlet_c + 273.15)))
-    )
+    pig_receiver_size = _trap_size("mainline_inlet", receiver_class)
+    pig_launcher_size = _trap_size("mainline_outlet", launcher_class)
+    esd_suction_line_in = _line_size_in("suction_header")
+    esd_discharge_line_in = _line_size_in("discharge_header")
 
     esd_suction, esd_suction_warnings = _size_esd_blowdown_section(
         path="ESD-LP-SUCTION",
@@ -2440,10 +2539,31 @@ def calculate_station_process_model(
                 thermo_solver=solver,
                 eos=eos_key,
             )
+            # Cold start: a tripped station cools down to ambient at the settle-out pressure before it is vented
+            t_cold_c = min(float(ambient_temp_c), float(t_target_pipeline))
+            cold_jt = calculate_isenthalpic_jt_flash(
+                p_in_pa=settle_out_bar * 1e5,
+                t_in_k=max(120.0, t_cold_c + 273.15),
+                p_out_pa=2.0e5,
+                gas_obj=gas_obj,
+                thermo_solver=solver,
+                eos=eos_key,
+            )
+            cold_jt["p_in_bar"] = round(settle_out_bar, 2)
             jt_cooling_screening = {
                 "asv_recycle": asv_jt,
                 "hp_blowdown": bdv_jt,
+                "cold_blowdown": cold_jt,
+                "basis": "kararlı izentalpik ön kontrol; geçici rejim (transient) boşaltma analizi değildir",
             }
+            if cold_jt["mdmt_risk"]:
+                esd_warnings.append(
+                    f"Soğuk istasyon boşaltması ({t_cold_c:.0f} °C, {settle_out_bar:.1f} bar(a) → 2 bar(a)): vana çıkışı "
+                    f"{cold_jt['t_out_c']} °C <= -29 °C (MDMT limiti). İzentalpik ön kontroldür, geçici rejim "
+                    "(transient) analizi değildir; düşük sıcaklık çeliği değerlendirilmelidir."
+                )
+            if not (bdv_jt["converged"] and cold_jt["converged"]):
+                esd_warnings.append("Boşaltma JT soğuma ön kontrolü yakınsamadı; sıcaklıklar güvenilir değildir.")
             if bdv_jt.get("mdmt_risk"):
                 esd_warnings.append(
                     f"HP Blowdown JT soğuma riski: çıkış sıcaklığı {bdv_jt['t_out_c']} °C <= -29 °C (MDMT limiti). Düşük sıcaklık karbon çeliği (LTCS) veya paslanmaz çelik değerlendirilmelidir."
@@ -2453,7 +2573,8 @@ def calculate_station_process_model(
                     f"HP Blowdown hidrat riski: çıkış sıcaklığı {bdv_jt['t_out_c']} °C <= hidrat eşiği {bdv_jt['hydrate_temp_c']} °C."
                 )
         except Exception as exc:
-            logger.debug("JT cooling screening skipped: %s", exc)
+            logger.warning("JT cooling screening skipped: %s", exc)
+            esd_warnings.append(f"Boşaltma JT soğuma ön kontrolü yapılamadı: {exc}")
     esd_input_contract = [
         {"key": "esd_hp_volume_m3", "label": "Boşaltılacak yüksek basınç borulama hacmi (m³)", "value": round(esd_hp_volume_m3, 2), "source": "user" if esd_hp_user_override else "derived"},
         {"key": "esd_lp_volume_m3", "label": "Boşaltılacak düşük basınç borulama hacmi (m³)", "value": round(esd_lp_volume_m3, 2), "source": "user" if esd_lp_user_override else "derived"},
@@ -2492,7 +2613,7 @@ def calculate_station_process_model(
         if (cooled_state is not None and getattr(cooled_state, "speed_of_sound", None) and cooled_state.speed_of_sound > 0)
         else math.sqrt(max(1.1, k_in_real) * max(0.1, z_in_real) * R_gas * (t_target_pipeline + 273.15))
     )
-    usm_actual_flow_m3h = round((mass_flow_kgs / max(0.1, rho_cooled)) * 3600.0, 1)
+    usm_actual_flow_m3h = round((export_flow_kgs / max(0.1, rho_cooled)) * 3600.0, 1)
     usm_velocity_ms = float(p_lines["discharge_header"].get("actual_velocity_ms") or 12.0)
     ultrasonic_meter_sizing = {
         "tag": "FT-401",
@@ -2501,9 +2622,9 @@ def calculate_station_process_model(
         "od_mm": p_lines["discharge_header"].get("od_mm", 1016.0),
         "pressure_bar_a": round(p_post_cooler, 2),
         "temperature_c": round(t_target_pipeline, 1),
-        "mass_flow_kgs": round(mass_flow_kgs, 2),
+        "mass_flow_kgs": round(export_flow_kgs, 2),
         "actual_volumetric_flow_m3h": usm_actual_flow_m3h,
-        "standard_flow_mmscmd": round(vol_flow_mmscmd, 2),
+        "standard_flow_mmscmd": round(vol_flow_mmscmd * export_flow_kgs / mass_flow_kgs, 2),
         "gas_velocity_ms": round(usm_velocity_ms, 2),
         "max_recommended_velocity_ms": 25.0,
         "speed_of_sound_ms": round(sos_cooled, 1),
@@ -2551,7 +2672,7 @@ def calculate_station_process_model(
     _add_warnings("ESD", esd_warnings)
     _add_warnings("Yardımcı Tesisler", station_utilities.get("warnings", []))
     _add_warnings("Boru Ağı", station_piping.get("warnings", []))
-    _add_warnings("Boru Ağı", settle_out_wall_warnings)
+    _add_warnings("Tasarım Basıncı", [*design_pressure_warnings, *settle_out_wall_warnings])
     _add_warnings("Flanş Sınıfı", flange_warnings)
 
     # 11. Pipe Flow Vectors (Dynamic speed factors scaled by actual flow velocities)
@@ -2930,7 +3051,7 @@ def calculate_station_process_model(
                     {"param": "operating_count", "label": "Çalışan Ünite Sayısı", "value": comp_op_count, "unit": "adet", "source": comp_cnt_src, "origin_detail": "Tasarım Sekmesi / Gerçek Güç & Debi Zarfı (+1 Yedek)"},
                     {"param": "polytropic_efficiency_pct", "label": "Politropik Verim", "value": polytropic_eff, "unit": "%", "source": "design_tab" if (_has_explicit_value(inputs, "poly_eff") or design_eff) else "fixed_default", "origin_detail": "Tasarım Sekmesi Politropik Verimi (Özel §6.1.2 hedef ≥ %85)"},
                     {"param": "discharge_temp_c", "label": "Kompresör Çıkış Sıcaklığı (T_out)", "value": t_cooler_inlet_c, "unit": "°C", "source": "station_3d_calc", "origin_detail": "Tasarım Sekmesi / Canlı ThermoEngine Gerçek Gaz Politropik Sıkıştırma Çıkışı"},
-                    {"param": "total_power_mw", "label": "Toplam Mil Gücü", "value": round(total_power_kw / 1000.0, 2), "unit": "MW", "source": "station_3d_calc", "origin_detail": "Tasarım Sekmesi / ThermoEngine Mil Gücü Hesabı"},
+                    {"param": "total_power_mw", "label": "Toplam Mil Gücü", "value": round(total_power_kw / 1000.0, 2), "unit": "MW", "source": "station_3d_calc", "origin_detail": f"ThermoEngine Mil Gücü Hesabı: {power_basis}"},
                     {"param": "unit_valves_spec", "label": "Ünite Vana & Geçici Strainer", "value": f"2×MOV (≤{comp_aux['unit_valves_and_strainer']['motor_actuator_stroke_max_s']:.0f}s) + Strainer", "unit": "Spec 4500 §5.5", "source": "fixed_default", "origin_detail": "Emiş/Basma seri çift blok ayrık gövde küresel vana + emiş geçici konik strainer + non-slam çek vana"},
                     {"param": "dgs_spec", "label": "Kuru Gaz Salmastrası (DGS)", "value": f"Duplex 1 µm + PDCV + Carbon Seal", "unit": "API 692", "source": "fixed_default", "origin_detail": comp_aux["dry_gas_seal"]["spare_sets_required"]},
                     {"param": "lube_oil_spec", "label": "Yağlama Yağı & Tank Tutma", "value": f"{comp_aux['lube_oil_system']['flow_lpm_per_unit']} L/dk ({comp_aux['lube_oil_system']['reservoir_min_working_volume_l']:.0f} L min)", "unit": "10 µm Duplex", "source": "station_3d_calc", "origin_detail": f"≥5 dk tutma + ≥51 cm²/(L/dk) ({comp_aux['lube_oil_system']['reservoir_min_surface_area_cm2']:.0f} cm²) + 2-fan hava soğutucu + UPS DC pompa"},
@@ -3107,6 +3228,11 @@ def calculate_station_process_model(
             "ambient_temp_c": round(ambient_temp_c, 2),
             "altitude_m": round(altitude_m, 1),
             "total_power_kw": round(total_power_kw, 1),
+            "power_basis": power_basis,
+            "design_basis_power_kw": design_basis_power_kw,
+            "compressor_inlet_pressure_bar": p_comp_inlet,
+            "fuel_flow_kgs": round(fuel_flow_kgs, 3),
+            "export_mass_flow_kgs": round(export_flow_kgs, 2),
             "total_power_mw": round(total_power_kw / 1000.0, 2),
             "cooler_heat_duty_mw": heat_duty_mw,
             "gas_mw": round(mw, 2),
@@ -3398,8 +3524,15 @@ def calculate_station_process_model(
             psv_set_bar=psv_set_pressure_bar,
             bdv_time_min=bdv_depressurization_time_min,
             asv_size_in=str((p_lines.get("anti_surge_loop") or {}).get("nominal_size_in") or '10"'),
+            psv_size_in=(
+                f"{psv_sizing['inlet_flange_in']}x{psv_sizing['outlet_flange_in']}"
+                if psv_sizing and psv_sizing.get("inlet_flange_in") else "-"
+            ),
+            bdv_lp_size_in=f"{esd_suction['calculated_size_in']:g}\"" if esd_suction else "-",
+            bdv_hp_size_in=f"{esd_discharge['calculated_size_in']:g}\"" if esd_discharge else "-",
             suction_pressure_bar=p_in,
             discharge_pressure_bar=p_out,
             total_mass_flow_kgs=mass_flow_kgs,
+            export_mass_flow_kgs=export_flow_kgs,
         ),
     }

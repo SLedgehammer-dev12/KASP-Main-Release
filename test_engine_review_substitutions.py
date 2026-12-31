@@ -54,7 +54,9 @@ def base_design():
 
 def test_matching_design_result_is_reused_without_warning(base_design):
     result = station(base_design)
-    assert power(result) == pytest.approx(11448.6, rel=1e-4)
+    # Finding 56: the station power includes the cyclone + filter loss; the design tab value is shown beside it.
+    assert result["station_summary"]["design_basis_power_kw"] == pytest.approx(11448.6, rel=1e-4)
+    assert power(result) == pytest.approx(11666, rel=2e-3)
     assert reuse_warnings(result) == []
 
 
