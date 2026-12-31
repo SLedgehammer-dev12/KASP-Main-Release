@@ -50,7 +50,8 @@ def test_ccp_speed_of_sound_is_the_one_of_its_equation(p_bar, t_k):
 # Findings 47/48: ccp ran without any kij, Z was 0.3955 where PR gives 0.4639
 @needs_ccp
 def test_ccp_uses_the_shared_kij_table_and_the_user_values():
-    gas = {"METHANE": 65, "CARBONDIOXIDE": 35}
+    # Unsorted on purpose: each value must reach its own pair, whatever the order of the gas
+    gas = {"NITROGEN": 5, "METHANE": 55, "HYDROGENSULFIDE": 5, "CARBONDIOXIDE": 30, "ETHANE": 5}
     for kij in (None, {"METHANE:CARBONDIOXIDE": 0.2}):
         ccp, pr = (state(gas, eos, 100, 253.15, kij) for eos in ("ccp", "pr"))
         assert ccp.Z == pytest.approx(pr.Z, rel=0.005)
@@ -139,6 +140,10 @@ def test_v1_design_uses_heating_value_source_and_solver(client):
     # "benchmark" is the only solver choice that leaves the comparison of the root solvers in the result
     assert post(solver_method="benchmark").json()["results"]["fallback_comparison"]
     assert not post(solver_method="brent").json()["results"]["fallback_comparison"]
+    # null means the default
+    nulls = post(lhv_source=None, solver_method=None, max_consistency_iter=None).json()
+    assert nulls["results"]["lhv"] == pytest.approx(kasp["lhv"])
+    assert [nulls["inputs"][key] for key in ("lhv_source", "solver_method", "max_consistency_iter")] == ["kasp", "aj_nr", 20]
     assert post(lhv_source="unknown").status_code == post(solver_method="unknown").status_code == 422
 
 
@@ -182,6 +187,39 @@ def test_method_5_near_critical_co2():
     engine = ThermoEngine()
     _, head, _, _ = engine.method_suite.method_huntington_rk45(90e5, 330.0, 200e5, 0.78, "CarbonDioxide", "coolprop")
     assert head / 0.78 == pytest.approx(44.26, rel=0.002)
+
+
+# Fix round 1: a 0.5 K step read liquid density for an inlet 0.2 K above the dew point (+1.75 % work).
+# Reference: 1000 RK4 steps on the gas branch of the CoolProp equation, with its analytic expansion coefficient.
+def test_method_5_just_above_the_dew_point():
+    import CoolProp
+    from CoolProp.CoolProp import PropsSI
+
+    p1, p2, eta = 30e5, 60e5, 0.8
+    t1 = PropsSI("T", "P", p1, "Q", 1, "CO2") + 0.2
+    gas = CoolProp.AbstractState("HEOS", "CO2")
+    gas.specify_phase(CoolProp.iphase_gas)
+
+    def slope(p, t):
+        gas.update(CoolProp.PT_INPUTS, p, t)
+        return (1 / eta - 1 + t * gas.isobaric_expansion_coefficient()) / gas.rhomass() / gas.cpmass()
+
+    t, steps = t1, 1000
+    h = (p2 - p1) / steps
+    for i in range(steps):
+        p = p1 + i * h
+        k1 = slope(p, t)
+        k2 = slope(p + h / 2, t + h / 2 * k1)
+        k3 = slope(p + h / 2, t + h / 2 * k2)
+        t += h / 6 * (k1 + 2 * k2 + 2 * k3 + slope(p + h, t + h * k3))
+
+    t2, _, _, history = ThermoEngine().method_suite.method_huntington_rk45(p1, t1, p2, eta, "CarbonDioxide", "coolprop")
+
+    def work(t_out):
+        return PropsSI("H", "P", p2, "T", t_out, "CO2") - PropsSI("H", "P", p1, "T", t1, "CO2")
+
+    assert history["converged"]
+    assert work(t2) == pytest.approx(work(t), rel=0.001)
 
 
 # 1.md 9: H2 blends were called rich gas and sent to PR (Z error 4 %), GERG-2008 was never advised

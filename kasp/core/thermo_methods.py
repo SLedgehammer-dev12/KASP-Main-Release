@@ -773,8 +773,9 @@ class ThermoMethodSuite:
             v = 1.0 / max(1e-6, st.density)  # m3/kg
             cp = max(100.0, float(st.Cp))  # J/(kg.K)
             
-            # (dv/dT)_P, central difference: a one-sided one is 1.4 % off in work near the critical point
-            dt = 0.5
+            # (dv/dT)_P, central difference: a one-sided one is 1.4 % off in work near the critical point.
+            # Small step: 0.5 K reads the liquid density when the inlet is just above the dew point.
+            dt = 0.05
             v_plus, v_minus = (
                 1.0 / max(1e-6, self.thermo_solver.get_properties(p_pa, t, gas_obj, eos).density)
                 for t in (t_k + dt, t_k - dt)

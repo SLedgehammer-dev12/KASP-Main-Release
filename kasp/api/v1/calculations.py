@@ -8,7 +8,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from kasp.api.auth import get_current_user_optional, require_permission
 from kasp.core.thermo import ThermoEngine
@@ -67,6 +67,11 @@ class DesignCalculationRequest(BaseModel):
     consistency_tolerance: float = Field(default=0.1, gt=0)
     lhv_source: Literal["kasp", "thermo", "iso6976"] = "kasp"
     solver_method: Literal["auto", "aj_nr", "fd_nr", "brent", "benchmark"] = "aj_nr"
+
+    @field_validator("lhv_source", "solver_method", "max_consistency_iter", mode="before")
+    @classmethod
+    def _null_means_default(cls, value, info):
+        return cls.model_fields[info.field_name].default if value is None else value
 
 
 class PerformanceCalculationRequest(BaseModel):
