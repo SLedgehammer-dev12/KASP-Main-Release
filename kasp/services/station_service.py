@@ -1808,82 +1808,181 @@ def calculate_station_process_model(
     else:
         t_target_pipeline = min(round(cooler_max_outlet_temp_c, 1), t_cooler_inlet_c)
 
-    dp_cooler = 0.40  # bar
-    p_post_cooler = round(max(0.5, p_out - dp_cooler), 2)
-    hot_state = _safe_eos_state(p_out, t_cooler_inlet_c)
-
-    def _cooler_duty_mw(t_out_c: float) -> float:
-        if t_cooler_inlet_c <= t_out_c:
-            return 0.0
-        cold_state = _safe_eos_state(p_post_cooler, t_out_c)
-        delta_h_kj_kg: Optional[float] = None
-        if (
-            hot_state is not None
-            and cold_state is not None
-            and math.isfinite(hot_state.H)
-            and math.isfinite(cold_state.H)
-            and hot_state.H > cold_state.H
-        ):
-            delta_h_kj_kg = (hot_state.H - cold_state.H) / 1000.0
-        if delta_h_kj_kg is None or delta_h_kj_kg <= 0:
-            cp_hot = (hot_state.Cp / 1000.0) if (hot_state is not None and hot_state.Cp and hot_state.Cp > 0) else None
-            cp_cold = (cold_state.Cp / 1000.0) if (cold_state is not None and cold_state.Cp and cold_state.Cp > 0) else None
-            if cp_hot and cp_cold:
-                cp_real = 0.5 * (cp_hot + cp_cold)
-            elif cp_hot:
-                cp_real = cp_hot
-            elif inlet_state is not None and inlet_state.Cp and inlet_state.Cp > 0:
-                cp_real = inlet_state.Cp / 1000.0
-            else:
-                cp_real = (k_in_real * R_gas / max(0.05, k_in_real - 1.0)) / 1000.0
-            delta_h_kj_kg = cp_real * (t_cooler_inlet_c - t_out_c)
-        return max(0.0, (mass_flow_kgs * delta_h_kj_kg) / 1000.0)
-
-    air_rise_c = min(22.0, max(8.0, 0.45 * max(4.0, t_cooler_inlet_c - cooler_air_temp_c)))
-    cooler_air_out_c = min(max(cooler_air_temp_c + 1.5, t_cooler_inlet_c - 2.0), cooler_air_temp_c + air_rise_c)
-
-    def _cooler_lmtd(t_out_c: float) -> float:
-        dt_hot = max(1.0, t_cooler_inlet_c - cooler_air_out_c)
-        dt_cold = max(1.0, t_out_c - cooler_air_temp_c)
-        if abs(dt_hot - dt_cold) < 0.05:
-            return dt_hot
-        return (dt_hot - dt_cold) / math.log(dt_hot / dt_cold)
-
-    # Fans move a fixed air volume, so the air mass flow and the bay capacity fall with the site air pressure
-    site_air_ratio = min(1.0, p_atm_bar / 1.01325)
-
-    # Scale standard bay thermal capacity (3.2 MW @ ISO LMTD ~37.86°C) by actual counter-current LMTD
-    def _bay_capacity_mw(t_out_c: float) -> float:
-        return 3.2 * site_air_ratio * min(1.60, _cooler_lmtd(t_out_c) / 37.86)
-
+    p_cooler_out = round(max(0.5, p_out - 0.40), 2)  # nominal ΔP for the duty; the bundle ΔP follows from it
     user_cooler_bays = _read_count(
         inputs, ("cooler_bays_count",), "Hava soğutucu bay sayısı", _COOLER_MAX_BAYS, low=2
     )
-    target_duty_mw = _cooler_duty_mw(t_target_pipeline)
-    cooler_bays_count = user_cooler_bays or max(
-        2, min(_COOLER_MAX_BAYS, math.ceil(target_duty_mw / _bay_capacity_mw(t_target_pipeline)))
-    )
-    target_capacity_mw = cooler_bays_count * _bay_capacity_mw(t_target_pipeline)
-    cooler_capacity_limited = target_duty_mw > target_capacity_mw
-    if cooler_capacity_limited:
-        t_wanted, t_low, t_high = t_target_pipeline, t_target_pipeline, t_cooler_inlet_c
-        while t_high - t_low > 0.05:
-            t_mid = 0.5 * (t_low + t_high)
-            if _cooler_duty_mw(t_mid) > cooler_bays_count * _bay_capacity_mw(t_mid):
-                t_low = t_mid
-            else:
-                t_high = t_mid
-        t_target_pipeline = min(math.ceil(t_high * 10.0) / 10.0, t_cooler_inlet_c)
-        air_cooler_warnings.append(
-            f"Soğutucu kapasitesi yetersiz: {t_wanted:.1f} °C çıkış için {target_duty_mw:.2f} MW gerekir, "
-            f"{cooler_bays_count} bay {target_capacity_mw:.2f} MW sağlar (ön kontrol). Gaz çıkış sıcaklığı "
-            f"ulaşılabilen {t_target_pipeline:.1f} °C olarak hesaplandı."
-        )
+    cooler_fans_per_bay = 2
 
-    cooled_state = _safe_eos_state(p_post_cooler, t_target_pipeline)
+    def _solve_cooler(t_target_pipeline: float) -> Dict[str, Any]:
+        cooler_warnings: List[str] = []
+        hot_state = _safe_eos_state(p_out, t_cooler_inlet_c)
+
+        def _cooler_duty_mw(t_out_c: float) -> float:
+            if t_cooler_inlet_c <= t_out_c:
+                return 0.0
+            cold_state = _safe_eos_state(p_cooler_out, t_out_c)
+            delta_h_kj_kg: Optional[float] = None
+            if (
+                hot_state is not None
+                and cold_state is not None
+                and math.isfinite(hot_state.H)
+                and math.isfinite(cold_state.H)
+                and hot_state.H > cold_state.H
+            ):
+                delta_h_kj_kg = (hot_state.H - cold_state.H) / 1000.0
+            if delta_h_kj_kg is None or delta_h_kj_kg <= 0:
+                cp_hot = (hot_state.Cp / 1000.0) if (hot_state is not None and hot_state.Cp and hot_state.Cp > 0) else None
+                cp_cold = (cold_state.Cp / 1000.0) if (cold_state is not None and cold_state.Cp and cold_state.Cp > 0) else None
+                if cp_hot and cp_cold:
+                    cp_real = 0.5 * (cp_hot + cp_cold)
+                elif cp_hot:
+                    cp_real = cp_hot
+                elif inlet_state is not None and inlet_state.Cp and inlet_state.Cp > 0:
+                    cp_real = inlet_state.Cp / 1000.0
+                else:
+                    cp_real = (k_in_real * R_gas / max(0.05, k_in_real - 1.0)) / 1000.0
+                delta_h_kj_kg = cp_real * (t_cooler_inlet_c - t_out_c)
+            return max(0.0, (mass_flow_kgs * delta_h_kj_kg) / 1000.0)
+
+        air_rise_c = min(22.0, max(8.0, 0.45 * max(4.0, t_cooler_inlet_c - cooler_air_temp_c)))
+        cooler_air_out_c = min(max(cooler_air_temp_c + 1.5, t_cooler_inlet_c - 2.0), cooler_air_temp_c + air_rise_c)
+
+        def _cooler_lmtd(t_out_c: float) -> float:
+            dt_hot = max(1.0, t_cooler_inlet_c - cooler_air_out_c)
+            dt_cold = max(1.0, t_out_c - cooler_air_temp_c)
+            if abs(dt_hot - dt_cold) < 0.05:
+                return dt_hot
+            return (dt_hot - dt_cold) / math.log(dt_hot / dt_cold)
+
+        # Fans move a fixed air volume, so the air mass flow and the bay capacity fall with the site air pressure
+        site_air_ratio = min(1.0, p_atm_bar / 1.01325)
+
+        # Scale standard bay thermal capacity (3.2 MW @ ISO LMTD ~37.86°C) by actual counter-current LMTD
+        def _bay_capacity_mw(t_out_c: float) -> float:
+            return 3.2 * site_air_ratio * min(1.60, _cooler_lmtd(t_out_c) / 37.86)
+
+        target_duty_mw = _cooler_duty_mw(t_target_pipeline)
+        cooler_bays_count = user_cooler_bays or max(
+            2, min(_COOLER_MAX_BAYS, math.ceil(target_duty_mw / _bay_capacity_mw(t_target_pipeline)))
+        )
+        target_capacity_mw = cooler_bays_count * _bay_capacity_mw(t_target_pipeline)
+        cooler_capacity_limited = target_duty_mw > target_capacity_mw
+        if cooler_capacity_limited:
+            t_wanted, t_low, t_high = t_target_pipeline, t_target_pipeline, t_cooler_inlet_c
+            while t_high - t_low > 0.05:
+                t_mid = 0.5 * (t_low + t_high)
+                if _cooler_duty_mw(t_mid) > cooler_bays_count * _bay_capacity_mw(t_mid):
+                    t_low = t_mid
+                else:
+                    t_high = t_mid
+            t_target_pipeline = min(math.ceil(t_high * 10.0) / 10.0, t_cooler_inlet_c)
+            cooler_warnings.append(
+                f"Soğutucu kapasitesi yetersiz: {t_wanted:.1f} °C çıkış için {target_duty_mw:.2f} MW gerekir, "
+                f"{cooler_bays_count} bay {target_capacity_mw:.2f} MW sağlar (ön kontrol). Gaz çıkış sıcaklığı "
+                f"ulaşılabilen {t_target_pipeline:.1f} °C olarak hesaplandı."
+            )
+
+        cooled_state = _safe_eos_state(p_cooler_out, t_target_pipeline)
+
+        heat_duty_mw = round(_cooler_duty_mw(t_target_pipeline), 3)
+        if heat_duty_mw > 0:
+            cooler_lmtd_c = _cooler_lmtd(t_target_pipeline)
+        else:
+            cooler_air_out_c = cooler_air_temp_c
+            cooler_lmtd_c = max(0.0, t_cooler_inlet_c - cooler_air_temp_c)
+
+        rho_cooler_avg = 45.0
+        mu_cooler_avg = 1.35e-5
+        _rho_vals = [
+            float(getattr(st, "density", 0.0))
+            for st in (hot_state, cooled_state)
+            if st is not None and getattr(st, "density", None) and math.isfinite(st.density) and st.density > 0
+        ]
+        if _rho_vals:
+            # ΔP follows the mean specific volume; the arithmetic mean density understates it for dense CO₂
+            rho_cooler_avg = len(_rho_vals) / sum(1.0 / rho for rho in _rho_vals)
+        else:
+            t_cooler_avg_k = max(120.0, ((t_cooler_inlet_c + t_target_pipeline) * 0.5) + 273.15)
+            rho_cooler_avg = max(1.0, (p_out * 1e5) / (max(0.1, z_in_real) * R_gas * t_cooler_avg_k))
+        _mu_vals = []
+        for st in (hot_state, cooled_state):
+            if st is None:
+                continue
+            raw_mu = st.raw_props.get("mu") if isinstance(getattr(st, "raw_props", None), dict) else None
+            cand_mu = raw_mu if raw_mu is not None else getattr(st, "viscosity", None)
+            if cand_mu is not None and math.isfinite(float(cand_mu)) and float(cand_mu) > 0:
+                _mu_vals.append(float(cand_mu))
+        if _mu_vals:
+            mu_cooler_avg = sum(_mu_vals) / len(_mu_vals)
+
+        def _bundle(bays: int) -> Dict[str, Any]:
+            return _estimate_cooler_bundle_and_specs(
+                mass_flow_kgs=mass_flow_kgs,
+                cooler_bays_count=bays,
+                p_out_bar=p_out,
+                t_inlet_c=t_cooler_inlet_c,
+                t_outlet_c=t_target_pipeline,
+                cooler_air_temp_c=cooler_air_temp_c,
+                heat_duty_mw=heat_duty_mw,
+                rho_gas_kgm3=rho_cooler_avg,
+                mu_gas_pas=mu_cooler_avg,
+            )
+
+        bays_for_dp = next(
+            (
+                bays
+                for bays in range(cooler_bays_count, _COOLER_MAX_BAYS + 1)
+                if _bundle(bays)["dp_cooler_bar"] <= _bundle(bays)["sizing_dp_bar"]
+            ),
+            None,
+        )
+        if not user_cooler_bays:
+            cooler_bays_count = bays_for_dp or _COOLER_MAX_BAYS
+        cooler_bundle_spec = _bundle(cooler_bays_count)
+        cooled_state = _safe_eos_state(p_out - cooler_bundle_spec["dp_cooler_bar"], t_target_pipeline)
+        return {
+            "states": (hot_state, cooled_state),
+            "t_out_c": t_target_pipeline,
+            "air_out_c": cooler_air_out_c,
+            "duty_mw": heat_duty_mw,
+            "lmtd_c": cooler_lmtd_c,
+            "bays": cooler_bays_count,
+            "bays_for_dp": bays_for_dp,
+            "capacity_limited": cooler_capacity_limited,
+            "bundle": cooler_bundle_spec,
+            "warnings": [*cooler_warnings, *cooler_bundle_spec["warnings"]],
+        }
+
+    # Duty is an enthalpy difference: every state of the cooler must come from the same EOS, so a failure
+    # at any trial outlet solves the whole cooler again.
+    if gas_obj is None:
+        cooler_run = _solve_cooler(t_target_pipeline)
+    else:
+        solver.begin_run_tracking()
+        try:
+            cooler_run = engine._run_with_one_eos(
+                gas_comp,
+                eos_key,
+                lambda: _solve_cooler(t_target_pipeline),
+                custom_kij=inputs.get("custom_kij"),
+            )
+        finally:
+            solver.end_run_tracking()
+    hot_state, cooled_state = cooler_run["states"]
+    t_target_pipeline = cooler_run["t_out_c"]
+    cooler_air_out_c = cooler_run["air_out_c"]
+    heat_duty_mw = cooler_run["duty_mw"]
+    cooler_lmtd_c = cooler_run["lmtd_c"]
+    cooler_bays_count = cooler_run["bays"]
+    bays_for_dp = cooler_run["bays_for_dp"]
+    cooler_capacity_limited = cooler_run["capacity_limited"]
+    cooler_bundle_spec = cooler_run["bundle"]
+    air_cooler_warnings.extend(cooler_run["warnings"])
+    dp_cooler = cooler_bundle_spec["dp_cooler_bar"]
     _, cooled_phase_warning = check_single_phase_gas(
         "Gaz soğutucu çıkışı",
-        p_post_cooler * 1e5,
+        max(0.5, p_out - dp_cooler) * 1e5,
         t_target_pipeline + 273.15,
         gas_comp,
         cooled_state,
@@ -1892,68 +1991,7 @@ def calculate_station_process_model(
     if cooled_phase_warning:
         air_cooler_warnings.append(cooled_phase_warning)
 
-    heat_duty_mw = round(_cooler_duty_mw(t_target_pipeline), 3)
-    if heat_duty_mw > 0:
-        cooler_lmtd_c = _cooler_lmtd(t_target_pipeline)
-    else:
-        cooler_air_out_c = cooler_air_temp_c
-        cooler_lmtd_c = max(0.0, t_cooler_inlet_c - cooler_air_temp_c)
-    cooler_fans_per_bay = 2
-
-    rho_cooler_avg = 45.0
-    mu_cooler_avg = 1.35e-5
-    _rho_vals = [
-        float(getattr(st, "density", 0.0))
-        for st in (hot_state, cooled_state)
-        if st is not None and getattr(st, "density", None) and math.isfinite(st.density) and st.density > 0
-    ]
-    if _rho_vals:
-        # ΔP follows the mean specific volume; the arithmetic mean density understates it for dense CO₂
-        rho_cooler_avg = len(_rho_vals) / sum(1.0 / rho for rho in _rho_vals)
-    else:
-        t_cooler_avg_k = max(120.0, ((t_cooler_inlet_c + t_target_pipeline) * 0.5) + 273.15)
-        rho_cooler_avg = max(1.0, (p_out * 1e5) / (max(0.1, z_in_real) * R_gas * t_cooler_avg_k))
-    _mu_vals = []
-    for st in (hot_state, cooled_state):
-        if st is None:
-            continue
-        raw_mu = st.raw_props.get("mu") if isinstance(getattr(st, "raw_props", None), dict) else None
-        cand_mu = raw_mu if raw_mu is not None else getattr(st, "viscosity", None)
-        if cand_mu is not None and math.isfinite(float(cand_mu)) and float(cand_mu) > 0:
-            _mu_vals.append(float(cand_mu))
-    if _mu_vals:
-        mu_cooler_avg = sum(_mu_vals) / len(_mu_vals)
-
-    def _bundle(bays: int) -> Dict[str, Any]:
-        return _estimate_cooler_bundle_and_specs(
-            mass_flow_kgs=mass_flow_kgs,
-            cooler_bays_count=bays,
-            p_out_bar=p_out,
-            t_inlet_c=t_cooler_inlet_c,
-            t_outlet_c=t_target_pipeline,
-            cooler_air_temp_c=cooler_air_temp_c,
-            heat_duty_mw=heat_duty_mw,
-            rho_gas_kgm3=rho_cooler_avg,
-            mu_gas_pas=mu_cooler_avg,
-        )
-
-    bays_for_dp = next(
-        (
-            bays
-            for bays in range(cooler_bays_count, _COOLER_MAX_BAYS + 1)
-            if _bundle(bays)["dp_cooler_bar"] <= _bundle(bays)["sizing_dp_bar"]
-        ),
-        None,
-    )
-    if not user_cooler_bays:
-        cooler_bays_count = bays_for_dp or _COOLER_MAX_BAYS
-    cooler_bundle_spec = _bundle(cooler_bays_count)
-    dp_cooler = cooler_bundle_spec["dp_cooler_bar"]
     dp_basis = "ön kontrol"
-    for _cw in cooler_bundle_spec["warnings"]:
-        if _cw not in air_cooler_warnings:
-            air_cooler_warnings.append(_cw)
-
     air_cooler_design = _matching_cooler_design(
         inputs.get("air_cooler_design"),
         {
@@ -2021,7 +2059,6 @@ def calculate_station_process_model(
             f"{cooler_bundle_spec['allowable_dp_bar']:.2f} bar sınırını aşıyor; {advice}"
         )
     p_post_cooler = round(max(0.5, p_out - dp_cooler), 2)
-    cooled_state = _safe_eos_state(p_post_cooler, t_target_pipeline) or cooled_state
 
     tcv_sizing, tcv_warnings = _size_control_valve(
         "TCV", mass_flow_kgs * 0.35, p_out, p_post_cooler, t_cooler_inlet_c

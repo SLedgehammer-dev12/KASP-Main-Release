@@ -299,6 +299,32 @@ def test_undersized_cooler_reports_the_achievable_outlet():
     assert outlet["temp_c"] == pytest.approx(ac["outlet_temp_c"], abs=0.05)
 
 
+def test_eos_failure_at_a_trial_outlet_restarts_the_whole_cooler(monkeypatch):
+    from kasp.core.properties import ThermodynamicSolver
+    solve = ThermodynamicSolver._dispatch
+    failed = []
+
+    def breaking_above(t_min_k):
+        def dispatch(self, p_pa, t_k, gas_obj, eos):
+            if eos == "gerg2008" and 74.5e5 < p_pa < 74.7e5 and t_k > t_min_k:  # cooler outlet only
+                failed.append(t_k)
+                raise ValueError("No density solutions")
+            return solve(self, p_pa, t_k, gas_obj, eos)
+        return dispatch
+
+    monkeypatch.setattr(ThermodynamicSolver, "_dispatch", breaking_above(0.0))
+    _, first = cooler(cooler_bays_count=2)
+    failed.clear()
+    # The 45 °C target still works; the first trial outlet above it fails.
+    monkeypatch.setattr(ThermodynamicSolver, "_dispatch", breaking_above(45.5 + 273.15))
+    _, trial = cooler(cooler_bays_count=2)
+    assert failed
+    for key in ("outlet_temp_c", "total_heat_duty_mw", "pressure_drop_bar", "design_warnings"):
+        assert trial[key] == first[key], key
+    for text in ("İstenen EOS", "kapasitesi yetersiz"):
+        assert sum(text in w for w in trial["design_warnings"]) == 1, text
+
+
 def test_large_station_at_the_bay_limit_is_not_reported_at_45_c():
     _, ac = cooler(p_in=40.0, p_out=100.0, flow=600.0, num_units=6, ambient_temp=40.0)
     assert ac["bay_count"] == 16 and ac["outlet_temp_c"] > 45.0

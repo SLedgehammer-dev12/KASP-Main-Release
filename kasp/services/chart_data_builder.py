@@ -78,9 +78,9 @@ def _resolve_solver_context(
     raw_comp = inputs.get("gas_comp") or inputs.get("gas_composition")
     if not isinstance(raw_comp, dict) or not raw_comp:
         return None, None, "pr"
+    effective_eos = results.get("effective_eos") or results.get("_effective_eos")
     eos = str(
-        results.get("effective_eos")
-        or results.get("_effective_eos")
+        (effective_eos if effective_eos != "ideal_gas" else None)  # etiket, kurulabilir bir model degil
         or inputs.get("eos")
         or inputs.get("eos_method")
         or "pr"
