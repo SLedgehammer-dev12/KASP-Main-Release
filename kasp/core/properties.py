@@ -1521,8 +1521,8 @@ class ThermodynamicSolver:
             speed_of_sound=speed_of_sound
         )
 
-    def _solve_fallback(self, P_pa: float, T_k: float, gas_obj, eos: str) -> ThermodynamicState:
-        """Kütüphane başarısız olduğunda GERG-2008, PR, SRK denenir, sonra ideal gaz yaklaşımı."""
+    def _solve_fallback(self, P_pa: float, T_k: float, gas_obj, eos: str, retry_eos: bool = True) -> ThermodynamicState:
+        """Kütüphane başarısız olduğunda GERG-2008, PR, SRK denenir (retry_eos), sonra ideal gaz yaklaşımı."""
         orig_p_pa = float(P_pa) if P_pa is not None else 0.0
         orig_t_k = float(T_k) if T_k is not None else 0.0
         unphysical_pt = (
@@ -1533,7 +1533,7 @@ class ThermodynamicSolver:
         )
 
         # Önce GERG-2008, PR ve SRK ile tekrar dene (aynı eos hariç)
-        if not unphysical_pt:
+        if retry_eos and not unphysical_pt:
             thermo_gas_data = self._coerce_thermo_gas_data(gas_obj)
             if thermo_gas_data is not None:
                 for fallback_eos in (m for m in ('gerg2008', 'pr', 'srk') if m != eos):

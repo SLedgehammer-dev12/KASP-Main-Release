@@ -581,14 +581,16 @@ class ThermoEngine:
                 end_calculation_run(scoped_rid)
             self.thermo_solver.end_run_tracking()
 
-    def _run_with_one_eos(self, gas_comp, eos, calculate):
+    def _run_with_one_eos(self, gas_comp, eos, calculate, custom_kij=None):
         """Run `calculate` with one EOS for all states and name a replaced EOS in the result's warnings.
 
         Each EOS has its own enthalpy and entropy zero, so when one fails midway everything is recalculated.
         """
         from kasp.core.fallback import EosChain, EosChainBrokenError
 
-        chain = EosChain(self.thermo_solver._fallback_tracker, self.thermo_solver, raw_composition=gas_comp)
+        chain = EosChain(
+            self.thermo_solver._fallback_tracker, self.thermo_solver, raw_composition=gas_comp, custom_kij=custom_kij
+        )
         saved_chain = self.thermo_solver._active_eos_chain
         self.thermo_solver._active_eos_chain = chain
         try:
@@ -596,11 +598,11 @@ class ThermoEngine:
                 try:
                     results = calculate()
                 except EosChainBrokenError:
-                    chain.reset_lock()
+                    chain.restart()
                     continue
                 if not chain.lock_broken():
                     break
-                chain.reset_lock()
+                chain.restart()
         finally:
             self.thermo_solver._active_eos_chain = saved_chain
         used_eos = chain._locked_eos or "ideal_gas"
@@ -1438,14 +1440,15 @@ class ThermoEngine:
             requested_eos = context.get("eos") if isinstance(context, dict) else None
             if requested_eos:
                 results["requested_eos"] = requested_eos
-            effective_eos = None
-            if eos_chain is not None and getattr(eos_chain, "_locked_eos", None):
-                effective_eos = eos_chain._locked_eos
-                results["_effective_eos"] = effective_eos
-            elif requested_eos:
-                results["_effective_eos"] = requested_eos
-            results["effective_eos"] = results.get("_effective_eos")
-            if requested_eos and effective_eos and effective_eos != requested_eos:
+            stage_eos = {s["stage"]: s["eos"] for s in staged_results if s.get("eos")}
+            effective_eos = list(stage_eos.values())[-1] if stage_eos else requested_eos
+            results["effective_eos"] = results["_effective_eos"] = effective_eos
+            if len(set(stage_eos.values())) > 1:
+                used = ", ".join(f"Kademe {stage}: {name}" for stage, name in stage_eos.items())
+                results.setdefault("warnings", []).append(
+                    f"İstenen EOS '{requested_eos}' her kademede kullanılamadı; kademelerin EOS'u: {used}."
+                )
+            elif requested_eos and effective_eos != requested_eos:
                 results.setdefault("warnings", []).append(
                     f"İstenen EOS '{requested_eos}' kullanılamadı; hesaplama '{effective_eos}' ile yapıldı."
                 )

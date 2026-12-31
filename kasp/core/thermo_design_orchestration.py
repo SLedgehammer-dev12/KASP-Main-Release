@@ -243,7 +243,6 @@ class ThermoDesignOrchestrator:
                 continue
 
             # Method hesaplamasi — EosChainBrokenError veya Metot 4 hatasinda yeniden dene
-            retries = 0
             while True:
                 if is_calculation_cancel_requested():
                     raise CalculationCancelled("Kullanıcı hesaplamayı iptal etti.")
@@ -262,14 +261,8 @@ class ThermoDesignOrchestrator:
                                     f"Metot 4 yakınsamadı: {history.get('termination_reason', 'bilinmeyen')}"
                                 )
                         except (RuntimeError, EosChainBrokenError) as exc:
-                            lock_broken = eos_chain is not None and eos_chain.lock_broken()
-                            if (isinstance(exc, EosChainBrokenError) or lock_broken) and retries < 2:
-                                retries += 1
-                                self.logger.warning(
-                                    f"⚠ EosChain lock-in kirildi (stage {stage}): {exc}. Yeniden baslatiliyor... (deneme {retries})"
-                                )
-                                eos_chain.reset_lock()
-                                continue
+                            if eos_chain is not None and eos_chain.lock_broken():
+                                raise
                             self.logger.warning(
                                 f"⚠ Metot 4 basarisiz, Metot 1'e donuluyor: {exc}"
                             )
@@ -281,18 +274,9 @@ class ThermoDesignOrchestrator:
                             history["fallback_to_method"] = "average"
                             history["fallback_reason"] = str(exc)
                     else:
-                        try:
-                            t_out_k, poly_head, z_avg, history = method_callback(
-                                curr_p_in, curr_t_in, curr_p_out, poly_eff_tgt, curr_gas_obj, eos, max_iter, tolerance
-                            )
-                        except EosChainBrokenError:
-                            raise
-                        except RuntimeError as exc:
-                            # CoolProp No density / stationary point hatası EosChain ile maskelenmiş olabilir
-                            msg = str(exc)
-                            if eos_chain is not None and retries < 2 and ("No density" in msg or "stationary" in msg.lower() or "Çıkış özellikleri" in msg):
-                                raise EosChainBrokenError(msg) from exc
-                            raise
+                        t_out_k, poly_head, z_avg, history = method_callback(
+                            curr_p_in, curr_t_in, curr_p_out, poly_eff_tgt, curr_gas_obj, eos, max_iter, tolerance
+                        )
                     state_in = self.thermo_solver.get_properties(curr_p_in, curr_t_in, curr_gas_obj, eos)
                     state_out = self.thermo_solver.get_properties(curr_p_out, t_out_k, curr_gas_obj, eos)
 
@@ -327,19 +311,15 @@ class ThermoDesignOrchestrator:
                     break
                 except (EosChainBrokenError, RuntimeError) as exc:
                     # Methods wrap a broken EOS lock in RuntimeError
-                    lock_broken = eos_chain is not None and eos_chain.lock_broken()
-                    if not isinstance(exc, EosChainBrokenError) and not lock_broken:
-                        raise
-                    retries += 1
-                    if retries >= 2:
+                    if eos_chain is None or not eos_chain.lock_broken():
                         raise
                     self.logger.warning(
-                        f"⚠ EosChain lock-in kirildi (stage {stage}): {exc}. Yeniden baslatiliyor... (deneme {retries})"
+                        f"⚠ EosChain lock-in kirildi (stage {stage}): {exc}. Siradaki EOS ile yeniden baslatiliyor..."
                     )
-                    if eos_chain is not None:
-                        eos_chain.reset_lock()
-                    # Fallback EOS denensin diye bekle - bir sonraki iterasyonda zincir alternatif dener
+                    # Every restart leaves one more EOS marked broken, so this ends at the ideal gas at the latest.
+                    eos_chain.restart()
 
+            stage_eos = (eos_chain._locked_eos or "ideal_gas") if eos_chain is not None else eos
             fallback_sources = []
             if state_in.raw_props.get("fallback", False):
                 fallback_sources.append("stage_inlet")
@@ -525,6 +505,7 @@ class ThermoDesignOrchestrator:
                     mass_flow_kgs=stage_mass_flow,
                 )
             )
+            staged_results[-1]["eos"] = stage_eos
 
         return {
             "final_t_out_k": final_t_out_k,

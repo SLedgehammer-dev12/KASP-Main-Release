@@ -141,10 +141,12 @@ def perform_vle_flash(
     mass_flow_kgs: float = 1.0,
     use_eos_fugacity: bool = False,
     custom_kij: dict[str, float] | None = None,
+    _passes_left: int = 5,
 ) -> dict[str, Any]:
     """
     Belirtilen basınç (P, Pa), sıcaklık (T, K), kompozisyon ve kütle debisi (kg/s) için
-    izotermal VLE flash hesabı yapar.
+    izotermal VLE flash hesabı yapar. PR ile ayrılan buhar kararlı olana kadar yeniden ayrıştırılır;
+    su ve hidrokarbon sıvısı birlikte oluşursa sıvı sonuçları ikisinin toplamıdır.
 
     Returns:
         dict:
@@ -290,6 +292,26 @@ def perform_vle_flash(
         vapor_mass_flow_kgs *= ratio
         liquid_mass_flow_kgs *= ratio
 
+    if k_method == "pr_fugacity" and _passes_left > 0:
+        rest = perform_vle_flash(
+            p_pa, t_k, y, vapor_mass_flow_kgs, use_eos_fugacity=True, custom_kij=custom_kij, _passes_left=_passes_left - 1
+        )
+        # Sudan ayrılan faz tümüyle sıvı olabilir; hidrokarbon sıvısından ayrılan hafif faz ise buhardır.
+        if rest["is_two_phase"] and (rest["vapor_fraction"] > 0.0 or x.get("WATER", 0.0) > 0.5):
+            more_liquid = beta * rest["liquid_fraction"]
+            liquid = 1.0 - beta + more_liquid
+            x = {
+                c: ((1.0 - beta) * x[c] + more_liquid * rest["liquid_composition"].get(c, 0.0) / 100.0) / liquid
+                for c in x
+            }
+            y = {c: v / 100.0 for c, v in rest["vapor_composition"].items()}
+            liquid_mass_flow_kgs += rest["liquid_mass_flow_kgs"]
+            vapor_mass_flow_kgs = rest["vapor_mass_flow_kgs"]
+            liquid_mw = ((1.0 - beta) * liquid_mw + more_liquid * rest["liquid_mw"]) / liquid
+            vapor_mw = rest["vapor_mw"]
+            beta = 1.0 - liquid
+            k_method = rest["k_value_method"]
+
     liquid_knockout_kg_h = liquid_mass_flow_kgs * 3600.0
 
     vapor_comp_pct = {c: round(y[c] * 100.0, 6) for c in y if y[c] > 1e-9}
@@ -423,12 +445,15 @@ def calculate_pr_fugacity_k_values(
 
     # Kararlılık: buhar benzeri ve sıvı benzeri deneme fazları (ayrıca ağır uçlar için saf bileşen)
     k_curr = None
-    heaviest = max(n, key=lambda i: data["Tcs"][i])
+    heaviest = max(n, key=lambda i: (comps[i] != "WATER", data["Tcs"][i]))
     trials = [
         (True, [zs[i] * wilson[comps[i]] for i in n]),
-        (False, [zs[i] / wilson[comps[i]] for i in n]),
+        (False, [1e-9 if comps[i] == "WATER" else zs[i] / wilson[comps[i]] for i in n]),
         (False, [1.0 if i == heaviest else 1e-6 for i in n]),
     ]
+    if "WATER" in comps:
+        # Önce su: hidrokarbon sıvısı önce ayrılırsa sudan sonra buharlaşacak kısmı geri dönemez.
+        trials.insert(0, (False, [1.0 if c == "WATER" else 1e-6 for c in comps]))
     for vapour_like, w in trials:
         for _ in range(max_iter):
             total_w = sum(w)
@@ -452,7 +477,8 @@ def calculate_pr_fugacity_k_values(
             feed_is_liquid = t_k < t_pc and volume / eos_z.b < 1.75
         return {c: (0.5 if feed_is_liquid else 2.0) for c in comps}
 
-    for _ in range(max_iter):
+    step_prev = None
+    for iteration in range(1, 5 * max_iter + 1):
         beta = solve_rachford_rice(z={c: zs[i] for i, c in enumerate(comps)}, k_values=k_curr)
         x = [zs[i] / (1.0 + beta * (k_curr[c] - 1.0)) for i, c in enumerate(comps)]
         y = [x[i] * k_curr[c] for i, c in enumerate(comps)]
@@ -461,11 +487,20 @@ def calculate_pr_fugacity_k_values(
         k_next = {
             c: math.exp(max(-80.0, min(80.0, lnphi_l[i] - lnphi_v[i]))) for i, c in enumerate(comps)
         }
-        change = max(abs(math.log(k_next[c] / k_curr[c])) for c in comps)
+        step = [math.log(k_next[c] / k_curr[c]) for c in comps]
         k_curr = k_next
-        if change < tolerance:
-            break
-    return k_curr
+        if max(abs(v) for v in step) < tolerance:
+            return k_curr
+        if step_prev and iteration % 10 == 0:
+            # Kritik nokta yakınında yakınsama çok yavaştır: baskın özdeğerle (Orbey-Vera) ileri atla.
+            dot = sum(a * b for a, b in zip(step, step_prev))
+            ratio = dot / sum(b * b for b in step_prev)
+            # Yalnızca ardışık adımlar aynı doğrultudaysa; aksi halde atlama hedefi aşar ve salınır.
+            if 0.0 < ratio < 1.0 and dot * ratio > 0.9999 * sum(a * a for a in step):
+                jump = min(ratio / (1.0 - ratio), 100.0)
+                k_curr = {c: k_curr[c] * math.exp(jump * step[i]) for i, c in enumerate(comps)}
+        step_prev = step
+    raise ValueError(f"PR flash {5 * max_iter} adımda yakınsamadı.")
 
 
 def calculate_isenthalpic_jt_flash(

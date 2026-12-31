@@ -158,6 +158,7 @@ class EosChain:
         self._comp_fractions: dict[str, float] | None = None
         self._locked_eos: str | None = None
         self._locked_fallback = False
+        self._kept_nonconverged = tracker.solver_nonconverged_info()
 
     def update_composition(self, new_composition: dict[str, float]):
         """Ara-soğutucu VLE ayrışması sonrası aktif gaz kompozisyonunu günceller."""
@@ -215,6 +216,12 @@ class EosChain:
         """Yeni stage baslangicinda EOS kilitini kaldir."""
         self._locked_eos = None
         self._locked_fallback = False
+        self._kept_nonconverged = self._tracker.solver_nonconverged_info()
+
+    def restart(self):
+        """Kilitli EOS kirildi: denemeyi ve onun yakinsamama kayitlarini at, siradaki EOS ile bastan basla."""
+        self._tracker._nonconverged_solvers = self._kept_nonconverged
+        self.reset_lock()
 
     def get_properties(self, P_pa: float, T_k: float, preferred_eos: str):
         # Stage lock-in: kilitli EOS varsa direkt onu kullan
@@ -293,7 +300,8 @@ class EosChain:
             "🔶 [EOS fallback] Tum EOS'lar basarisiz. Son care: Ideal Gaz."
         )
         gas_obj = self._build_gas_obj(preferred_eos)
-        state = self._solver._solve_fallback(P_pa, T_k, gas_obj, preferred_eos)
+        # Kirik EOS'lar burada calissa da denenmez: entalpi sifirlari farkli, durumlar karisirdi.
+        state = self._solver._solve_fallback(P_pa, T_k, gas_obj, preferred_eos, retry_eos=False)
         state.raw_props["fallback"] = True
         state.raw_props["fallback_layer"] = "eos"
         state.raw_props["fallback_from"] = preferred_eos
