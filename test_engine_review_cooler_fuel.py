@@ -526,6 +526,30 @@ def test_fan_motor_limit_counts_in_the_selection():
     assert motor_kw <= ac["fan_motor_max_kw"] and not notes and enough["outlet_temp_c"] == 45.0
 
 
+def test_fewer_tubes_do_not_break_the_fan_motor_limit():
+    # 9 bays x 6 rows meet the limit with 120 tubes (27.9 kW); 105 tubes needed 32.3 kW and the advice was "en az 9 bay".
+    lng = CASES["lng_boiloff"]
+    result = calculate_station_process_model({
+        **lng, "flow": 2.0 * lng["flow"], "eos_model": "pr", "ambient_temp": 25.0, "include_air_cooler_design": True})
+    ac = result["equipment_sizing"]["air_coolers"]
+    assert ac["detailed_design"]["design_ok"] is True and ac["outlet_temp_c"] == 45.0
+    assert ac["detailed_design"]["fan_power_kw"] / ac["total_fans"] <= ac["fan_motor_max_kw"]
+    assert not any("motor sınırını" in w for w in ac["design_warnings"])
+
+
+def test_fan_warning_at_the_bay_limit_advises_a_second_group():
+    _, ac = cooler(flow=900.0, eos_model="pr")
+    notes = [w for w in ac["design_warnings"] if "motor sınırını" in w]
+    assert ac["bay_count"] == 16 and len(notes) == 1
+    assert "ikinci bir soğutucu grub" in notes[0] and "artırın" not in notes[0]
+
+
+def test_duty_that_rounds_to_zero_has_no_detailed_design():
+    # The payload carried air that is not heated, so the detailed design button failed on the air temperature.
+    _, ac = cooler(flow=0.003, eos_model="pr", num_units=1)
+    assert ac["total_heat_duty_mw"] == 0.0 and ac["design_payload"] is None
+
+
 def test_gas_viscosity_does_not_use_the_liquid_mixing_rule():
     # HEOS labelled this 40 kg/m3 gas "liquid"; the cooler then got 8 bays where 10 are needed (40 °C air).
     from kasp.integrations.air_cooler.adapter import AirCoolerAdapter

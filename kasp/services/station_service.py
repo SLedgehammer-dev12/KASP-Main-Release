@@ -1998,7 +1998,7 @@ def calculate_station_process_model(
         bays_needed = None
         cooler_rating = None
         cooler_capacity_limited = False
-        if target_duty_mw > 0 and t_cooler_inlet_c > t_target_pipeline + 1.0:
+        if round(target_duty_mw, 3) > 0 and t_cooler_inlet_c > t_target_pipeline + 1.0:
             t_wanted = t_target_pipeline
             try:
                 options = _cooler_options(t_wanted, range(2, _COOLER_MAX_BAYS + 1))
@@ -2015,19 +2015,27 @@ def calculate_station_process_model(
                 cooler_capacity_limited = area_share > 1.0
                 if cooler_capacity_limited:
                     t_target_pipeline = _achievable_outlet_c(t_wanted, cooler_bays_count, cooler_rows)
+                # Fewer tubes need more fan power: keep the motor limit if the full bundle meets it
+                full_bundle = _rate_cooler(t_target_pipeline, cooler_bays_count, cooler_rows)
+                fan_limit_kw = _COOLER_FAN_MOTOR_KW if _fan_motor_kw(full_bundle) <= _COOLER_FAN_MOTOR_KW else math.inf
+
+                def enough_tubes(tubes: int) -> bool:
+                    rating = _rate_cooler(t_target_pipeline, cooler_bays_count, cooler_rows, tubes)
+                    return rating["results"]["design_ok"] and _fan_motor_kw(rating) <= fan_limit_kw
+
                 widths = range(24, _COOLER_MAX_TUBES_PER_ROW + 1)
-                index = bisect_left(
-                    widths,
-                    True,
-                    key=lambda n: _rate_cooler(t_target_pipeline, cooler_bays_count, cooler_rows, n)["results"]["design_ok"],
-                )
+                index = bisect_left(widths, True, key=enough_tubes)
                 cooler_tubes = widths[min(index, len(widths) - 1)]
                 cooler_rating = _rate_cooler(t_target_pipeline, cooler_bays_count, cooler_rows, cooler_tubes)
                 if _fan_motor_kw(cooler_rating) > _COOLER_FAN_MOTOR_KW:
                     cooler_warnings.append(
                         f"Fan başına {_fan_motor_kw(cooler_rating):.1f} kW gerekir (ön kontrol), {_COOLER_FAN_MOTOR_KW} kW "
-                        "motor sınırını aşıyor; paralel bay sayısını artırın"
-                        + (f" (en az {bays_needed} bay)." if bays_needed else ".")
+                        "motor sınırını aşıyor; "
+                        + (
+                            f"paralel bay sayısını artırın (en az {bays_needed} bay)."
+                            if bays_needed
+                            else f"azami {_COOLER_MAX_BAYS} bay ile de sağlanamıyor, debiyi ikinci bir soğutucu grubuna bölün."
+                        )
                     )
             except Exception as exc:
                 logger.warning("Cooler heat transfer model failed: %s", exc)
