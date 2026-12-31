@@ -526,6 +526,16 @@ def test_fan_motor_limit_counts_in_the_selection():
     assert motor_kw <= ac["fan_motor_max_kw"] and not notes and enough["outlet_temp_c"] == 45.0
 
 
+def test_gas_viscosity_does_not_use_the_liquid_mixing_rule():
+    # HEOS labelled this 40 kg/m3 gas "liquid"; the cooler then got 8 bays where 10 are needed (40 °C air).
+    from kasp.integrations.air_cooler.adapter import AirCoolerAdapter
+    gas = {"HYDROGEN": 20.0, "METHANE": 75.0, "NITROGEN": 5.0}
+    heos, pr = (AirCoolerAdapter.build_cooler({"composition": gas, "eos": eos}).get_mixture_transport_properties(50e5, 330.0)
+                for eos in ("HEOS", "PR"))
+    for key in ("viscosity", "conductivity"):
+        assert heos[key] == pytest.approx(pr[key], rel=1e-6), key
+
+
 def test_capacity_warning_names_a_bay_count_that_works():
     _, ac = cooler(ambient_temp=35.0, cooler_bays_count=4)
     note = next(w for w in ac["design_warnings"] if "kapasitesi yetersiz" in w)

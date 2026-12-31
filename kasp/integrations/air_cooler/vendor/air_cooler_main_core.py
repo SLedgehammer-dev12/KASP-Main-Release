@@ -1247,7 +1247,8 @@ class AirFinnedGasCooler:
             state.update(CP.PT_INPUTS, P_Pa, T_K)
             rho = state.rhomass()
             cp = state.cpmass()
-            is_liquid = (state.phase() == CP.iphase_liquid) or (rho > 350.0)
+            # A HEOS mixture flash also reports "liquid" for gas; same density limit as _gercek_faz_belirle
+            is_liquid = (state.phase() == CP.iphase_liquid and rho >= 300.0) or (rho > 350.0)
         except Exception:
             rho, cp = self._two_phase_density_cp_fallback(P_Pa, T_K)
             is_liquid = (rho > 350.0)
