@@ -149,9 +149,16 @@ class ControlValveAdapter:
 
     def calculate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         service = str(payload.get("service", "gas")).strip().lower()
-        p_in = _f(payload.get("p_in_bar"), 60.0)
-        p_out = _f(payload.get("p_out_bar"), max(0.1, p_in - 5.0))
-        t_c = _f(payload.get("t_c"), 40.0)
+        p_in, p_out, t_c = (_f(payload.get(key)) for key in ("p_in_bar", "p_out_bar", "t_c"))
+        missing = [
+            label for value, label in (
+                (p_in, "p_in_bar (giriş basıncı, bar(a))"),
+                (p_out, "p_out_bar (çıkış basıncı, bar(a))"),
+                (t_c, "t_c (giriş sıcaklığı, °C)"),
+            ) if value is None
+        ]
+        if missing:
+            raise ValueError(f"Kontrol vanası girdisi eksik: {', '.join(missing)}.")
         design_margin = _f(payload.get("design_margin_pct"), 0.0)
         target_dn = _f(payload.get("target_dn_mm"))
         pipe_in = _f(payload.get("pipe_inlet_diameter_mm"))

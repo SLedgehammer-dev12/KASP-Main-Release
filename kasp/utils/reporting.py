@@ -979,7 +979,7 @@ class ReportGenerator:
             # then relief, blowdown and control valves.
             warnings = [
                 w for w in station.get("warnings") or []
-                if str(w).startswith(("Girdi:", "Termodinamik:", "PSV:", "ESD:", "ASV:", "PCV:", "TCV:"))
+                if str(w).startswith(("Girdi:", "Termodinamik:", "PSV", "ESD", "ASV", "PCV", "TCV"))
             ] + warnings
         if warnings:
             story.append(Paragraph("9.7 Modül Uyarıları", styles['Heading3']))

@@ -313,3 +313,168 @@ def test_liquid_psv_area_is_in_the_key_the_reports_read_and_pilot_kd_is_prelimin
     assert area(spring) == pytest.approx(1800 / (38 * 0.65) * math.sqrt(0.9 / 275), rel=1e-3)
     assert area(calculate_module("psv", {**base, "valve_type": "pilot"})) == pytest.approx(area(spring), rel=1e-3)
     assert area(psv(valve_type="pilot")) == pytest.approx(area(psv()), rel=1e-6)
+
+
+# --- Review round 1 ---------------------------------------------------------
+@pytest.mark.parametrize("service, t_c", [("steam", None), ("gas", None), ("gas", "")])
+def test_psv_without_relieving_temperature_is_rejected(service, t_c):
+    payload = {"service": service, "mass_flow_kgs": 10, "set_pressure_bar": 20, "mw": 17.6, "t_c": t_c}
+    with pytest.raises(ValueError, match="t_c gerekli"):
+        calculate_module("psv", payload)
+
+
+def test_steam_uses_the_entered_temperature_and_rejects_one_below_saturation():
+    steam = {"service": "steam", "mass_flow_kgs": 10, "set_pressure_bar": 20}
+    assert area(calculate_module("psv", {**steam, "t_c": 400})) == pytest.approx(5.684, abs=0.01)
+    # 23.01 bar(a) saturates at 219.6 °C.
+    assert area(calculate_module("psv", {**steam, "t_c": 219.5})) == pytest.approx(4.736, abs=0.01)
+    with pytest.raises(ValueError, match=r"doyma sıcaklığının \(219\.\d °C\) altında"):
+        calculate_module("psv", {**steam, "t_c": 150})
+    assert has(calculate_module("psv", {**steam, "t_c": 400, "p2_bar": 15}), "Karşı basınç", "%50")
+
+
+def test_missing_psv_inputs_give_422_with_a_turkish_message():
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from kasp.api.v1 import modules
+
+    route = next(r.endpoint for r in modules.router.routes if r.path.endswith("/calculate"))
+    model = next(t for n, t in route.__annotations__.items() if n == "req")
+    model = getattr(modules, model) if isinstance(model, str) else model
+    for module_id, payload, text in (
+        ("psv", {"service": "gas", "composition": NG, "mass_flow_kgs": 50, "set_pressure_bar": 80}, "t_c gerekli"),
+        ("control_valve", {"service": "gas", "composition": NG, "mass_flow_kgs": 20}, "p_in_bar"),
+    ):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(route(module_id=module_id, req=model(payload=payload)))
+        assert error.value.status_code == 422 and text in error.value.detail
+
+
+@pytest.mark.parametrize("set_pressure", [None, 0, -5])
+def test_psv_without_pressure_is_rejected(set_pressure):
+    with pytest.raises(ValueError, match="p1_bar veya set_pressure_bar"):
+        psv(set_pressure_bar=set_pressure)
+
+
+def test_relieving_pressure_that_contradicts_the_set_pressure_warns():
+    assert not has(psv(p1_bar=80 * 1.1 + ATM), "p1_bar")
+    assert has(psv(p1_bar=120), "p1_bar", "120.00", "89.01")
+
+
+@pytest.mark.parametrize("bad", [-5, "abc", float("nan")])
+def test_bad_composition_entry_is_rejected(bad):
+    with pytest.raises(ValueError, match="PROPANE"):
+        calculate_module("psv", {
+            "service": "gas", "composition": {**NG, "PROPANE": bad}, "mass_flow_kgs": 50, "t_c": 60, "set_pressure_bar": 80,
+        })
+
+
+# References: isentropic nozzle integral with HEOS, Kd 0.975, computed outside the program.
+HEAVY = [("PROPANE", 35, 95, 8.094), ("PROPANE", 20, 65, 14.370), ("ETHANE", 40, 40, 7.701)]
+
+
+@pytest.mark.parametrize("gas, p1, t_c, reference", HEAVY)
+def test_heavy_vapour_area_is_not_below_the_isentropic_reference(gas, p1, t_c, reference):
+    payload = {"service": "gas", "composition": {gas: 100}, "p1_bar": p1, "t_c": t_c, "mass_flow_kgs": 50}
+    response = calculate_module("psv", payload)
+    assert area(response) == pytest.approx(reference, rel=2e-3)
+    assert has(response, "izentropik")
+    results = response["results"]
+    assert results["Selected_Orifice_Area_sqin"] >= area(response)
+    halves = calculate_module("psv", {**payload, "num_valves": 2})
+    assert area(halves) == pytest.approx(area(response) / 2, rel=1e-6)
+    assert area(calculate_module("psv", {**payload, "valve_type": "pilot"})) == pytest.approx(area(response), rel=1e-6)
+
+
+def test_heavy_vapour_area_never_falls_as_back_pressure_rises():
+    payload = {"service": "gas", "composition": {"PROPANE": 100}, "p1_bar": 35, "t_c": 95, "mass_flow_kgs": 50}
+    areas = [area(calculate_module("psv", {**payload, "p2_bar": p})) for p in range(1, 34)]
+    assert all(b >= a * (1 - 1e-3) for a, b in zip(areas, areas[1:]))
+    assert areas[-1] > 1.5 * areas[0]
+
+
+def test_real_gas_warning_only_when_the_integral_is_missing_and_z_is_far_from_one():
+    assert has(psv(z=0.7), "0.8", "1.1")
+    assert not has(psv(z=0.9), "izentropik")
+    natural = calculate_module("psv", {"service": "gas", "composition": NG, "p1_bar": 90, "t_c": 60, "mass_flow_kgs": 50})
+    assert not has(natural, "izentropik")
+
+
+def test_vent_outlet_pressure_uses_the_rated_flow_of_the_selected_orifice():
+    results = psv()["results"]
+    rated = 50.0 * results["Selected_Orifice_Area_sqin"] / results["Required_Area_sqin"]
+    r = 8.314462618 / 0.0176
+    outlet_area = math.pi * (6.065 * 0.0254 / 2) ** 2
+    assert results["Selected_Orifice_Letter"] == "P"
+    expected = rated / (outlet_area * math.sqrt(1.3 / (r * 288.15))) / 1e5
+    assert results["vent_outlet_pressure_bar"] == pytest.approx(expected, rel=1e-3)
+
+
+@pytest.mark.parametrize("missing", ["p_in_bar", "p_out_bar", "t_c"])
+def test_control_valve_without_process_condition_is_rejected(missing):
+    with pytest.raises(ValueError, match=missing):
+        valve(**{missing: None})
+    with pytest.raises(ValueError, match=missing):
+        calculate_module("control_valve", {
+            "service": "liquid", "flow_m3h": 100, **{"p_in_bar": 10, "p_out_bar": 5, "t_c": 20, missing: ""},
+        })
+
+
+STATION_INPUT = {
+    "flow": 1_985_000.0, "flow_unit": "Sm³/h", "p_in": 49.65, "p_in_unit": "bar(g)",
+    "p_out": 75.0, "p_out_unit": "bar(a)", "t_in": 19.0, "eos_model": "pr",
+    "gas_comp": {"METHANE": 85.0, "ETHANE": 7.0, "PROPANE": 4.0, "NITROGEN": 2.0, "CARBONDIOXIDE": 2.0},
+}
+
+
+def valve_and_psv_warnings(result):
+    """The equipment's own lists, so a message is found whatever prefix it carries."""
+    sizing = result["equipment_sizing"]
+    return {
+        "PSV": sizing["safety_relief_and_blowdown"]["psv_sizing_warnings"],
+        "ESD": sizing["esd_sizing"]["warnings"],
+        "ASV": sizing["turbo_compressors"]["anti_surge_valve_warnings"],
+        "PCV": sizing["station_recycle"]["pcv_warnings"],
+        "TCV": sizing["air_coolers"]["cooler_bypass_warnings"],
+    }
+
+
+def pdf_text(result, tmp_path):
+    from reportlab.lib.styles import getSampleStyleSheet
+
+    from kasp.utils.reporting import ReportGenerator
+
+    story = []
+    ReportGenerator(str(tmp_path / "r.pdf"), None)._append_module_results_section(
+        story, {"station_data": result}, getSampleStyleSheet()
+    )
+    return " ".join(getattr(p, "text", "") for p in story)
+
+
+def test_failed_psv_and_valve_sizing_reaches_the_pdf(tmp_path, monkeypatch):
+    from xml.sax.saxutils import escape
+
+    from kasp.integrations.control_valve.adapter import ControlValveAdapter
+    from kasp.services.station_service import calculate_station_process_model
+
+    def broken(self, payload):
+        raise ValueError("deneme hatası")
+
+    monkeypatch.setattr(ControlValveAdapter, "calculate", broken)
+    result = calculate_station_process_model({**STATION_INPUT, "psv_back_pressure_bar": 100})
+    lists = valve_and_psv_warnings(result)
+    assert any("yapılamadı" in w for w in lists["PSV"])
+    assert all(any("deneme hatası" in w for w in lists[key]) for key in ("ESD", "ASV", "PCV", "TCV"))
+    text = pdf_text(result, tmp_path)
+    assert [w for items in lists.values() for w in items if escape(w) not in text] == []
+
+
+def test_every_valve_and_psv_warning_of_the_default_station_reaches_the_pdf(station, tmp_path):
+    from xml.sax.saxutils import escape
+
+    text = pdf_text(station, tmp_path)
+    lists = valve_and_psv_warnings(station)
+    assert all(lists.values())
+    assert [w for items in lists.values() for w in items if escape(w) not in text] == []

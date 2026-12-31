@@ -23,12 +23,13 @@ from .fire_scenarios import calculate_fire_unwetted_area, calculate_fire_wetted_
 from .gas_relief import calculate_c_coefficient, calculate_gas_relief_area
 from .liquid_relief import calculate_liquid_relief_area
 from .two_phase import calculate_two_phase_area, calculate_omega_flashing
+from .valve_selection import select_orifice
 from .valve_types import calculate_pilot_gas_area, calculate_pilot_liquid_area
 from .kb_coefficient import backpressure_warnings, get_backpressure_percent, get_kb, select_kb_curve
 from .thermal_expansion import calculate_thermal_expansion_load
 from .piping import calculate_inlet_pressure_drop, evaluate_inlet_rule, check_outlet_rule
 from .advanced_sizing import calculate_napier_steam_area, calculate_subcooled_flashing_area_usc
-from .thermo_props import COOLPROP_AVAILABLE, ideal_gas_mw_k, mixture_z, mole_fractions
+from .thermo_props import COOLPROP_AVAILABLE, ideal_gas_mw_k, isentropic_mass_flux, mixture_z, mole_fractions
 
 PA_PER_PSI = 6894.757
 
@@ -176,6 +177,40 @@ def _mixture_properties(case: ReliefCase, warnings) -> tuple:
     return z, mw, k, notes
 
 
+def _apply_isentropic_area(case: ReliefCase, result: Dict[str, Any], z: float, kd: float, kb: float, warnings) -> None:
+    """Keep the larger of the gas equation area and the real-gas nozzle integral area.
+
+    The gas equation describes an ideal gas; for heavy vapour its area is several percent too small.
+    """
+    flux = None
+    if case.composition and COOLPROP_AVAILABLE:
+        try:
+            y = mole_fractions(dict(case.composition), case.fraction_type)
+        except ValueError:  # Z, MW and k were given and the composition is incomplete
+            y = None
+        if y:
+            flux = isentropic_mass_flux(y, case.t_rankine / 1.8, case.p1_psia * PA_PER_PSI, case.p2_psia * PA_PER_PSI)
+    if flux is None:
+        if not 0.8 <= z <= 1.1:
+            warnings.append(
+                f"Z = {z:.3f}, 0.8-1.1 aralığının dışında ve gerçek gaz lüle integrali hesaplanamadı; gaz denklemi alanı "
+                "birkaç yüzde küçük verebilir. Alanı gerçek gaz verisiyle doğrulayın."
+            )
+        return
+    formula_area = result["Required_Area_sqin"]
+    # lb/h to kg/s, then m2 to in2
+    area = case.w_lb_h * 0.45359237 / 3600.0 / (flux * kd * kb * case.kc * case.num_valves) / 6.4516e-4
+    if area <= formula_area:
+        return
+    letter, selected = select_orifice(area)
+    result.update(Required_Area_sqin=area, Selected_Orifice_Letter=letter, Selected_Orifice_Area_sqin=selected)
+    if "Orifice_Loading_Pct" in result:
+        result["Orifice_Loading_Pct"] = area / selected * 100.0 if isinstance(selected, (int, float)) else None
+    warnings.append(
+        f"Alanı gerçek gaz izentropik lüle integrali belirledi: {area:.3f} in² (gaz denklemi {formula_area:.3f} in²)."
+    )
+
+
 def _piping_assessment(case: ReliefCase, w_lb_h=None, q_gpm=None) -> Dict[str, Any]:
     """Optional inlet/outlet piping check (T4).
 
@@ -291,9 +326,9 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
                          "temperature is not supplied (saturated assumed)",
         })
         if case.t_rankine is None:
-            warnings.append("No steam temperature supplied; KSH = 1.0 (saturated) assumed.")
+            warnings.append("Buhar sıcaklığı girilmedi; doymuş buhar (KSH = 1.0) kabul edildi.")
         if case.p2_psia > 0.5 * case.p1_psia:
-            warnings.append("Back pressure above ~50% of relieving pressure; verify critical flow with the manufacturer.")
+            warnings.append("Karşı basınç tahliye basıncının %50'sinden yüksek; Napier denklemi kritik akış içindir, alanı üretici ile doğrulayın.")
         _merge_piping(case, meta, warnings, w_lb_h=w_steam)
         return _wrap(result, meta, warnings)
 
@@ -314,6 +349,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
                 num_valves=case.num_valves,
                 overpressure_pct=case.overpressure_pct,
             )
+            _apply_isentropic_area(case, result, z, result["Kd"], result["Kb"], warnings)
             result.update(z_used=z, mw_used=mw, k_used=k)
             meta.update({
                 "Method": "Pilot-operated gas (API 520 Part I 5.6 + 7)",
@@ -339,6 +375,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
             kd=case.kd if case.kd is not None else PRELIM_KD_GAS,
             kb=kb, kc=case.kc, num_valves=case.num_valves,
         )
+        _apply_isentropic_area(case, result, z, result["Kd"], kb, warnings)
         result.update(z_used=z, mw_used=mw, k_used=k)
         meta.update({
             "Method": "Gas/vapor (API 520 Part I 5.6, Eq 6/16)",

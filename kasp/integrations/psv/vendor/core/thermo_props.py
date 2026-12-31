@@ -101,6 +101,51 @@ def mixture_z(y, t_k, p_pa, warnings=None):
     )
 
 
+def isentropic_mass_flux(y, t_k, p_pa, p_back_pa):
+    """Largest ideal-nozzle mass flux (kg/s/m2) of the real gas between p_pa and p_back_pa.
+
+    Follows the HEOS isentrope from the relieving state in small density steps:
+    G = rho * sqrt(2 (h0 - h)). Returns None when the equation of state gives no result.
+    shortcut: gas phase imposed, condensation in the nozzle is not modelled; use two_phase for that.
+    """
+    try:
+        state = CP.AbstractState("HEOS", "&".join(y))
+        if len(y) > 1:
+            state.set_mole_fractions(list(y.values()))
+        state.specify_phase(CP.iphase_gas)
+        state.update(CP.PT_INPUTS, p_pa, t_k)
+        rho, h0, s0, molar_mass = state.rhomolar(), state.hmolar(), state.smolar(), state.molar_mass()
+
+        def at(density, t):
+            for _ in range(20):
+                state.update(CP.DmolarT_INPUTS, density, t)
+                step = (state.smolar() - s0) * t / state.cvmolar()
+                if abs(step) < 1e-7 * t:
+                    return t, state.p(), density * math.sqrt(max(0.0, 2.0 * (h0 - state.hmolar()) * molar_mass))
+                t -= step
+            raise ValueError("isentrope not converged")
+
+        best = 0.0
+        for _ in range(400):
+            next_rho = rho * 0.985
+            t_next, p, flux = at(next_rho, t_k)
+            if p <= p_back_pa:
+                low, high = next_rho, rho
+                for _ in range(30):
+                    middle = 0.5 * (low + high)
+                    _, p, flux = at(middle, t_k)
+                    low, high = (low, middle) if p > p_back_pa else (middle, high)
+                best = max(best, flux)
+                break
+            if flux <= best:
+                break
+            best, rho, t_k = flux, next_rho, t_next
+        return best if math.isfinite(best) and best > 0 else None
+    except Exception as e:
+        logger.info("Isentropic nozzle integral not available: %s", e)
+        return None
+
+
 def _kay_mixture_z(y, t_k, p_pa):
     """Linear combination (Kay's rule) for mixtures with missing interaction parameters."""
     z_mix = 0.0

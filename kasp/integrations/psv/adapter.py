@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 from kasp.core.constants import R_UNIVERSAL_J_MOL_K, SUPPORTED_GASES
 from kasp.core.mixture import GasMixtureBuilder
 from kasp.integrations.base import ModuleManifest, module_response
+from kasp.integrations.psv.vendor.core.advanced_sizing import get_water_sat_temp_f
 from kasp.integrations.psv.vendor.core.engine import ReliefCase, size_relief_case
 from kasp.integrations.psv.vendor.core.engine import STANDARD_EDITION
 from kasp.integrations.psv.vendor.core.thermo_props import ideal_gas_mw_k, mole_fractions
@@ -40,25 +41,20 @@ _API526_OUTLET_ID_IN = {
 }
 
 
-def _as_float(value, default=None):
-    if value is None or value == "":
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def _coolprop_composition(composition: Dict[str, Any]) -> Dict[str, float]:
     """Convert KASP canonical mol% composition to CoolProp names + mole fractions."""
     if not composition:
         return {}
-    total = sum(max(0.0, _as_float(v, 0.0) or 0.0) for v in composition.values())
+    amounts = {name: _number(composition, name, 0.0) for name in composition}
+    for name, amount in amounts.items():
+        if amount < 0:
+            raise ValueError(f"PSV gaz bileşimi geçersiz: {name} = {amount:g}. Negatif oran girilemez.")
+    total = sum(amounts.values())
     if total <= 0:
         return {}
     result = {}
-    for name, value in composition.items():
-        fraction = max(0.0, _as_float(value, 0.0) or 0.0) / total
+    for name, amount in amounts.items():
+        fraction = amount / total
         if fraction <= 0:
             continue
         canonical = GasMixtureBuilder._canonicalize_composition({name: 1.0})
@@ -141,7 +137,7 @@ class PSVAdapter:
             "set_pressure_bar": "Set pressure, bar(g). Optional.",
             "overpressure_pct": "Default 10.0",
             "mass_flow_kgs": "Gas/steam mass flow, kg/s",
-            "t_c": "Relieving temperature, °C (required for fire_wetted)",
+            "t_c": "Relieving temperature, °C (required for gas, steam and fire_wetted; not used for liquid)",
             "composition": "KASP gas composition, mol%",
             "z": "Optional Z override",
             "mw": "Optional MW override, g/mol",
@@ -173,16 +169,28 @@ class PSVAdapter:
         if set_bar_g is None:
             set_bar_g = _number(payload, "set_pressure_bar")
         p1_bar = _number(payload, "p1_bar")
-        if p1_bar is None and set_bar_g is not None:
-            p1_bar = set_bar_g * (1.0 + overpressure / 100.0) + p_atm_bar
-        if p1_bar is None:
-            p1_bar = p_atm_bar
+        set_given = set_bar_g is not None and set_bar_g > 0
+        if p1_bar is None and not set_given:
+            raise ValueError("PSV basıncı eksik: p1_bar veya set_pressure_bar (sıfırdan büyük) girin.")
+        if set_given:
+            p1_from_set = set_bar_g * (1.0 + overpressure / 100.0) + p_atm_bar
+            if p1_bar is None:
+                p1_bar = p1_from_set
+            elif abs(p1_bar - p1_from_set) > 0.01 * p1_from_set:
+                warnings.append(
+                    f"Girilen p1_bar ({p1_bar:.2f} bar(a)) ayar basıncıyla uyuşmuyor: ayar basıncı ve %{overpressure:g} "
+                    f"aşırı basınç {p1_from_set:.2f} bar(a) verir. Hesap p1_bar ile yapıldı; girdileri düzeltin."
+                )
+        if p2_bar >= p1_bar:
+            raise ValueError(
+                f"PSV karşı basıncı ({p2_bar:.2f} bar(a)) tahliye basıncından ({p1_bar:.2f} bar(a)) küçük olmalı."
+            )
 
         num_valves = max(1, int(_number(payload, "num_valves", 1)))
         common = {
             "p1_psia": p1_bar * BAR_TO_PSIA,
             "p2_psia": p2_bar * BAR_TO_PSIA,
-            "set_pressure_psig": (set_bar_g * BAR_TO_PSIA) if (set_bar_g is not None and set_bar_g > 0) else None,
+            "set_pressure_psig": (set_bar_g * BAR_TO_PSIA) if set_given else None,
             "overpressure_pct": overpressure,
             "num_valves": num_valves,
             "valve_type": payload.get("valve_type", "conventional"),
@@ -201,10 +209,19 @@ class PSVAdapter:
             mass_flow = _number(payload, "mass_flow_kgs")
             if mass_flow is not None:
                 case_fields["w_lb_h"] = mass_flow * KGS_TO_LB_H
-            t_c = _number(payload, "t_c", 15.0)
+            t_c = _number(payload, "t_c")
+            if t_c is None:
+                raise ValueError("PSV tahliye sıcaklığı eksik: t_c gerekli (tahliye basıncındaki sıcaklık, °C).")
             case_fields["t_rankine"] = (t_c + 273.15) * 1.8
             if service == "steam":
                 case_fields["use_napier"] = bool(payload.get("use_napier", True))
+                if p1_bar < 220.6:  # no saturation temperature above the critical pressure
+                    t_sat_c = (get_water_sat_temp_f(common["p1_psia"]) - 32.0) / 1.8
+                    if t_c < t_sat_c - 1.0:
+                        raise ValueError(
+                            f"Buhar sıcaklığı ({t_c:g} °C), {p1_bar:.2f} bar(a) tahliye basıncındaki doyma sıcaklığının "
+                            f"({t_sat_c:.1f} °C) altında; akışkan buhar değil. Doymuş buhar için doyma sıcaklığını girin."
+                        )
             else:
                 case_fields["use_napier"] = False
                 # Let the core auto-compute z/mw/k from composition when possible.
@@ -268,12 +285,13 @@ class PSVAdapter:
         raw["ambient_temp_c"] = round(ambient_temp_c, 2)
 
         if service == "gas":
-            # Above the T orifice the flow is split over as many T valves as the area needs.
+            # An open valve passes the rated flow of its orifice, not the required flow.
+            # Above the T orifice the flow is split over T valves.
             letter = raw["Selected_Orifice_Letter"]
-            outlets = 1 if letter in _API526_OUTLET_ID_IN else math.ceil(raw["Required_Area_sqin"] / API_ORIFICE_AREAS["T"])
-            outlet_id_m = _API526_OUTLET_ID_IN.get(letter, _API526_OUTLET_ID_IN["T"]) * 0.0254
+            letter = letter if letter in _API526_OUTLET_ID_IN else "T"
+            outlet_id_m = _API526_OUTLET_ID_IN[letter] * 0.0254
             vent = vent_exit_state(
-                case_fields["w_lb_h"] / KGS_TO_LB_H / num_valves / outlets,
+                mass_flow / num_valves * API_ORIFICE_AREAS[letter] / raw["Required_Area_sqin"],
                 math.pi * (outlet_id_m / 2.0) ** 2,
                 p_atm_bar,
                 max(180.0, min(500.0, ambient_temp_c + 273.15)),
