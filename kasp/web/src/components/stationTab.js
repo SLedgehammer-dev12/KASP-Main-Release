@@ -2600,6 +2600,11 @@ function renderPipeSizingTable(piping) {
     const badgeColor = (ok) => (ok ? "var(--color-success-text)" : "var(--color-danger-text)");
     const badgeBg = (ok) => (ok ? "var(--color-success-bg)" : "var(--color-danger-bg)");
     const statusLabel = (ok) => ok ? "UYGUN" : "SINIR AŞIMI";
+    // A choked line has no pressure loss to show
+    const dpStatus = (pipe) => pipe.choked ? escapeHtml(t("station_choked_status", lang)) : statusLabel(pipe.compliant);
+    const dpText = (pipe, limit) => pipe.choked
+      ? escapeHtml(t("station_line_choked", lang))
+      : `${Number(pipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(pipe.limit_bar ?? limit).toFixed(1)} bar</span>`;
     return `
       <div id="spec-4500-compliance-panel" style="margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-surface-hover); border: 1px solid ${overallOk ? "var(--color-success-border)" : "var(--color-danger-border)"};">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
@@ -2617,25 +2622,25 @@ function renderPipeSizingTable(piping) {
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(sPipe.compliant)}; border: 1px solid ${badgeBorder(sPipe.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Emiş ΔP (Scrubber Hariç)</span>
-              <span style="color: ${badgeColor(sPipe.compliant)};">${statusLabel(sPipe.compliant)}</span>
+              <span style="color: ${badgeColor(sPipe.compliant)};">${dpStatus(sPipe)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
-              ${Number(sPipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(sPipe.limit_bar ?? 1.0).toFixed(1)} bar</span>
+              ${dpText(sPipe, 1.0)}
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              L_eq=${Number(sPipe.equiv_length_m ?? 120).toFixed(0)} m (${escapeHtml(sPipe.header_nps || "-")}) • Weymouth: ${Number(empS.weymouth ?? 0).toFixed(3)} bar • Hariç (MFS+CFS): ${Number(sPipe.dp_excluded_scrubber_bar ?? 0).toFixed(2)} bar
+              L_eq=${Number(sPipe.equiv_length_m ?? 120).toFixed(0)} m (${escapeHtml(sPipe.header_nps || "-")}) •${sPipe.choked ? "" : ` Weymouth: ${Number(empS.weymouth ?? 0).toFixed(3)} bar •`} Hariç (MFS+CFS): ${Number(sPipe.dp_excluded_scrubber_bar ?? 0).toFixed(2)} bar
             </div>
           </div>
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(dPipe.compliant)}; border: 1px solid ${badgeBorder(dPipe.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Basma ΔP (Soğutucu Hariç)</span>
-              <span style="color: ${badgeColor(dPipe.compliant)};">${statusLabel(dPipe.compliant)}</span>
+              <span style="color: ${badgeColor(dPipe.compliant)};">${dpStatus(dPipe)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
-              ${Number(dPipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(dPipe.limit_bar ?? 0.5).toFixed(1)} bar</span>
+              ${dpText(dPipe, 0.5)}
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              L_eq=${Number(dPipe.equiv_length_m ?? 150).toFixed(0)} m • Weymouth: ${empDischWey.toFixed(3)} bar • Hariç (E-101): ${Number(dPipe.dp_excluded_cooler_bar ?? 0).toFixed(2)} bar
+              L_eq=${Number(dPipe.equiv_length_m ?? 150).toFixed(0)} m •${dPipe.choked ? "" : ` Weymouth: ${empDischWey.toFixed(3)} bar •`} Hariç (E-101): ${Number(dPipe.dp_excluded_cooler_bar ?? 0).toFixed(2)} bar
             </div>
           </div>
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(vChk.compliant)}; border: 1px solid ${badgeBorder(vChk.compliant)};">

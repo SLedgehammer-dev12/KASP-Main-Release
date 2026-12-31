@@ -325,6 +325,7 @@ def build_module_workbook(
         sm = station_data.get("station_summary") or {}
         eq = station_data.get("equipment_sizing") or {}
         design_pressures = (station_data.get("station_piping") or {}).get("design_pressures") or {}
+        choked_lines = ((station_data.get("station_piping") or {}).get("spec_4500_compliance") or {}).get("choked_lines")
         _write_kv(ws, "Kompresör İstasyonu Özeti", [
             ("Toplam Debi (kg/s)", sm.get("total_mass_flow_kgs")),
             ("Basınç Oranı", sm.get("pressure_ratio")),
@@ -338,6 +339,7 @@ def build_module_workbook(
                     ("Emiş", design_pressures.get("suction")), ("Basma", design_pressures.get("discharge"))
                 ) if dp
             ),
+            *([("Boğulan Boru Hatları", f"{', '.join(choked_lines)} bu debiyi taşıyamaz (boğulma)")] if choked_lines else []),
             ("Soğutucu Isıl Yükü (MWth)", sm.get("cooler_heat_duty_mw")),
             ("Boru Standardı", f"{station_data.get('station_piping', {}).get('pipe_standard')} / {station_data.get('station_piping', {}).get('psl_level')}"),
             ("Siklon / Filtre", f"{eq.get('cyclones', {}).get('configuration')} / {eq.get('cartridge_filters', {}).get('configuration')}"),

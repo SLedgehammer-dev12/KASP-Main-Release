@@ -34,6 +34,7 @@ def _estimate_z_papay(p_bar: float, t_c: float, gas_mw: float) -> float:
 
 # Spec 4-NGTL 0-CS-M-002-4500 §5.1 Limits
 SPEC_4500_REF = "4-NGTL 0-CS-M-002-4500 §5.1"
+CHOKED_LINE_TEXT = "bu debiyi taşıyamaz (boğulma)"
 SPEC_MAX_SUCTION_DP_BAR = 1.0
 SPEC_MAX_DISCHARGE_DP_BAR = 0.5
 SPEC_MAX_VELOCITY_MS = 20.0
@@ -217,9 +218,9 @@ def calculate_compressible_pipe_dp(
         x_done += step
         here = _flow_state(p_curr, slope)
 
-    dp_total = max(0.0, p_in_val - p_curr)
     z_avg = z_length / x_done if x_done > 0.0 else first["z_factor"]
-    empirical = compute_empirical_dp_crosscheck(
+    # A choked line has no outlet state: the loss up to the choking point is not the loss of the line.
+    empirical = None if choked else compute_empirical_dp_crosscheck(
         mass_flow_kgs=mass_flow_kgs,
         p_in_bar=p_in_bar,
         t_c=t_c,
@@ -234,17 +235,17 @@ def calculate_compressible_pipe_dp(
         "method": "compressible_darcy_weisbach_20seg",
         "equiv_length_m": round(l_eq, 1),
         "p_inlet_bar": round(float(p_in_bar), 3),
-        "p_outlet_bar": round(p_curr, 3),
-        "dp_total_bar": round(dp_total, 4),
+        "p_outlet_bar": None if choked else round(p_curr, 3),
+        "dp_total_bar": None if choked else round(max(0.0, p_in_val - p_curr), 4),
         "velocity_in_ms": round(first["vel"], 2),
-        "velocity_out_ms": round(here["vel"], 2),
+        "velocity_out_ms": None if choked else round(here["vel"], 2),
         "velocity_max_ms": round(max(first["vel"], here["vel"]), 2),
         "mach_inlet": round(first["mach"], 4),
-        "mach_outlet": round(here["mach"], 4),
+        "mach_outlet": None if choked else round(here["mach"], 4),
         "mach_max": round(max(first["mach"], here["mach"]), 4),
         "sonic_velocity_ms": round(first["speed_of_sound_ms"], 1),
         "rho_inlet_kgm3": round(first["density_kgm3"], 2),
-        "rho_outlet_kgm3": round(here["density_kgm3"], 2),
+        "rho_outlet_kgm3": None if choked else round(here["density_kgm3"], 2),
         "reynolds": round(here["re"], 0),
         "friction_factor": round(here["f"], 5),
         "choked": choked,
@@ -638,7 +639,7 @@ def evaluate_station_piping_compliance(
     )
     dp_scrubber_excl = max(0.0, float(dp_cyclone_bar or 0.0)) + max(0.0, float(dp_filter_bar or 0.0))
     suction_dp_piping = suction_hyd["dp_total_bar"]
-    suction_dp_ok = (suction_dp_piping <= SPEC_MAX_SUCTION_DP_BAR) and (not suction_hyd["choked"])
+    suction_dp_ok = suction_dp_piping is not None and suction_dp_piping <= SPEC_MAX_SUCTION_DP_BAR
 
     # 2. Discharge piping ΔP (excluding Gas Cooler):
     #    40% hot unit discharge piping + 60% cooled station discharge piping to PIG-L
@@ -664,12 +665,16 @@ def evaluate_station_piping_compliance(
         eos_state_fn=eos_state_fn,
     )
     dp_cooler_excl = max(0.0, float(dp_cooler_bar or 0.0))
-    disch_dp_piping = round(disch_hot_hyd["dp_total_bar"] + disch_cold_hyd["dp_total_bar"], 4)
-    disch_dp_ok = (
-        (disch_dp_piping <= SPEC_MAX_DISCHARGE_DP_BAR)
-        and (not disch_hot_hyd["choked"])
-        and (not disch_cold_hyd["choked"])
-    )
+    disch_choked = disch_hot_hyd["choked"] or disch_cold_hyd["choked"]
+    disch_dp_piping = None if disch_choked else round(disch_hot_hyd["dp_total_bar"] + disch_cold_hyd["dp_total_bar"], 4)
+    disch_dp_ok = disch_dp_piping is not None and disch_dp_piping <= SPEC_MAX_DISCHARGE_DP_BAR
+    choked_lines = {
+        side: [str(line.get("tag", fallback)) for hyd, line, fallback in checked if hyd["choked"]]
+        for side, checked in (
+            ("Emiş", [(suction_hyd, suct_hdr, "L-102")]),
+            ("Basma", [(disch_hot_hyd, unit_disch_hdr, "L-109A"), (disch_cold_hyd, disch_hdr, "L-109")]),
+        )
+    }
 
     # 3. Spec 4500 §5.1 Velocity check (<= 20.0 m/s across headers & branches)
     worst_vel_tag = "-"
@@ -793,12 +798,18 @@ def evaluate_station_piping_compliance(
     aiv_screening["flow_basis"] = "varsayım" if asv_flow_kgs is None or bdv_flow_kgs is None else "istasyon hesabı"
 
     warnings: List[str] = []
-    if not suction_dp_ok:
+    for side, tags in choked_lines.items():
+        if tags:
+            warnings.append(
+                f"Şartname {SPEC_4500_REF}: {side} hattı ({', '.join(tags)}) {CHOKED_LINE_TEXT}; "
+                "basınç kaybı hesaplanamaz. Çapı büyütün, debiyi veya uzunluğu azaltın."
+            )
+    if not suction_dp_ok and not suction_hyd["choked"]:
         warnings.append(
             f"Şartname {SPEC_4500_REF}: Emiş hattı borulama ΔP (scrubber hariç) sınırı aşıldı "
             f"({suction_dp_piping:.3f} bar > {SPEC_MAX_SUCTION_DP_BAR:.1f} bar, L_eq={suct_len:.0f} m)."
         )
-    if not disch_dp_ok:
+    if not disch_dp_ok and not disch_choked:
         warnings.append(
             f"Şartname {SPEC_4500_REF}: Basma hattı borulama ΔP (gaz soğutucu hariç) sınırı aşıldı "
             f"({disch_dp_piping:.3f} bar > {SPEC_MAX_DISCHARGE_DP_BAR:.1f} bar, L_eq={disch_len:.0f} m)."
@@ -830,14 +841,15 @@ def evaluate_station_piping_compliance(
         "spec_ref": SPEC_4500_REF,
         "engine_source": "Natural Gas Flow Calc Compressible Midpoint Darcy-Weisbach + Churchill + Weymouth/Panhandle",
         "overall_compliant": overall_compliant,
+        "choked_lines": [tag for tags in choked_lines.values() for tag in tags],
         "suction_piping": {
             "equiv_length_m": round(suct_len, 1),
             "header_nps": suct_hdr.get("nominal_size_in"),
             "dp_piping_bar": suction_dp_piping,
             "limit_bar": SPEC_MAX_SUCTION_DP_BAR,
-            "utilization_pct": round((suction_dp_piping / SPEC_MAX_SUCTION_DP_BAR) * 100.0, 1),
+            "utilization_pct": None if suction_dp_piping is None else round((suction_dp_piping / SPEC_MAX_SUCTION_DP_BAR) * 100.0, 1),
             "dp_excluded_scrubber_bar": round(dp_scrubber_excl, 3),
-            "dp_total_with_scrubber_bar": round(suction_dp_piping + dp_scrubber_excl, 3),
+            "dp_total_with_scrubber_bar": None if suction_dp_piping is None else round(suction_dp_piping + dp_scrubber_excl, 3),
             "mach_max": suction_hyd["mach_max"],
             "velocity_out_ms": suction_hyd["velocity_out_ms"],
             "empirical_dp_bar": suction_hyd["empirical_dp_bar"],
@@ -852,13 +864,13 @@ def evaluate_station_piping_compliance(
             "dp_cold_segment_bar": disch_cold_hyd["dp_total_bar"],
             "dp_piping_bar": disch_dp_piping,
             "limit_bar": SPEC_MAX_DISCHARGE_DP_BAR,
-            "utilization_pct": round((disch_dp_piping / SPEC_MAX_DISCHARGE_DP_BAR) * 100.0, 1),
+            "utilization_pct": None if disch_dp_piping is None else round((disch_dp_piping / SPEC_MAX_DISCHARGE_DP_BAR) * 100.0, 1),
             "dp_excluded_cooler_bar": round(dp_cooler_excl, 3),
-            "dp_total_with_cooler_bar": round(disch_dp_piping + dp_cooler_excl, 3),
+            "dp_total_with_cooler_bar": None if disch_dp_piping is None else round(disch_dp_piping + dp_cooler_excl, 3),
             "mach_max": max(disch_hot_hyd["mach_max"], disch_cold_hyd["mach_max"]),
             "empirical_hot_dp_bar": disch_hot_hyd["empirical_dp_bar"],
             "empirical_cold_dp_bar": disch_cold_hyd["empirical_dp_bar"],
-            "choked": disch_hot_hyd["choked"] or disch_cold_hyd["choked"],
+            "choked": disch_choked,
             "compliant": disch_dp_ok,
         },
         "velocity_check": {

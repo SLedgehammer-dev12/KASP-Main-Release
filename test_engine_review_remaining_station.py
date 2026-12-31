@@ -523,10 +523,151 @@ def test_restored_station_inputs_reject_markup_and_wrong_types():
     assert out["common_header_pipe_size"] == "24" and "extra" not in out
 
 
+TAB = STATION_STORE + """
+  const { renderStationTab } = await import('./kasp/web/src/components/stationTab.js');
+  const container = { innerHTML: '', classList: { toggle() {} }, setAttribute() {}, addEventListener() {},
+                      querySelector: () => null, querySelectorAll: () => [] };
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const reply = (data) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+"""
+
+
 def test_station_tab_follows_project_switches():
-    source = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
-    assert "s.projectEpoch !== lastEpoch" in source and "if (projectChanged()) return;" in source
-    assert "delete mergedInputs.station_inputs;" in source
+    # A request for project A that ended after B was opened stored the station of A in B.
+    out = run_node(TAB + """
+      const sent = [], answers = [];
+      globalThis.fetch = (url, options) => new Promise((answer) => {
+        if (!String(url).endsWith('/calculations/station')) return;
+        sent.push(JSON.parse(options.body).inputs);
+        answers.push(answer);
+      });
+      const { station_inputs, ...plain } = state().inputs;
+      s.hydrateProjectSnapshot({ inputs: { ...plain, p_out: 80 }, results: null });
+      renderStationTab(container);
+      await wait(20);
+      s.hydrateProjectSnapshot({ inputs: { ...plain, p_out: 90, station_inputs: { discharge_design_pressure_bar: 130 } }, results: null });
+      answers[0](reply({ from: 'A' }));
+      await wait(20);
+      const afterA = state().stationData ?? null;
+      await wait(500);
+      console.log(JSON.stringify({ sent: sent.map((i) => [i.p_out, 'station_inputs' in i, i.discharge_design_pressure_bar ?? null]), afterA }));
+      process.exit(0);
+    """)
+    assert out["afterA"] is None
+    assert [rest for _, *rest in out["sent"]] == [[False, None], [False, 130]]  # the entries of B, not of A
+    assert out["sent"][1][0] - out["sent"][0][0] == pytest.approx(10.0)  # the second request belongs to B
+
+
+# --- Fix round 2: a choked line has no pressure loss to show ------------------------------------------
+
+CHOKED = "bu debiyi taşıyamaz (boğulma)"
+
+
+@pytest.fixture(scope="module")
+def choked_station():
+    return station(common_header_pipe_size="4")
+
+
+@pytest.mark.parametrize("p_in, p_out, size, discharge_choked", [
+    (45.0, 75.0, "4", True), (10.0, 25.0, "4", True), (10.0, 25.0, "6", True), (10.0, 25.0, "8", True), (10.0, 25.0, "10", False),
+])
+def test_choked_line_reports_no_pressure_loss(p_in, p_out, size, discharge_choked):
+    # The loss up to the choking point was shown as the loss of the line: 0.000 bar and 0 % utilisation.
+    result = station(p_in=p_in, p_out=p_out, common_header_pipe_size=size)
+    report = result["station_piping"]["spec_4500_compliance"]
+    suction, discharge = report["suction_piping"], report["discharge_piping"]
+    assert suction["choked"] is True and discharge["choked"] is discharge_choked
+    for side, total in ((suction, "dp_total_with_scrubber_bar"), (discharge, "dp_total_with_cooler_bar")):
+        assert side["compliant"] is False
+        assert [side[key] is None for key in ("dp_piping_bar", "utilization_pct", total)] == [side["choked"]] * 3
+    assert suction["velocity_out_ms"] is None and suction["empirical_dp_bar"] is None
+    assert report["overall_compliant"] is False
+    assert "L-102" in report["choked_lines"] and bool(report["choked_lines"][1:]) is discharge_choked
+    warning = next(w for w in result["warnings"] if "Emiş hattı" in w and "§5.1" in w)
+    assert CHOKED in warning and "L-102" in warning and "bar >" not in warning
+    assert any(CHOKED in w for w in result["warnings"] if "Basma hattı" in w) is discharge_choked
+    json.dumps(result, allow_nan=False)
+
+
+def test_choked_line_is_named_in_the_station_texts(choked_station):
+    check = choked_station["parameter_sources"]["coupling_checks"]["spec_4500_piping_compliance"]
+    assert check["suction_dp_bar"] is None and check["verified"] is False
+    assert "None" not in check["summary_tr"] and check["summary_tr"].count(CHOKED) == 2
+    values = {
+        p["param"]: p for group in choked_station["parameter_sources"]["equipment"] for p in group["parameters"]
+    }
+    for key in ("suction_dp_piping_bar", "discharge_dp_piping_bar"):
+        assert CHOKED in values[key]["value"] and values[key]["unit"] == ""
+
+
+def test_choked_line_is_named_in_pdf_and_excel(choked_station, base, tmp_path):
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+
+    from kasp.core.thermo import ThermoEngine
+    from kasp.services.module_report_service import build_module_workbook
+    from kasp.utils.reporting import ReportGenerator
+
+    def texts(data):
+        path = tmp_path / "station.pdf"
+        results = {**execute_design_calculation(dict(BASE)), "station_data": data}
+        ReportGenerator(str(path), ThermoEngine()).generate_design_report(dict(BASE), results, [])
+        pdf = " ".join(" ".join(page.extract_text() for page in PdfReader(str(path)).pages).split())
+        sheet = load_workbook(build_module_workbook({}, {}, {}, data))["Istasyon"]
+        return pdf, " ".join(str(cell) for row in sheet.iter_rows(values_only=True) for cell in row if cell is not None)
+
+    pdf, sheet = texts(choked_station)
+    assert "L-102" in sheet and CHOKED in sheet
+    assert pdf.count(CHOKED) >= 3  # summary row and the two warnings
+    pdf, sheet = texts(base)
+    assert "boğulma)" not in pdf and "boğulma)" not in sheet
+
+
+@pytest.mark.parametrize("lang, text", [("tr", CHOKED), ("en", "cannot carry this flow (choked)")])
+def test_choked_line_is_named_on_the_station_card_and_3d_panel(choked_station, base, tmp_path, lang, text):
+    for name, data in (("choked", choked_station), ("base", base)):
+        (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
+    out = run_node(TAB + f"""
+      const fs = await import('fs');
+      const ui = await import('./kasp/web/src/store/uiStore.js');
+      ui.uiStore.setState({{ lang: '{lang}' }});
+      const v = await import('./kasp/web/src/components/station3dView.js');
+      const out = {{}};
+      for (const name of ['choked', 'base']) {{
+        const data = JSON.parse(fs.readFileSync('{tmp_path}/' + name));
+        globalThis.fetch = async () => reply(data);
+        renderStationTab(container);
+        await wait(100);
+        const from = container.innerHTML.indexOf('spec-4500-compliance-panel');
+        out[name] = [container.innerHTML.slice(from, from + 4500)];
+        globalThis.window = {{ THREE: {{}} }};
+        const scene = {{ innerHTML: '' }};
+        try {{ v.createStation3dView(scene, data, () => {{}}); }} catch {{ /* no WebGL: the panel text is written first */ }}
+        delete globalThis.window;
+        out[name].push(scene.innerHTML);
+      }}
+      console.log(JSON.stringify(out));
+      process.exit(0);
+    """)
+    card, scene = out["choked"]
+    assert card.count(text) == 2 and "0.000 bar" not in card and "Weymouth:" not in card
+    assert text in scene and "L-102" in scene
+    card, scene = out["base"]
+    assert text not in card and "Weymouth:" in card and len(scene) > 1000 and text not in scene
+
+
+def test_refused_size_names_the_rule_that_failed():
+    # 48" Gr. B at 55 bar(a): B31.3 accepts the thickest wall, the B31.8 hoop rule does not (net 27.78 of 27.82 mm).
+    with pytest.raises(ValueError) as error:
+        station(pipe_material="API 5L Gr. B", pipe_standard="B31.3", common_header_pipe_size="48",
+                discharge_design_pressure_bar=80.0, psv_set_pressure_bar=79.0)
+    assert "ASME B31.8 çember gerilmesi" in str(error.value) and "B31.3" not in str(error.value)
+
+    with pytest.raises(ValueError) as error:  # here the selected standard is the stricter one
+        size_single_pipe(flow_kgs=120.0, p_bar=45.0, t_c=25.0, p_design_bar=200.0, preferred_nominal="48",
+                         enforce_preferred_nominal=True, wall_standard="ASME B31.3",
+                         wall_ok=lambda _p, size, wall_mm, t_mm: size != "48" or (wall_mm >= 100.0 and 0.875 * wall_mm >= t_mm))
+    assert "ASME B31.3 en az 100." in str(error.value) and "B31.8" not in str(error.value)
 
 
 STATION_INPUTS = {"discharge_design_pressure_bar": 120, "psv_set_pressure_bar": 115, "design_signature": "x"}

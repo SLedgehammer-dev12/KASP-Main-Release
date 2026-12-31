@@ -63,6 +63,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const pLines = stationData?.station_piping?.lines || {};
   const pArch = stationData?.station_piping?.piping_architecture || {};
   const headerCheck = stationData?.parameter_sources?.coupling_checks?.headers_equalized_to_max_nps;
+  const chokedLines = stationData?.station_piping?.spec_4500_compliance?.choked_lines || [];
   const suctLine = pLines.suction_header || {};
   const compSuctHeaderLine = pLines.comp_suction_header || suctLine;
   const compBranchLine = pLines.comp_suction_branch || {};
@@ -282,6 +283,9 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
           <span>Boru & Saha Standartı:</span>
           <span style="font-family: var(--font-mono, monospace); font-weight: 600; color: #CBD5E1;">${escapeHtml(suctLine.nominal_size_in || '48"')} ASME B31.8 / API 617</span>
         </div>
+        ${chokedLines.length ? `<div id="hud-choked-lines" role="alert" style="margin-top: 6px; padding: 4px 6px; border: 1px solid #ef4444; border-radius: 4px; color: #fca5a5; font-weight: 700;">
+          ${escapeHtml(chokedLines.join(", "))}: ${escapeHtml(t("station_line_choked", uiLang))}
+        </div>` : ""}
       </div>
 
       <!-- Top-Center Interactive Layer & Cutaway Controls -->
@@ -5013,6 +5017,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       ["Gaz Hızı / Sınır & EVR:", `${vel.toFixed(2)} / ≤ ${maxVelLimit.toFixed(1)} m/s (%${evr.toFixed(1)} EVR)`],
       ["Birim Basınç Kaybı:", `${dp.toFixed(3)} bar / 100m`],
       ["Boru Malzemesi:", escapeHtml(lineData.pipe_material || suctLine.pipe_material || "API 5L X70")],
+      ...(chokedLines.includes(directLine?.tag) ? [["ΔP:", escapeHtml(t("station_line_choked", uiLang))]] : []),
     ];
 
     return `

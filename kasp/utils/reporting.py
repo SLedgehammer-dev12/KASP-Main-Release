@@ -940,6 +940,7 @@ class ReportGenerator:
         if station:
             sm = station.get("station_summary") or {}
             design_p = (station.get("station_piping") or {}).get("design_pressures")
+            choked_lines = ((station.get("station_piping") or {}).get("spec_4500_compliance") or {}).get("choked_lines")
             rows = [
                 [_L("Toplam Debi", "Total Flow"), f"{_fmt(sm.get('total_mass_flow_kgs'), 2)} kg/s"],
                 [_L("Basınç Oranı", "Pressure Ratio"), f"{_fmt(sm.get('pressure_ratio'), 2)} : 1"],
@@ -963,6 +964,10 @@ class ReportGenerator:
                     _L("Tasarım Basıncı Emiş / Basma", "Design Pressure Suction / Discharge"),
                     " / ".join(_fmt(design_p[side].get("value_bar_a"), 1) for side in ("suction", "discharge")) + " bar(a)",
                 ]] if design_p else []),
+                *([[
+                    _L("Boğulan Boru Hatları", "Choked Lines"),
+                    ", ".join(choked_lines) + " " + _L("bu debiyi taşıyamaz (boğulma)", "cannot carry this flow (choked)"),
+                ]] if choked_lines else []),
                 [_L("Soğutucu Isıl Yükü", "Cooler Duty"), f"{_fmt(sm.get('cooler_heat_duty_mw'), 2)} MWth"],
                 [_L("Boru Standardı", "Pipe Standard"), f"{station.get('station_piping', {}).get('pipe_standard', '-')} / {station.get('station_piping', {}).get('psl_level', '-')}"],
             ]
@@ -980,7 +985,7 @@ class ReportGenerator:
             warnings = [
                 w for w in station.get("warnings") or []
                 if str(w).startswith(("Girdi:", "Termodinamik:", "PSV", "ESD", "ASV", "PCV", "TCV", "Tasarım Basıncı", "Flanş"))
-                or "BOTAŞ matrisi" in str(w) or "AIV" in str(w)
+                or "BOTAŞ matrisi" in str(w) or "AIV" in str(w) or "(boğulma)" in str(w)
             ] + warnings
         if warnings:
             story.append(Paragraph("9.7 Modül Uyarıları", styles['Heading3']))

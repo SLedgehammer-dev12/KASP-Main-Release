@@ -454,6 +454,8 @@ def size_single_pipe(
                 middle = 0.5 * (low + high)
                 low, high = (low, middle) if wall_ok(p_design_bar, pref_key, middle, t_needed) else (middle, high)
             t_needed, tolerance_note = high, " (imalat toleransı dahil)"
+            if wall_ok(p_design_bar, pref_key, low, 0.0):  # the standard alone accepts the refused wall
+                wall_standard = "ASME B31.8 çember gerilmesi sınırı"
         raise ValueError(
             f'{f"{line_tag}: " if line_tag else ""}İstenen {pref_key}" çap uygulanamaz: {material}, '
             f"{p_design_bar:.1f} bar(a) tasarım basıncı için {wall_standard} en az "
@@ -522,8 +524,9 @@ def size_single_pipe(
             flow_kgs, p_bar, t_val, id_mm, hydraulic_length_m, mw_safe, roughness * 1000.0,
             eos_state_fn=_state_along_line,
         )
-        friction_dp_pa = line["dp_total_bar"] * 1e5
-        total_dp_bar = round((friction_dp_pa + fittings_dp_pa + elevation_dp_pa) / 1e5, 4)
+        if not line["choked"]:
+            friction_dp_pa = line["dp_total_bar"] * 1e5
+            total_dp_bar = round((friction_dp_pa + fittings_dp_pa + elevation_dp_pa) / 1e5, 4)
         if line["choked"] or p_bar - total_dp_bar <= min(1.01325, 0.5 * p_bar):
             raise ValueError(
                 f"Bu debi hatta taşınamaz: {flow_kgs:g} kg/s için {p_bar:g} bar(a) giriş basıncı, {hydraulic_length_m:g} m "

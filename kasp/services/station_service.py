@@ -272,6 +272,21 @@ def _next_standard_dn(dn_mm: float) -> float:
     return float(dn_mm)
 
 
+def _piping_dp_param(station_piping: Dict[str, Any], side: str) -> Dict[str, Any]:
+    """Value and unit of a header loss; a choked line has no loss to show, so it is named instead."""
+    from kasp.core.station_piping_compliance import CHOKED_LINE_TEXT
+
+    piping = (station_piping.get("spec_4500_compliance") or {}).get(side) or {}
+    if piping.get("choked"):
+        return {"value": f"Hat {CHOKED_LINE_TEXT}", "unit": ""}
+    return {"value": piping.get("dp_piping_bar"), "unit": "bar"}
+
+
+def _piping_dp_text(station_piping: Dict[str, Any], side: str) -> str:
+    param = _piping_dp_param(station_piping, side)
+    return f"{param['value']} {param['unit']}".strip()
+
+
 def _blowdown_flow_kgs(volume_m3: float, p0_bar: float, p_atm_bar: float, tau_min: float, rho_kgm3: float) -> float:
     """Initial mass flow that brings the section to near atmospheric pressure in `tau_min` minutes."""
     p_atm = max(0.35, float(p_atm_bar))
@@ -2992,8 +3007,8 @@ def calculate_station_process_model(
                 "discharge_dp_bar": (station_piping.get("spec_4500_compliance") or {}).get("discharge_piping", {}).get("dp_piping_bar"),
                 "summary_tr": (
                     f"4-NGTL 0-CS-M-002-4500 §5.1 borulama doğrulaması: Emiş ΔP="
-                    f"{((station_piping.get('spec_4500_compliance') or {}).get('suction_piping') or {}).get('dp_piping_bar', '-')} bar (≤ 1.0 bar, scrubber hariç), "
-                    f"Basma ΔP={((station_piping.get('spec_4500_compliance') or {}).get('discharge_piping') or {}).get('dp_piping_bar', '-')} bar (≤ 0.5 bar, soğutucu hariç)."
+                    f"{_piping_dp_text(station_piping, 'suction_piping')} (≤ 1.0 bar, scrubber hariç), "
+                    f"Basma ΔP={_piping_dp_text(station_piping, 'discharge_piping')} (≤ 0.5 bar, soğutucu hariç)."
                 ),
             },
         },
@@ -3200,8 +3215,8 @@ def calculate_station_process_model(
                 "parameters": [
                     {"param": "suction_equiv_length_m", "label": "Emiş Eşdeğer Boru Metrajı", "value": round(suction_equiv_length_m, 1), "unit": "m", "source": "user_input" if suct_len_user_override else "fixed_default", "origin_detail": "3D Sekmesi Kullanıcı Girişi (yoksa 120.0 m default eşdeğer uzunluk)"},
                     {"param": "discharge_equiv_length_m", "label": "Basma Eşdeğer Boru Metrajı", "value": round(discharge_equiv_length_m, 1), "unit": "m", "source": "user_input" if disch_len_user_override else "fixed_default", "origin_detail": "3D Sekmesi Kullanıcı Girişi (yoksa 150.0 m default eşdeğer uzunluk)"},
-                    {"param": "suction_dp_piping_bar", "label": "Emiş Borulama ΔP (Scrubber Hariç)", "value": ((station_piping.get("spec_4500_compliance") or {}).get("suction_piping") or {}).get("dp_piping_bar"), "unit": "bar", "source": "station_3d_calc", "origin_detail": "Natural Gas Flow Calc 20-segment compressible Darcy-Weisbach + Churchill (sınır ≤ 1.0 bar)"},
-                    {"param": "discharge_dp_piping_bar", "label": "Basma Borulama ΔP (Soğutucu Hariç)", "value": ((station_piping.get("spec_4500_compliance") or {}).get("discharge_piping") or {}).get("dp_piping_bar"), "unit": "bar", "source": "station_3d_calc", "origin_detail": "Sıcak+Soğuk 20-segment compressible Darcy-Weisbach + Churchill (sınır ≤ 0.5 bar)"},
+                    {"param": "suction_dp_piping_bar", "label": "Emiş Borulama ΔP (Scrubber Hariç)", **_piping_dp_param(station_piping, "suction_piping"), "source": "station_3d_calc", "origin_detail": "Natural Gas Flow Calc 20-segment compressible Darcy-Weisbach + Churchill (sınır ≤ 1.0 bar)"},
+                    {"param": "discharge_dp_piping_bar", "label": "Basma Borulama ΔP (Soğutucu Hariç)", **_piping_dp_param(station_piping, "discharge_piping"), "source": "station_3d_calc", "origin_detail": "Sıcak+Soğuk 20-segment compressible Darcy-Weisbach + Churchill (sınır ≤ 0.5 bar)"},
                     {"param": "stress_b313_b318_pct_smys", "label": "B31.8 Çember Gerilmesi / B31.3 Sürdürülen", "value": ((station_piping.get("spec_4500_compliance") or {}).get("stress_b313_b318") or {}).get("b318_max_hoop_pct_smys"), "unit": "% SMYS", "source": "station_3d_calc", "origin_detail": "ASME B31.8 (P tasarım) + ANSI B31.3 (sürdürülen & ısıl gerilme + destek aralığı)"},
                     {"param": "acoustic_max_mach", "label": "Akustik Maks. Mach & FIV Mom. Akısı", "value": ((station_piping.get("spec_4500_compliance") or {}).get("acoustic_pulsation") or {}).get("max_mach"), "unit": "Ma", "source": "station_3d_calc", "origin_detail": "EOS ses hızı Mach + ρ·v² EI FIV + Strouhal vorteks taraması"},
                 ],
