@@ -665,18 +665,18 @@ def test_web_sends_the_station_payload_to_the_detailed_cooler():
     assert results["gas_pressure_drop_bar"] == pytest.approx(ac["pressure_drop_bar"], abs=1e-3)
 
 
-def test_web_preset_clears_the_fuel_of_the_previous_case():
+def test_web_preset_clears_the_fuel_and_station_of_the_previous_case():
     out = run_js("""
       const store = await import('./kasp/web/src/store/projectStore.js');
       globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}', headers: { get: () => 'application/json' } });
       const s = store.projectStore;
       s.setState({ presets: [{ id: 'x', title: 'x', inputs: { p_in: 10, gas_comp: { METHANE: 100 } } }] });
-      s.setState((p) => ({ inputs: { ...p.inputs, fuel_gas_comp: { ETHANE: 100 } } }));
+      s.setState((p) => ({ inputs: { ...p.inputs, fuel_gas_comp: { ETHANE: 100 }, station_inputs: { p_in: 45, cooler_bays_count: 9 } } }));
       try { store.applyPreset('x'); } catch (_) {}
-      console.log(JSON.stringify([store.DEFAULT_DESIGN_INPUTS.fuel_gas_comp, s.getState().inputs.fuel_gas_comp, s.getState().inputs.p_in]));
+      console.log(JSON.stringify([store.DEFAULT_DESIGN_INPUTS.fuel_gas_comp, s.getState().inputs.fuel_gas_comp, s.getState().inputs.p_in, 'station_inputs' in s.getState().inputs]));
       process.exit(0);
     """)
-    assert out == [{}, {}, 10]
+    assert out == [{}, {}, 10, False]
 
 
 def test_lng_preset_says_single_stage():

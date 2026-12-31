@@ -732,9 +732,11 @@ export function applyPreset(presetId) {
       ? sanitizeActiveGasComp(preset.inputs.gas_comp, DEFAULT_DESIGN_INPUTS.gas_comp)
       : undefined;
     projectStore.setState((s) => {
+      // The previous fuel and station entries do not belong to the new case
+      const { station_inputs: _previousStation, ...kept } = s.inputs;
       const nextInputs = {
-        ...s.inputs,
-        fuel_gas_comp: {}, // the previous fuel does not belong to the new case
+        ...kept,
+        fuel_gas_comp: {},
         ...preset.inputs,
         ...(cleanGasComp ? { gas_comp: cleanGasComp } : {}),
       };
