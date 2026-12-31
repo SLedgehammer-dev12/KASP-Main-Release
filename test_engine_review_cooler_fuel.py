@@ -5,11 +5,13 @@ import re
 import subprocess
 from pathlib import Path
 
+import CoolProp.CoolProp as CP
 import pytest
 from fastapi.testclient import TestClient
 
 from kasp.api.server import app, require_auth
 from kasp.core.thermo import ThermoEngine
+from kasp.integrations.air_cooler.adapter import AirFinnedGasCooler
 from kasp.integrations.registry import calculate_module
 from kasp.services.calculation_service import (
     build_input_signature,
@@ -700,3 +702,75 @@ def test_desktop_reads_a_fuel_composition():
     for bad in ("CH4", "CH4 -5", "KEROSENE 100", "95"):
         with pytest.raises(ValueError, match="Yakıt gazı"):
             parse_fuel_gas(bad)
+
+
+def _count_calls(monkeypatch, name):
+    calls = []
+    original = getattr(AirFinnedGasCooler, name)
+
+    def counted(self, *args):
+        calls.append(args)
+        return original(self, *args)
+
+    monkeypatch.setattr(AirFinnedGasCooler, name, counted)
+    return calls
+
+
+# Final wave 1: the CoolProp mixture flash finds no density for many H2 blends; the capacity check was skipped
+H2_STATION = {**STATION, "p_in": 50.0, "t_in": 20.0, "flow": 50.0}
+H2_CASES = [(h2, p_out, "gerg2008") for h2 in (25, 30, 40, 50) for p_out in (75.0, 100.0, 140.0)]
+
+
+def _h2_cooler(h2, p_out, eos):
+    result = calculate_station_process_model({
+        **H2_STATION, "p_out": p_out, "eos_model": eos, "gas_comp": {"METHANE": 100.0 - h2, "HYDROGEN": float(h2)},
+    })
+    return result["equipment_sizing"]["air_coolers"]
+
+
+@pytest.mark.parametrize("h2, p_out, eos", [*H2_CASES, (30, 75.0, "coolprop"), (50, 140.0, "pr")])
+def test_the_cooler_of_a_hydrogen_blend_is_rated(h2, p_out, eos):
+    result = _h2_cooler(h2, p_out, eos)
+    assert result["design_payload"] is not None
+    assert not any("doğrulanmadı" in w or "hesaplanamadı" in w for w in result["design_warnings"])
+
+
+@pytest.mark.parametrize("h2, p_out", [(30, 75.0), (50, 140.0)])
+def test_the_hydrogen_blend_cooler_agrees_with_pr(h2, p_out):
+    helmholtz, pr = _h2_cooler(h2, p_out, "gerg2008"), _h2_cooler(h2, p_out, "pr")
+    assert helmholtz["outlet_temp_c"] == pytest.approx(pr["outlet_temp_c"], abs=0.5)
+    tubes = [c["bay_count"] * c["tube_bundle"]["tube_rows"] * c["tube_bundle"]["tubes_per_row"] for c in (helmholtz, pr)]
+    assert tubes[0] == pytest.approx(tubes[1], rel=0.05)
+
+
+def test_the_imposed_gas_phase_is_released_after_the_flash():
+    class Spy:
+        def __init__(self, state):
+            self.state, self.phase_calls = state, []
+
+        def __getattr__(self, name):
+            if name.endswith("specify_phase"):
+                self.phase_calls.append(name)
+            return getattr(self.state, name)
+
+    composition = {"METHANE": {"yuzde": 70.0, "tip": "Molar"}, "HYDROGEN": {"yuzde": 30.0, "tip": "Molar"}}
+    model = AirFinnedGasCooler(composition, engine="CoolProp", eos="HEOS")
+    state = Spy(model._init_abstract_state())
+    with pytest.raises(ValueError):
+        state.update(CP.PT_INPUTS, 75e5, 318.15)
+    model._update_state_at_pt(state, 75e5, 318.15)
+    assert state.rhomass() == pytest.approx(75e5 * state.molar_mass() / (8.314463 * 318.15), rel=0.1)
+    assert state.phase_calls == ["specify_phase", "unspecify_phase"]
+
+
+# Final wave 3: one cooling profile per (P, T in, T out); the PQ flashes of a wet rich gas took 1.4-2.5 s per tube layout
+def test_the_condensing_profile_is_built_once_per_condition(monkeypatch):
+    calls = _count_calls(monkeypatch, "_solve_cooling_profile")
+    result = calculate_station_process_model({
+        **STATION, "p_in": 5.0, "p_out": 20.0, "t_in": 50.0, "flow": 50.0, "eos_model": "pr",
+        "gas_comp": {"METHANE": 70, "ETHANE": 12, "PROPANE": 9, "BUTANE": 4, "PENTANE": 2, "HEXANE": 1,
+                     "NITROGEN": 1, "CARBONDIOXIDE": 1, "WATER": 0.5},
+    })
+    assert result["equipment_sizing"]["air_coolers"]["design_payload"] is not None
+    assert calls
+    assert len(calls) == len(set(calls))

@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from dataclasses import dataclass, field, fields, is_dataclass, asdict
 
+from kasp.core.properties import ThermodynamicSolver
+
 from air_cooler_neqsim import (
     has_neqsim,
     start_jvm as neqsim_start_jvm,
@@ -506,6 +508,7 @@ class AirFinnedGasCooler:
         self._cache = {}
         self._cache_max = 4096
         self._saturation = {}  # by pressure
+        self._profiles = {}  # by (P, T in, T out)
         self._gas_path = None  # (P, coldest T, state): a full flash found gas here, so every warmer point is gas
         self.kompozisyon_raw = akiskan_kompozisyon.copy()
         raw_total = sum(v["yuzde"] for v in self.kompozisyon_raw.values()) if self.kompozisyon_raw else 0.0
@@ -618,7 +621,7 @@ class AirFinnedGasCooler:
                 T_ref = Q_(60, "degF").to("kelvin").m
 
             state = self._init_abstract_state()
-            state.update(CP.PT_INPUTS, P_ref, T_ref)
+            self._flash_pt(state, P_ref, T_ref)
             d_std = state.rhomass()
 
             if "sm3/h" in unit:
@@ -631,7 +634,7 @@ class AirFinnedGasCooler:
 
         if "am3/h" in unit:
             state = self._init_abstract_state()
-            state.update(CP.PT_INPUTS, P_giris_SI, T_giris_SI)
+            self._flash_pt(state, P_giris_SI, T_giris_SI)
             d_act = state.rhomass()
             return Q_(m_dot_val, "m**3/h").to("m**3/s").m * d_act
 
@@ -746,7 +749,13 @@ class AirFinnedGasCooler:
             return None
         return sigma_sum / frac_sum
 
-    def _build_cooling_profile(self, P_Pa, T_in_SI, T_out_SI, n_leg=25):
+    def _build_cooling_profile(self, P_Pa, T_in_SI, T_out_SI):
+        key = (P_Pa, T_in_SI, T_out_SI)
+        if key not in self._profiles:
+            self._profiles[key] = self._solve_cooling_profile(*key)
+        return self._profiles[key]
+
+    def _solve_cooling_profile(self, P_Pa, T_in_SI, T_out_SI, n_leg=25):
         """Dense (T, H) points along the cooling path, sorted by H ascending."""
         points = []
         sat = self._get_saturation_properties(P_Pa)
@@ -968,6 +977,25 @@ class AirFinnedGasCooler:
             "segments": seg_list,
         }
 
+    def _flash_pt(self, state, P_Pa, T_K):
+        """PT flash; where it fails (common with H2 blends), the clearly-gas rule of the core imposes the gas phase."""
+        try:
+            state.update(CP.PT_INPUTS, P_Pa, T_K)
+        except ValueError:
+            if not self._is_clearly_gas(P_Pa, T_K):
+                raise
+            state.specify_phase(CP.iphase_gas)
+            try:
+                state.update(CP.PT_INPUTS, P_Pa, T_K)
+            finally:
+                state.unspecify_phase()
+
+    def _is_clearly_gas(self, P_Pa, T_K):
+        key = ("G", P_Pa, T_K)
+        if key not in self._cache:
+            self._cache[key] = ThermodynamicSolver()._is_clearly_gas(self._coolprop_karisim_str_olustur(), P_Pa, T_K)
+        return self._cache[key]
+
     def _update_state_at_pt(self, state, P_Pa, T_K):
         sat = self._get_saturation_properties(P_Pa)
         if sat and sat["T_bubble"] + SATURATION_TOLERANCE_K < T_K < sat["T_dew"] - SATURATION_TOLERANCE_K:
@@ -979,7 +1007,7 @@ class AirFinnedGasCooler:
 
         for dT in (0.0, 0.05, -0.05, 0.25, -0.25, 0.5, -0.5):
             try:
-                state.update(CP.PT_INPUTS, P_Pa, T_K + dT)
+                self._flash_pt(state, P_Pa, T_K + dT)
                 return
             except Exception:
                 continue
@@ -1295,7 +1323,7 @@ class AirFinnedGasCooler:
             state = self._gas_path_state(P_Pa, T_K)
             if state is None:
                 state = self._init_abstract_state()
-                state.update(CP.PT_INPUTS, P_Pa, T_K)
+                self._flash_pt(state, P_Pa, T_K)
             rho = state.rhomass()
             cp = state.cpmass()
             # A HEOS mixture flash also reports "liquid" for gas; same density limit as _gercek_faz_belirle
