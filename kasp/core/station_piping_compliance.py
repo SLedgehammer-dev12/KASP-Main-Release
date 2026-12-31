@@ -315,10 +315,11 @@ def evaluate_b313_b318_stress(
         p_mpa = max(0.1, p_des_bar / 10.0)
 
         # B31.8 Barlow hoop stress at net wall thickness
-        t_req_b318 = (p_mpa * od_mm) / (2.0 * s_hoop_limit_b318) + corrosion_allowance_mm
+        s_hoop_limit = s_hoop_limit_b318 * float(seg.get("temperature_factor_T") or 1.0)
+        t_req_b318 = (p_mpa * od_mm) / (2.0 * s_hoop_limit) + corrosion_allowance_mm
         s_hoop = (p_mpa * od_mm) / (2.0 * t_net_mm)
         pct_smys = (s_hoop / smys) * 100.0
-        b318_seg_ok = (s_hoop <= s_hoop_limit_b318 * 1.001) and (wall_mm >= t_req_b318)
+        b318_seg_ok = (s_hoop <= s_hoop_limit * 1.001) and (wall_mm >= t_req_b318)
 
         # Recommended support spacing so bending stress <= 25% of B31.3 basic allowable S_h
         od_m = od_mm / 1000.0
@@ -390,6 +391,7 @@ def evaluate_b313_b318_stress(
         "b313_max_thermal_mpa": round(worst_thermal_mpa, 1),
         "b313_allowable_thermal_sa_mpa": round(1.5 * s_allow_b313, 1),
         "b313_max_thermal_pct": round(max_thermal_ratio_pct, 1),
+        "thermal_basis": "ön kontrol: esnek yerleşim varsayımı (tam ankrajlı gerilmenin %35'i); esneklik analizi yerine geçmez",
         "b313_compliant": all_b313_ok,
         "recommended_support_span_m": round(min_recommended_span_m, 1),
         "compliant": all_b318_ok and all_b313_ok,
@@ -599,9 +601,13 @@ def evaluate_station_piping_compliance(
     suction_equiv_length_m: float = DEFAULT_SUCTION_EQUIV_LENGTH_M,
     discharge_equiv_length_m: float = DEFAULT_DISCHARGE_EQUIV_LENGTH_M,
     eos_state_fn: Optional[Callable[[float, float], Dict[str, Optional[float]]]] = None,
+    asv_flow_kgs: Optional[float] = None,
+    bdv_flow_kgs: Optional[float] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """
     Evaluate full Technical Spec 4-NGTL 0-CS-M-002-4500 §5.1 piping compliance across the station network.
+    `asv_flow_kgs` and `bdv_flow_kgs` are the calculated flows per valve for the AIV screening; without them
+    35 % and 20 % of the station flow are assumed and the report says so.
     Returns `(compliance_report_dict, warnings_list)`.
     """
     suct_hdr = lines.get("suction_header") or {}
@@ -682,6 +688,7 @@ def evaluate_station_piping_compliance(
             "tag": line.get("tag", key),
             "p_design_bar": line.get("design_pressure_bar", p_out_bar * 1.15),
             "t_design_c": line.get("temp_c", t_discharge_c),
+            "temperature_factor_T": line.get("temperature_factor_T"),
             "od_mm": line.get("od_mm"),
             "wall_thickness_mm": line.get("wall_thickness_mm"),
             "rho_kgm3": line.get("gas_density_kgm3") or line.get("density_kgm3"),
@@ -737,7 +744,7 @@ def evaluate_station_piping_compliance(
             acoustic_inputs.append({
                 "tag": br.get("tag", branch_key),
                 "velocity_ms": float(br.get("actual_velocity_ms") or 0.0),
-                "rho_kgm3": float(br.get("density_kgm3") or 35.0),
+                "rho_kgm3": float(br.get("gas_density_kgm3") or br.get("density_kgm3") or 35.0),
                 "sonic_velocity_ms": ref_sonic,
                 "od_mm": float(br.get("od_mm") or 406.4),
                 "id_mm": float(br.get("id_mm") or 380.0),
@@ -752,7 +759,7 @@ def evaluate_station_piping_compliance(
     if p_out_bar > p_in_bar and mass_flow_kgs > 0.0:
         aiv_cases.append({
             "tag": "ASV-RECYCLE",
-            "mass_flow_kgs": mass_flow_kgs * 0.35,
+            "mass_flow_kgs": mass_flow_kgs * 0.35 if asv_flow_kgs is None else asv_flow_kgs,
             "p_in_bar": p_out_bar,
             "p_out_bar": p_in_bar,
             "t_in_c": t_discharge_c,
@@ -760,13 +767,16 @@ def evaluate_station_piping_compliance(
         })
         aiv_cases.append({
             "tag": "BDV-HP",
-            "mass_flow_kgs": min(mass_flow_kgs, max(5.0, mass_flow_kgs * 0.20)),
+            "mass_flow_kgs": (
+                min(mass_flow_kgs, max(5.0, mass_flow_kgs * 0.20)) if bdv_flow_kgs is None else bdv_flow_kgs
+            ),
             "p_in_bar": p_out_bar,
             "p_out_bar": max(1.013, 2.0),
             "t_in_c": t_cooled_c,
             "mw_g_mol": gas_mw,
         })
     aiv_screening = evaluate_aiv_screening(aiv_cases)
+    aiv_screening["flow_basis"] = "varsayım" if asv_flow_kgs is None or bdv_flow_kgs is None else "istasyon hesabı"
 
     warnings: List[str] = []
     if not suction_dp_ok:
@@ -790,6 +800,7 @@ def evaluate_station_piping_compliance(
         )
     for note in acoustic_report["mitigation_notes"]:
         warnings.append(f"Şartname {SPEC_4500_REF} (Akustik/Pulsasyon): {note}")
+    warnings.extend(aiv_screening["mitigation_notes"])
 
     overall_compliant = (
         suction_dp_ok
@@ -798,6 +809,7 @@ def evaluate_station_piping_compliance(
         and stress_report["compliant"]
         and not walls_below_standard
         and acoustic_report["compliant"]
+        and aiv_screening["compliant"]
     )
 
     report = {

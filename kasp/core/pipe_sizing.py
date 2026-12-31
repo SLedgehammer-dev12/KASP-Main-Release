@@ -221,6 +221,16 @@ def asme_b318_temperature_factor(temp_c: float) -> float:
     return 1.0
 
 
+def _wall_schedules(nominal: str) -> Dict[str, float]:
+    """Schedules of the sizing table, continued with the thicker walls that only the API 5L module table lists."""
+    from kasp.integrations.api5l.vendor.database import ASME_B36_10_TABLE
+
+    schedules = ASME_B36_10M_DATA[nominal]["schedules"]
+    thickest = max(schedules.values()) + 0.05
+    module_walls = ASME_B36_10_TABLE.get(nominal) or ASME_B36_10_TABLE.get(f'{nominal}"') or []
+    return {**schedules, **{f"{t:g} mm": t for t in module_walls if t > thickest}}
+
+
 def get_sorted_pipes(
     P_design_pa: float,
     SMYS_mpa: float = 483.0,
@@ -249,7 +259,7 @@ def get_sorted_pipes(
         OD_m = OD_mm / 1000.0
         t_req_mm = (p_des * OD_m / denom) * 1000.0
 
-        for schedule, t_mm in data["schedules"].items():
+        for schedule, t_mm in _wall_schedules(nominal).items():
             if t_mm >= t_req_mm and (wall_ok is None or wall_ok(nominal, t_mm, t_req_mm)):
                 D_inner_mm = OD_mm - 2.0 * t_mm
                 if D_inner_mm > 0:
@@ -257,7 +267,7 @@ def get_sorted_pipes(
                         "nominal": nominal,
                         "nominal_float": nd_sort_key(nominal),
                         "OD_mm": OD_mm,
-                        "schedule": schedule,
+                        "schedule": "-" if schedule.endswith(" mm") else schedule,
                         "t_mm": t_mm,
                         "D_inner_mm": round(D_inner_mm, 2),
                         "t_required_mm": round(t_req_mm, 2),
@@ -266,6 +276,11 @@ def get_sorted_pipes(
 
     valid_pipes.sort(key=lambda p: (p["nominal_float"], p["t_mm"]))
     return valid_pipes
+
+
+def default_design_pressure_bar(p_bar: float) -> float:
+    """Design pressure used when none is entered: 1.15 x operating, at least 10 bar above it."""
+    return max(p_bar * 1.15, p_bar + 10.0)
 
 
 def size_single_pipe(
@@ -287,6 +302,7 @@ def size_single_pipe(
     elevation_m: float = 0.0,
     enforce_preferred_nominal: bool = False,
     wall_ok: Optional[Callable[[float, str, float, float], bool]] = None,
+    eos_state_fn: Optional[Callable[[float, float], Dict[str, Optional[float]]]] = None,
 ) -> Dict[str, Any]:
     """
     Finds the optimum commercial pipe (ASME B36.10M / API 5L) for a given natural gas flow condition.
@@ -311,8 +327,12 @@ def size_single_pipe(
     t_k = max(50.0, t_val + 273.15)
 
     # Design pressure (typically 1.1x operating pressure or minimum 10 bar margin)
-    if p_design_bar is None or p_design_bar <= p_bar:
-        p_design_bar = max(p_bar * 1.15, p_bar + 10.0)
+    if p_design_bar is None:
+        p_design_bar = default_design_pressure_bar(p_bar)
+    elif p_design_bar <= p_bar:
+        raise ValueError(
+            f"Boru tasarım basıncı ({p_design_bar:g} bar(a)) işletme basıncından ({p_bar:g} bar(a)) büyük olmalıdır."
+        )
     p_design_pa = p_design_bar * 1e5
 
     # Gas compressibility & density estimate (approx PR / real gas)
@@ -416,6 +436,17 @@ def size_single_pipe(
         cleaned_pref = str(preferred_nominal).replace('"', "").strip()
         if cleaned_pref and cleaned_pref.lower() not in {"auto", "otomatik", "none", "null"}:
             pref_key = cleaned_pref
+    if pref_key and enforce_preferred_nominal and pref_key not in grouped:
+        if pref_key not in ASME_B36_10M_DATA:
+            raise ValueError(f'İstenen {pref_key}" çap ASME B36.10M kataloğunda yok.')
+        t_needed = p_design_pa * ASME_B36_10M_DATA[pref_key]["OD_mm"] / (
+            2e6 * SMYS_mpa * design_factor_F * temp_factor_T
+        )
+        raise ValueError(
+            f'İstenen {pref_key}" çap uygulanamaz: {material}, {p_design_bar:.1f} bar(a) tasarım basıncı için en az '
+            f"{t_needed:.2f} mm (imalat toleransı hariç) et gerekir, katalogdaki en kalın et "
+            f"{max(_wall_schedules(pref_key).values()):.2f} mm. Daha küçük çap veya daha yüksek dayanımlı malzeme seçin."
+        )
 
     selected_pipe = None
     if pref_key and pref_key in grouped:
@@ -460,6 +491,29 @@ def size_single_pipe(
     elevation_dp_pa = rho * 9.80665 * float(elevation_m or 0.0)
     total_dp_pa = friction_dp_pa + fittings_dp_pa + elevation_dp_pa
     total_dp_bar = round(total_dp_pa / 1e5, 4)
+    if length_m is not None and float(length_m) > 0:
+        # The gas expands along the line, so the loss of an entered length is integrated over 20 segments.
+        # shortcut: fittings and elevation use the inlet density, split them over the segments if they get large
+        from kasp.core.station_piping_compliance import calculate_compressible_pipe_dp
+
+        def _state_along_line(p_segment_bar: float, _t_c: float) -> Dict[str, Optional[float]]:
+            if eos_state_fn is not None:
+                return eos_state_fn(p_segment_bar, _t_c)
+            z_segment = 1.0 - (1.0 - Z) * p_segment_bar / p_bar  # linear from the inlet Z to an ideal gas
+            rho_segment = rho * (p_segment_bar / p_bar) * (Z / z_segment)
+            return {"density_kgm3": rho_segment, "viscosity_pa_s": viscosity, "z_factor": z_segment}
+
+        line = calculate_compressible_pipe_dp(
+            flow_kgs, p_bar, t_val, id_mm, hydraulic_length_m, mw_safe, roughness * 1000.0,
+            eos_state_fn=_state_along_line,
+        )
+        friction_dp_pa = line["dp_total_bar"] * 1e5
+        total_dp_bar = round((friction_dp_pa + fittings_dp_pa + elevation_dp_pa) / 1e5, 4)
+        if line["choked"] or p_bar - total_dp_bar <= 1.01325:
+            raise ValueError(
+                f"Bu debi hatta taşınamaz: {flow_kgs:g} kg/s için {p_bar:g} bar(a) giriş basıncı, {hydraulic_length_m:g} m "
+                f"hat sonuna yetmiyor ({nominal}\"). Çapı büyütün, debiyi veya uzunluğu azaltın."
+            )
     outlet_pressure_bar = round(max(0.0, p_bar - total_dp_bar), 3)
 
     weight_kgm = selected_pipe["weight_kg_m"]

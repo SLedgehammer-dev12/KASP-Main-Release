@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from kasp.integrations.api5l.vendor.wall_thickness_engine import WallThicknessEngine
-from kasp.integrations.base import ModuleManifest, module_response
+from kasp.integrations.base import ModuleManifest, module_response, read_number
 
 STANDARD_ALIASES = {
     "botas": "BOTAŞ",
@@ -45,13 +45,8 @@ def _normalize_location(value: Any) -> str:
     return LOCATION_ALIASES.get(key, str(value or "Station"))
 
 
-def _f(value, default=None):
-    if value is None or value == "":
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+def _flag(value: Any) -> bool:
+    return str(value).strip().lower() not in {"false", "0", "no", "off", "hayır", "hayir", "none", ""}
 
 
 class API5LAdapter:
@@ -88,16 +83,16 @@ class API5LAdapter:
         return WallThicknessEngine.calculate_wall_thickness(
             diameter_inch=str(diameter),
             material_grade=str(payload.get("material_grade", "X65")),
-            design_pressure_bar=_f(payload.get("design_pressure_bar"), 75.0),
-            design_factor_f=_f(payload.get("design_factor_f"), 0.50),
-            longitudinal_joint_factor_e=_f(payload.get("longitudinal_joint_factor_e"), 1.0),
-            temperature_derating_factor_t=_f(payload.get("temperature_derating_factor_t"), 1.0),
-            corrosion_allowance_mm=_f(payload.get("corrosion_allowance_mm"), 0.0),
+            design_pressure_bar=read_number(payload, "design_pressure_bar", 75.0),
+            design_factor_f=read_number(payload, "design_factor_f", 0.50),
+            longitudinal_joint_factor_e=read_number(payload, "longitudinal_joint_factor_e", 1.0),
+            temperature_derating_factor_t=read_number(payload, "temperature_derating_factor_t", 1.0),
+            corrosion_allowance_mm=read_number(payload, "corrosion_allowance_mm", 0.0),
             location_type=_normalize_location(payload.get("location_type")),
             standard_code=standard,
             manufacturing_process=str(payload.get("manufacturing_process", "SAWH")),
-            apply_negative_tolerance=bool(payload.get("apply_negative_tolerance", True)),
-            manual_negative_tolerance_percent=_f(payload.get("manual_negative_tolerance_percent")),
+            apply_negative_tolerance=_flag(payload.get("apply_negative_tolerance", True)),
+            manual_negative_tolerance_percent=read_number(payload, "manual_negative_tolerance_percent"),
             psl_level=str(payload.get("psl_level", "PSL2")),
         )
 
@@ -118,6 +113,7 @@ class API5LAdapter:
             "selected_nominal_thickness_mm": cr.get("selected_nominal_thickness_asme_b36_10_mm"),
             "botas_standard_thickness_mm": cr.get("botas_standard_thickness_mm"),
             "botas_standard_label": cr.get("botas_standard_label"),
+            "is_below_botas_matrix": cr.get("is_below_botas_matrix"),
             "minimum_standard_thickness_mm": cr.get("t_min_standard_mm"),
             "tolerance_rule": cr.get("standard_tolerance_rule"),
             "tolerance_percent": cr.get("tolerance_percent_used"),
@@ -130,9 +126,18 @@ class API5LAdapter:
         if cr.get("is_nominal_sufficient") is False:
             warnings.append("Seçilen nominal et kalınlığı Barlow gereksinimini karşılamıyor.")
         if not cr.get("botas_standard_thickness_mm"):
-            warnings.append("Bu çap için BOTAŞ standart et kalınlığı matrisi kaydı bulunamadı.")
+            label = cr.get("botas_standard_label")
+            warnings.append(
+                f"{label}; matris değeri karşılaştırılmadı." if label
+                else "Bu çap için BOTAŞ standart et kalınlığı matrisi kaydı bulunamadı."
+            )
+        elif cr.get("is_below_botas_matrix"):
+            warnings.append(
+                f"Seçilen et kalınlığı ({cr.get('selected_nominal_thickness_asme_b36_10_mm')} mm) KASP BOTAŞ matrisi "
+                f"değerinin ({cr.get('botas_standard_thickness_mm')} mm) altında."
+            )
 
-        if bool(payload.get("compare_standards", False)):
+        if _flag(payload.get("compare_standards", False)):
             alternatives = {}
             for alt_standard in ("BOTAŞ", "ASME B31.8 / ASME B31.4"):
                 try:

@@ -308,11 +308,11 @@ class WallThicknessEngine:
         for k, v in target_schedule_table.items():
             k_clean = str(k).replace('\\', '').replace('"', '').replace("'", '').strip()
             if k_clean == inch_key or f"{k_clean}\"" == d_inch:
-                avail_thks = v
+                avail_thks = list(v)
                 break
             try:
                 if float(k_clean) == float(inch_key):
-                    avail_thks = v
+                    avail_thks = list(v)
                     break
             except (ValueError, TypeError):
                 pass
@@ -323,7 +323,7 @@ class WallThicknessEngine:
                 if abs(p['mm'] - d_mm) < 1.0:
                     matched_inch = p['inch'].replace('\\', '').replace('"', '').replace("'", '').strip()
                     if matched_inch in target_schedule_table:
-                        avail_thks = target_schedule_table[matched_inch]
+                        avail_thks = list(target_schedule_table[matched_inch])
                         break
 
         if not avail_thks:
@@ -333,6 +333,11 @@ class WallThicknessEngine:
                 14.27, 15.88, 17.48, 19.05, 20.62, 22.22, 23.83, 25.40, 28.58,
                 31.75, 34.92, 38.10, 41.28, 44.45, 47.62, 50.80
             ]
+
+        if avail_thks and not is_stainless and inch_key in ASME_B36_10M_DATA:
+            # The line sizing table lists thicker walls for some sizes; both engines must end at the same wall.
+            thickest = max(avail_thks) + 0.05
+            avail_thks += sorted({t for t in ASME_B36_10M_DATA[inch_key]["schedules"].values() if t > thickest})
 
         # If required thickness exceeds highest standard schedule in table, dynamically append safe nominal thickness
         if selected_wall_mm is None and t_req > max(avail_thks):
@@ -386,6 +391,17 @@ class WallThicknessEngine:
                         botas_thk_rec = pipe_size['botas_thk'].get('0.50_ist_75bar', pipe_size['botas_thk'].get('0.50_ist1', 0.0))
                     botas_label = "BOTAŞ Şartnamesi (Hat F=0.50)"
 
+        # The matrix is a comparison only where it applies: up to its pressure column and for a grade it can carry
+        below_matrix = None
+        if botas_thk_rec:
+            over_pressure = is_station and design_pressure_bar > 82.5
+            below_matrix = selected_thk < botas_thk_rec - 0.005
+            if (over_pressure and not below_matrix) or t_req > botas_thk_rec + 0.005:
+                botas_thk_rec, below_matrix = 0.0, None
+                botas_label = "BOTAŞ matrisi kapsamı dışında (basınç veya malzeme)"
+            elif over_pressure:
+                botas_label += f"; tasarım basıncı {design_pressure_bar:.1f} bar daha yüksek"
+
         # Standard minimum manufacturing wall thickness per BOTAŞ 5120_R7 or API 5L Table 11
         if "BOTAŞ" in std_upper or "BOTAS" in std_upper:
             std_tol_info = WallThicknessEngine.get_botas_wall_negative_tolerance(selected_thk)
@@ -433,8 +449,9 @@ class WallThicknessEngine:
                 'standard_tolerance_rule': std_tol_info['rule_description'],
                 'tolerance_percent_used': tolerance_percent_used,
                 'tolerance_rule_description': tolerance_rule_description,
-                'botas_standard_thickness_mm': round(botas_thk_rec, 2),
+                'botas_standard_thickness_mm': round(botas_thk_rec, 2) or None,
                 'botas_standard_label': botas_label,
+                'is_below_botas_matrix': below_matrix,
                 'is_nominal_sufficient': is_safe,
                 'available_schedule_thicknesses': [round(x, 2) for x in sorted(avail_thks)]
             }

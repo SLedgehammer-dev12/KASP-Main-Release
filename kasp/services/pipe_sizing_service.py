@@ -97,10 +97,16 @@ class PipeSizingService:
         filter_outlet_nominal: Optional[str] = None,
         suction_equiv_length_m: float = 120.0,
         discharge_equiv_length_m: float = 150.0,
+        inlet_design_bar: Optional[float] = None,
+        suction_design_bar: Optional[float] = None,
+        discharge_design_bar: Optional[float] = None,
+        bdv_flow_kgs: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Calculates exact ASME B36.10M commercial pipe sizes, schedules, wall thicknesses,
         actual flow velocities, and API RP 14E erosion limits for all station process lines.
+        Design pressures are bar(a): upstream of the inlet valve, suction side and discharge side. A side
+        without one gets the default margin over the operating pressure of each line.
         """
         try:
             v_limit_ms = max(0.5, float(max_velocity_ms if max_velocity_ms is not None else 20.0))
@@ -217,12 +223,13 @@ class PipeSizingService:
         standard_code = standard_map.get(str(pipe_standard).strip().lower(), str(pipe_standard or "BOTAŞ"))
 
         @lru_cache(maxsize=None)
-        def _check_wall(p_design_bar: float, nominal: str, wall_mm: float) -> Dict[str, Any]:
+        def _check_wall(p_design_bar: float, nominal: str, wall_mm: float, t_factor: float = 1.0) -> Dict[str, Any]:
             return WallThicknessEngine.calculate_wall_thickness(
                 diameter_inch=nominal,
                 material_grade=pipe_material,
                 design_pressure_bar=p_design_bar,
                 design_factor_f=float(design_factor_F),
+                temperature_derating_factor_t=t_factor,
                 location_type="Station",
                 standard_code=standard_code,
                 psl_level=str(psl_level or "PSL2"),
@@ -241,6 +248,7 @@ class PipeSizingService:
             max_velocity_ms: float,
             preferred_nominal: Optional[str] = None,
             enforce_preferred_nominal: bool = False,
+            p_design_bar: Optional[float] = None,
         ) -> Dict[str, Any]:
             props = _eos_props_at(p_bar, t_c)
             return size_single_pipe(
@@ -257,6 +265,7 @@ class PipeSizingService:
                 viscosity_pa_s=props["viscosity_pa_s"],
                 z_factor=props["z_factor"],
                 wall_ok=_wall_ok,
+                p_design_bar=p_design_bar,
             )
 
         # Flow divisions
@@ -287,7 +296,7 @@ class PipeSizingService:
             "temp_c": t_in_c,
             "max_vel_target": v_limit_ms,
             "note": "PIG-R aksında 22.5° çift hot bend (S-offset) ile 90° dirsek olmadan toprak altı kottan istasyon girişine bağlanır.",
-            **_size_line(mass_flow_kgs, p_in_bar, t_in_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_in_bar, t_in_c, v_limit_ms, p_design_bar=inlet_design_bar),
         }
 
         # 2. Station Suction Header (PIG-R Outlet -> Filtration Yard Main Suction Header)
@@ -305,7 +314,7 @@ class PipeSizingService:
             "pressure_bar": p_in_bar,
             "temp_c": t_in_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_in_bar, t_in_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_in_bar, t_in_c, v_limit_ms, p_design_bar=suction_design_bar),
         }
 
         # 3a. Cyclone Separator Inlet Branches (MFS inlet manifold & unit nozzles at p_in)
@@ -331,6 +340,7 @@ class PipeSizingService:
                 v_limit_ms,
                 preferred_nominal=cyc_in_nom,
                 enforce_preferred_nominal=bool(cyc_in_nom),
+                p_design_bar=suction_design_bar,
             ),
         }
 
@@ -358,6 +368,7 @@ class PipeSizingService:
                 v_limit_ms,
                 preferred_nominal=cyc_out_nom,
                 enforce_preferred_nominal=bool(cyc_out_nom),
+                p_design_bar=suction_design_bar,
             ),
         }
 
@@ -384,6 +395,7 @@ class PipeSizingService:
                 v_limit_ms,
                 preferred_nominal=flt_in_nom,
                 enforce_preferred_nominal=bool(flt_in_nom),
+                p_design_bar=suction_design_bar,
             ),
         }
 
@@ -411,6 +423,7 @@ class PipeSizingService:
                 v_limit_ms,
                 preferred_nominal=flt_out_nom,
                 enforce_preferred_nominal=bool(flt_out_nom),
+                p_design_bar=suction_design_bar,
             ),
         }
 
@@ -429,7 +442,7 @@ class PipeSizingService:
             "pressure_bar": p_comp_in,
             "temp_c": t_in_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_comp_in, t_in_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_comp_in, t_in_c, v_limit_ms, p_design_bar=suction_design_bar),
         }
 
         # 6. Individual Turbo-Compressor Suction Feed (Note 32: Branch -> 16" nozzle)
@@ -447,7 +460,7 @@ class PipeSizingService:
             "pressure_bar": p_comp_in,
             "temp_c": t_in_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(flow_per_comp, p_comp_in, t_in_c, v_limit_ms),
+            **_size_line(flow_per_comp, p_comp_in, t_in_c, v_limit_ms, p_design_bar=suction_design_bar),
         }
 
         # 7. Individual Turbo-Compressor Discharge Branch (Note 32: 16" nozzle -> Branch)
@@ -465,7 +478,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(flow_per_comp, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(flow_per_comp, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 8. Dedicated Hot Gas Anti-Surge Recycle Loop (ASV)
@@ -483,7 +496,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(surge_flow, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(surge_flow, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 9A. Unit Discharge Header (TC Units Hot Gas Discharge Collector -> Gas Cooler Inlet Tie-In)
@@ -501,7 +514,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 9B. Station Discharge Header (Cooled Gas Return -> PSV/ESD/USM -> Outlet Pig Launcher PIG-L)
@@ -519,7 +532,7 @@ class PipeSizingService:
             "pressure_bar": p_cooled,
             "temp_c": t_cooled_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_cooled, t_cooled_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_cooled, t_cooled_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 10. Station-Wide Recycle / Anti-Surge Collector Header (Note 13)
@@ -537,7 +550,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 11. Gas Cooler Hot Inlet Distribution Manifold (Equipment manifold off Unit Discharge Header)
@@ -555,7 +568,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 12. Gas Cooler Hot Inlet Risers & Dedicated Per-Bay Inlet/Outlet Headers + Outlet Risers (divided by bay count)
@@ -573,7 +586,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(flow_per_bay, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(flow_per_bay, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         lines["cooler_bay_inlet_header"] = {
@@ -590,7 +603,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(flow_per_bay, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(flow_per_bay, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         lines["cooler_bay_outlet_header"] = {
@@ -607,7 +620,7 @@ class PipeSizingService:
             "pressure_bar": p_cooled,
             "temp_c": t_cooled_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(flow_per_bay, p_cooled, t_cooled_c, v_limit_ms),
+            **_size_line(flow_per_bay, p_cooled, t_cooled_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         lines["cooler_bay_outlet_risers"] = {
@@ -624,7 +637,7 @@ class PipeSizingService:
             "pressure_bar": p_cooled,
             "temp_c": t_cooled_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(flow_per_bay, p_cooled, t_cooled_c, v_limit_ms),
+            **_size_line(flow_per_bay, p_cooled, t_cooled_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 13. Gas Cooler By-Pass Line (TCV Note 17)
@@ -642,7 +655,7 @@ class PipeSizingService:
             "pressure_bar": p_out_bar,
             "temp_c": t_discharge_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(bypass_flow, p_out_bar, t_discharge_c, v_limit_ms),
+            **_size_line(bypass_flow, p_out_bar, t_discharge_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 14. Gas Cooler Cold Outlet Collection Manifold (Returns cooled gas to Station Discharge Header)
@@ -660,7 +673,7 @@ class PipeSizingService:
             "pressure_bar": p_cooled,
             "temp_c": t_cooled_c,
             "max_vel_target": v_limit_ms,
-            **_size_line(mass_flow_kgs, p_cooled, t_cooled_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_cooled, t_cooled_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # 15. Mainline Transmission Outlet (After Outlet Pig Launcher PIG-L)
@@ -679,7 +692,7 @@ class PipeSizingService:
             "temp_c": t_cooled_c,
             "max_vel_target": v_limit_ms,
             "note": "PIG-L aksında 22.5° çift hot bend (S-offset) ile 90° dirsek olmadan toprak altı kottan ana iletim hattına devam eder.",
-            **_size_line(mass_flow_kgs, p_cooled, t_cooled_c, v_limit_ms),
+            **_size_line(mass_flow_kgs, p_cooled, t_cooled_c, v_limit_ms, p_design_bar=discharge_design_bar),
         }
 
         # Preserve each line's standalone velocity-limit sizing BEFORE header equalization
@@ -774,6 +787,7 @@ class PipeSizingService:
                         max_velocity_ms=float(current["max_vel_target"]),
                         preferred_nominal=common_hdr_nom,
                         enforce_preferred_nominal=True,
+                        p_design_bar=float(current["design_pressure_bar"]),
                     ),
                 }
                 if applied_header_nominal is None:
@@ -811,6 +825,7 @@ class PipeSizingService:
                         t_c=float(current["temp_c"]),
                         max_velocity_ms=float(current["max_vel_target"]),
                         preferred_nominal=larger_nominal,
+                        p_design_bar=float(current["design_pressure_bar"]),
                     ),
                 }
                 if resized.get("nominal_key") != larger_nominal:
@@ -822,23 +837,27 @@ class PipeSizingService:
                             t_c=float(current["temp_c"]),
                             max_velocity_ms=max(float(current["max_vel_target"]), 30.0),
                             preferred_nominal=larger_nominal,
+                            p_design_bar=float(current["design_pressure_bar"]),
                         ),
                     }
                 resized["max_design_velocity_ms"] = v_limit_ms
                 resized["individual_nominal_size_in"] = indiv_nps
                 resized["individual_nominal_key"] = indiv_key
                 resized["individual_velocity_ms"] = indiv_vel
-                resized["diameter_equalized_to"] = f'{larger_nominal}"'
+                equalized = resized.get("nominal_key") == larger_nominal
+                resized["diameter_equalized_to"] = f'{larger_nominal}"' if equalized else None
                 resized["header_pair"] = "suction_discharge_common_nps"
                 resized["governing_header_key"] = larger_key
                 resized["equalized_from_nominal_size_in"] = indiv_nps
                 lines[key] = resized
-            if larger_key in lines:
+            if larger_key in lines and lines[larger_key].get("nominal_key") == larger_nominal:
                 lines[larger_key]["diameter_equalized_to"] = f'{larger_nominal}"'
 
         # Check of the selected wall against the selected standard (BOTAŞ / API 5L / B31.3)
         for line in lines.values():
-            cr = _check_wall(line["design_pressure_bar"], line["nominal_key"], line["wall_thickness_mm"])
+            cr = _check_wall(
+                line["design_pressure_bar"], line["nominal_key"], line["wall_thickness_mm"], line["temperature_factor_T"]
+            )
             line["standard_recommendation"] = {
                 "standard": standard_code,
                 "psl_level": str(psl_level or "PSL2"),
@@ -846,6 +865,7 @@ class PipeSizingService:
                 "selected_nominal_thickness_mm": cr.get("selected_nominal_thickness_asme_b36_10_mm"),
                 "botas_standard_thickness_mm": cr.get("botas_standard_thickness_mm"),
                 "botas_standard_label": cr.get("botas_standard_label"),
+                "is_below_botas_matrix": cr.get("is_below_botas_matrix"),
                 "minimum_standard_thickness_mm": cr.get("t_min_standard_mm"),
                 "tolerance_rule": cr.get("standard_tolerance_rule"),
                 "tolerance_percent": cr.get("tolerance_percent_used"),
@@ -873,7 +893,8 @@ class PipeSizingService:
                 piping_warnings.append(
                     f"{tag} ({name}): Erozyon hız sınırına yakın çalışma (%{evr} API RP 14E)."
                 )
-            if line.get("preferred_nominal_requested") and line.get("meets_min_velocity_diameter") is False:
+            user_sized = line.get("governing_header_key") == "user_override" or line.get("diameter_source") == "user_input"
+            if user_sized and line.get("meets_min_velocity_diameter") is False:
                 min_req_nps = line.get("velocity_min_nominal_in") or "-"
                 piping_warnings.append(
                     f"{tag} ({name}): Kullanıcı seçimi {line.get('nominal_size_in')}, maks. izin verilen hız "
@@ -882,13 +903,27 @@ class PipeSizingService:
             requested = line.get("preferred_nominal_requested")
             if requested and requested != line.get("nominal_key"):
                 piping_warnings.append(
-                    f"{tag} ({name}): İstenen {requested}\" çap için {standard_code} standardını sağlayan et kalınlığı "
-                    f"boru kataloğunda yok; {line.get('nominal_size_in')} seçildi."
+                    f"{tag} ({name}): Header çapı otomatik ortak çapa ({requested}\") eşitlenemedi, bu çapta {standard_code} "
+                    f"standardını sağlayan et kalınlığı katalogda yok; {line.get('nominal_size_in')} kullanıldı."
                 )
             std_rec = line.get("standard_recommendation") or {}
             if std_rec.get("is_sufficient") is False:
                 piping_warnings.append(
                     f"{tag} ({name}): Seçilen boru et kalınlığı {standard_code} standardı için yetersiz."
+                )
+
+        if standard_code == "BOTAŞ":
+            below = [ln for ln in lines.values() if ln["standard_recommendation"]["is_below_botas_matrix"]]
+            if below:
+                worst = max(
+                    below,
+                    key=lambda ln: ln["standard_recommendation"]["botas_standard_thickness_mm"] / ln["wall_thickness_mm"],
+                )
+                piping_warnings.append(
+                    f"{', '.join(ln['tag'] for ln in below)}: seçilen et kalınlığı KASP'taki BOTAŞ matrisi değerinin "
+                    f"altında (en büyük fark {worst['tag']}: {worst['wall_thickness_mm']:g} mm, matris "
+                    f"{worst['standard_recommendation']['botas_standard_thickness_mm']:g} mm). Barlow şartı sağlanıyor ve et "
+                    f"değiştirilmedi; matrisin {pipe_material} için bağlayıcı olup olmadığını şartnameden doğrulayın."
                 )
 
         from kasp.core.station_piping_compliance import evaluate_station_piping_compliance
@@ -911,6 +946,8 @@ class PipeSizingService:
             suction_equiv_length_m=suction_equiv_length_m,
             discharge_equiv_length_m=discharge_equiv_length_m,
             eos_state_fn=_eos_props_at if gas_obj is not None else None,
+            asv_flow_kgs=surge_flow,
+            bdv_flow_kgs=bdv_flow_kgs,
         )
         piping_warnings.extend(compliance_warnings)
 
