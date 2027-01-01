@@ -125,7 +125,7 @@ class API5LAdapter:
         warnings: List[str] = []
         if cr.get("is_nominal_sufficient") is False:
             warnings.append("Seçilen nominal et kalınlığı Barlow gereksinimini karşılamıyor.")
-        if not cr.get("botas_standard_thickness_mm"):
+        if not cr.get("botas_standard_thickness_mm") and cr.get("is_botas_grade_listed", True):
             label = cr.get("botas_standard_label")
             warnings.append(
                 f"{label}; matris değeri karşılaştırılmadı." if label

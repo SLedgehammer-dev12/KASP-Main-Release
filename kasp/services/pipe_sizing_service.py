@@ -932,7 +932,7 @@ class PipeSizingService:
                     f"{', '.join(ln['tag'] for ln in below)}: seçilen et kalınlığı KASP'taki BOTAŞ matrisi değerinin "
                     f"altında (en büyük fark {worst['tag']}: {worst['wall_thickness_mm']:g} mm, matris "
                     f"{worst['standard_recommendation']['botas_standard_thickness_mm']:g} mm). Barlow şartı sağlanıyor ve et "
-                    f"değiştirilmedi; matrisin {pipe_material} için bağlayıcı olup olmadığını şartnameden doğrulayın."
+                    f"değiştirilmedi; {pipe_material} bu çapta tabloda yer aldığı için değeri şartnameden doğrulayın."
                 )
 
         from kasp.core.station_piping_compliance import evaluate_station_piping_compliance

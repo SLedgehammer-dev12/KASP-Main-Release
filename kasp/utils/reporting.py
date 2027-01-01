@@ -889,7 +889,8 @@ class ReportGenerator:
                 [_L("Standart / PSL", "Standard / PSL"), f"{api5l.get('standard') or '-'} / {api5l.get('psl_level') or '-'}"],
                 [_L("Gerekli Et Kalınlığı", "Required Thickness"), f"{_fmt(api5l.get('required_thickness_mm'), 2)} mm"],
                 [_L("Seçilen Nominal", "Selected Nominal"), f"{_fmt(api5l.get('selected_nominal_thickness_mm'), 2)} mm"],
-                [_L("BOTAŞ Standart", "BOTAŞ Standard"), f"{_fmt(api5l.get('botas_standard_thickness_mm'), 2)} mm"],
+                [_L("BOTAŞ Standart", "BOTAŞ Standard"), f"{_fmt(api5l.get('botas_standard_thickness_mm'), 2)} mm"
+                 if api5l.get('botas_standard_thickness_mm') else str(api5l.get('botas_standard_label') or '-')],
                 [_L("Uygunluk", "Sufficiency"), _fmt(api5l.get('is_sufficient'))],
             ])
 

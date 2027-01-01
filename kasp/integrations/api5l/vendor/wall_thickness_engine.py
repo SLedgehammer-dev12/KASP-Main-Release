@@ -20,6 +20,7 @@ from .database import (
     get_pipe_size_by_inch,
     get_smys_info,
     is_stainless_grade,
+    normalize_steel_grade,
 )
 
 
@@ -391,9 +392,14 @@ class WallThicknessEngine:
                         botas_thk_rec = pipe_size['botas_thk'].get('0.50_ist_75bar', pipe_size['botas_thk'].get('0.50_ist1', 0.0))
                     botas_label = "BOTAŞ Şartnamesi (Hat F=0.50)"
 
-        # The matrix is a comparison only where it applies: up to its pressure column and for a grade it can carry
+        # The matrix is a comparison only where it applies: for the grade it lists at this size and up to its
+        # pressure column. Its note lets every other pipe be calculated, so the calculated wall stands there.
         below_matrix = None
-        if botas_thk_rec:
+        grade_listed = not pipe_size or normalize_steel_grade(material_grade) == normalize_steel_grade(pipe_size["default_material"])
+        if botas_thk_rec and not grade_listed:
+            botas_thk_rec = 0.0
+            botas_label = f"BOTAŞ tablosunda {material_grade} yok; hesapla belirlendi"
+        elif botas_thk_rec:
             over_pressure = is_station and design_pressure_bar > 82.5
             below_matrix = selected_thk < botas_thk_rec - 0.005
             if (over_pressure and not below_matrix) or t_req > botas_thk_rec + 0.005:
@@ -452,6 +458,7 @@ class WallThicknessEngine:
                 'botas_standard_thickness_mm': round(botas_thk_rec, 2) or None,
                 'botas_standard_label': botas_label,
                 'is_below_botas_matrix': below_matrix,
+                'is_botas_grade_listed': grade_listed,
                 'is_nominal_sufficient': is_safe,
                 'available_schedule_thicknesses': [round(x, 2) for x in sorted(avail_thks)]
             }
