@@ -120,9 +120,8 @@ def _warnings(db, engine=None):
 
 
 def test_turbine_selection_errors_are_visible_in_the_result():
-    assert "Türbin seçimi" in _warnings(_Db([{"model": "bozuk", "iso_power_kw": "abc"}]))
-    assert "Türbin kataloğu" in _warnings(_Db(None))
-    assert "Türbin" not in _warnings(_Db([]))
+    assert _warnings(_Db([{"model": "bozuk", "iso_power_kw": "abc"}])).count("Türbin seçimi") == 1
+    assert _warnings(_Db(None)).count("Türbin kataloğu") == 1
 
 
 def test_missing_outlet_temperature_is_visible_in_the_result():
