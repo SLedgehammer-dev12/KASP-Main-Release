@@ -208,8 +208,13 @@ class TestCompressorToGasCoolerCouplingAndUserInputs:
         ac_38 = st_cool_38["equipment_sizing"]["air_coolers"]
         nodes_38 = {n["id"]: n for n in st_cool_38["nodes"]}
 
-        # Exact verification: Compressor outlet temp == Gas cooler inlet temp
-        assert ac_38["inlet_temp_c"] == pytest.approx(design_res["t_out_c"], abs=0.15)
+        # Exact verification: Compressor outlet temp == Gas cooler inlet temp, solved from the
+        # pressure after cyclone + filter (engine review finding 56), so above the design tab value
+        nozzle_res = execute_design_calculation(
+            {**design_inputs, "p_in": nodes_38["N04_FILTER_OUTLET"]["pressure_bar"]}
+        )
+        assert ac_38["inlet_temp_c"] == pytest.approx(nozzle_res["t_out_c"], abs=0.15)
+        assert ac_38["inlet_temp_c"] > design_res["t_out_c"]
         assert nodes_38["N05_COMPRESSOR_DISCHARGE"]["temp_c"] == pytest.approx(ac_38["inlet_temp_c"], abs=0.05)
         assert nodes_38["N06_DISCHARGE_HEADER"]["temp_c"] == pytest.approx(ac_38["inlet_temp_c"], abs=0.05)
         assert st_cool_38["station_piping"]["lines"]["unit_discharge_header"]["temp_c"] == pytest.approx(
@@ -396,10 +401,9 @@ class TestParameterProvenanceMatrixAndWebSyntax:
         assert {"design_tab", "station_3d_calc", "user_input", "fixed_default"}.issubset(set(ps["categories"].keys()))
 
         checks = ps["coupling_checks"]
-        assert checks["compressor_outlet_equals_cooler_inlet"]["verified"] is True
         assert checks["headers_equalized_to_max_nps"]["verified"] is True
-        assert checks["esd_uses_design_atm_and_volumes"]["verified"] is True
-        assert checks["psv_uses_design_atm_and_temp"]["verified"] is True
+        # Review finding 57: the other checks compared a value with its own copy
+        assert set(checks) == {"headers_equalized_to_max_nps", "spec_4500_piping_compliance"}
 
         expected_equip = {
             "pig_traps",

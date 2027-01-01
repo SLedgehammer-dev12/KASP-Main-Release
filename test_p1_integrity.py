@@ -35,38 +35,6 @@ def test_nan_and_inf_rejected():
         UnitSystem.convert_temperature(float("inf"), "°C", "K")
 
 
-# ── P1-7: surge/stonewall margins not silently zeroed ────────────────────────
-
-def test_aero_margins_none_without_flow():
-    turbine = {"surge_flow": 2.5, "stonewall_flow": 12.0}
-    margins = TurbineSelector._calculate_aero_margins(turbine, 0)
-    assert margins["surge_margin_pct"] is None
-    assert margins["stonewall_margin_pct"] is None
-    assert margins["available"] is False
-
-
-def test_aero_margins_computed_with_flow():
-    turbine = {"surge_flow": 2.5, "stonewall_flow": 12.0}
-    margins = TurbineSelector._calculate_aero_margins(turbine, 6.0)
-    assert margins["surge_margin_pct"] == pytest.approx((6.0 - 2.5) / 2.5 * 100.0)
-    assert margins["stonewall_margin_pct"] == pytest.approx((12.0 - 6.0) / 6.0 * 100.0)
-
-
-def test_placeholder_turbine_aero_margins_none():
-    turbec = {
-        "manufacturer": "Turbec (Ansaldo)",
-        "model": "T100-PH",
-        "min_flow_kgs": 0,
-        "max_flow_kgs": 1000,
-        "surge_flow": 0.03,
-        "stonewall_flow": 0.3,
-    }
-    margins = TurbineSelector._calculate_aero_margins(turbec, 1.09716)
-    assert margins["surge_margin_pct"] is None
-    assert margins["stonewall_margin_pct"] is None
-    assert margins["available"] is False
-
-
 # ── P1-8: OEM curves + score clamp ───────────────────────────────────────────
 
 def test_correction_uses_oem_curve_when_present():
@@ -98,8 +66,6 @@ def test_turbine_score_is_clamped_to_100():
         turbine_type="Industrial",
         corrected_heat_rate=7000.0,  # better than HR_REF_BEST -> would exceed 100 unclamped
         power_margin_pct=10.0,
-        surge_margin_pct=25.0,
-        stonewall_margin_pct=25.0,
     )
     assert 0.0 <= score <= 100.0
 

@@ -15,19 +15,30 @@ from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from .constants import ATMOSPHERIC_PSIA, PRELIM_KD_GAS, PRELIM_KD_LIQUID, NONCERTIFIED_KD_LIQUID
-from .gas_relief import calculate_gas_relief_area
+from .constants import (
+    ATMOSPHERIC_PSIA, PRELIM_KD_GAS, PRELIM_KD_LIQUID, NONCERTIFIED_KD_LIQUID,
+    FIRE_UNWETTED_F_PRIME_MIN, K_CONSERVATIVE,
+)
+from .fire_scenarios import calculate_fire_unwetted_area, calculate_fire_wetted_load
+from .gas_relief import calculate_c_coefficient, calculate_gas_relief_area
 from .liquid_relief import calculate_liquid_relief_area
 from .two_phase import calculate_two_phase_area, calculate_omega_flashing
+from .valve_selection import select_orifice
 from .valve_types import calculate_pilot_gas_area, calculate_pilot_liquid_area
-from .kb_coefficient import get_kb, select_kb_curve
+from .kb_coefficient import backpressure_warnings, get_backpressure_percent, get_kb, select_kb_curve
+from .thermal_expansion import calculate_thermal_expansion_load
 from .piping import calculate_inlet_pressure_drop, evaluate_inlet_rule, check_outlet_rule
 from .advanced_sizing import calculate_napier_steam_area, calculate_subcooled_flashing_area_usc
-from .thermo_props import calculate_mixture_properties, COOLPROP_AVAILABLE
+from .thermo_props import COOLPROP_AVAILABLE, ideal_gas_mw_k, isentropic_mass_flux, mixture_z, mole_fractions
+
+PA_PER_PSI = 6894.757
 
 STANDARD_EDITION = "API 520 Part I 10th ed. (2020) + Errata 1 (2023)"
 
-ServiceType = Literal["gas", "liquid", "steam", "two_phase", "two_phase_subcooled"]
+ServiceType = Literal[
+    "gas", "liquid", "steam", "two_phase", "two_phase_subcooled",
+    "fire_wetted", "fire_unwetted", "thermal_expansion",
+]
 ValveType = Literal["conventional", "balanced_bellows", "pilot"]
 
 
@@ -74,6 +85,17 @@ class ReliefCase(BaseModel):
     rho1_lb_ft3: Optional[float] = Field(default=None, gt=0)
     rho9_lb_ft3: Optional[float] = Field(default=None, gt=0)
 
+    # Fire and thermal expansion loads
+    a_wetted_sqft: Optional[float] = Field(default=None, gt=0)
+    heat_of_vap_btu_lb: Optional[float] = Field(default=None, gt=0)
+    f_factor: float = Field(default=1.0, ge=0.1, le=1.0)
+    adequate_drainage: bool = Field(default=False)
+    a_exposed_sqft: Optional[float] = Field(default=None, gt=0)
+    t_wall_rankine: Optional[float] = Field(default=None, gt=0)
+    expansion_coeff_per_f: Optional[float] = Field(default=None, gt=0)
+    heat_input_btu_h: Optional[float] = Field(default=None, gt=0)
+    cp_btu_lb_f: Optional[float] = Field(default=None, gt=0)
+
     # Optional gas-mixture auto-properties (CoolProp). When supplied, Z/MW/k
     # are taken from the mixture unless explicitly overridden (see T3).
     composition: Optional[Dict[str, float]] = Field(default=None)
@@ -100,62 +122,94 @@ def _require(value, name):
     return value
 
 
-def _gas_kb(case: ReliefCase) -> Optional[float]:
+def _set_psig(case: ReliefCase) -> float:
+    """Set pressure (psig), derived from P1 and the overpressure when it is not given."""
+    return case.set_pressure_psig or max(case.p1_psia - case.atm_psia, 0.0) / (1.0 + case.overpressure_pct / 100.0)
+
+
+def _gas_kb(case: ReliefCase) -> float:
     if case.kb is not None:
         return case.kb
     if case.valve_type in ("conventional", "pilot"):
         return 1.0
-    if case.set_pressure_psig:
-        return get_kb(case.p2_psia, case.set_pressure_psig, case.valve_type,
-                      case.overpressure_pct, case.atm_psia)
-    return None
+    return get_kb(case.p2_psia, _set_psig(case), case.valve_type,
+                  case.overpressure_pct, case.atm_psia)
 
 
-def _mixture_properties(case: ReliefCase, warnings) -> Dict[str, Any]:
+def _mixture_properties(case: ReliefCase, warnings) -> tuple:
     """Resolve Z/MW/k from an optional gas composition (T3).
 
-    Precedence per property: an explicitly non-default user value wins,
-    otherwise the CoolProp mixture value is used. Without CoolProp the
-    composition is rejected loudly — never silently replaced by air.
-    Returns (z, mw, k, basis_notes).
+    A value given by the user wins; a missing one comes from the composition.
+    A property failure is an error, never a default gas. k is the ideal-gas
+    ratio. Returns (z, mw, k, basis_notes).
     """
-    notes = []
     z, mw, k = case.z, case.mw, case.k
-    if not case.composition:
-        return z, mw, k, notes
-    if not COOLPROP_AVAILABLE:
-        raise ValueError(
-            "composition requires CoolProp, which is not installed. "
-            "Supply z/mw/k manually instead."
-        )
-    try:
-        z_c, mw_c, k_c = calculate_mixture_properties(
-            dict(case.composition), _require(case.t_rankine, "t_rankine"),
-            case.p1_psia, case.fraction_type,
-        )
-    except ValueError:
-        raise
-    except Exception as exc:
-        warnings.append(
-            f"Mixture auto-properties failed ({exc}); manual z/mw/k used."
-        )
-        return z, mw, k, notes
-    if "z" not in case.model_fields_set:
-        z = z_c
-        notes.append(f"Z={z_c:.4f} from mixture")
-    else:
-        notes.append(f"Z={case.z} manual override (mixture gave {z_c:.4f})")
-    if "mw" not in case.model_fields_set or case.mw is None:
-        mw = mw_c
-        notes.append(f"MW={mw_c:.3f} from mixture")
-    else:
-        notes.append(f"MW={case.mw} manual override (mixture gave {mw_c:.3f})")
-    if "k" not in case.model_fields_set:
-        k = k_c
-        notes.append(f"k={k_c:.4f} from mixture")
-    else:
-        notes.append(f"k={case.k} manual override (mixture gave {k_c:.4f})")
+    given = {
+        name for name in ("z", "mw", "k")
+        if name in case.model_fields_set and getattr(case, name) is not None
+    }
+    notes = [f"{name}={getattr(case, name):.4f} given" for name in ("z", "mw", "k") if name in given]
+    if case.composition and len(given) < 3:
+        if not COOLPROP_AVAILABLE:
+            raise ValueError(
+                "composition requires CoolProp, which is not installed. "
+                "Supply z/mw/k manually instead."
+            )
+        t_k = _require(case.t_rankine, "t_rankine") / 1.8
+        y = mole_fractions(dict(case.composition), case.fraction_type)
+        mw_c, k_c = ideal_gas_mw_k(y, t_k)
+        if "mw" not in given:
+            mw = mw_c
+            notes.append(f"MW={mw:.3f} from mixture")
+        if "k" not in given:
+            k = k_c
+            notes.append(f"k={k:.4f} ideal gas, from mixture")
+        if "z" not in given:
+            z = mixture_z(y, t_k, case.p1_psia * PA_PER_PSI, warnings)
+            notes.append(f"Z={z:.4f} from mixture")
+    elif not case.composition:
+        if "k" not in given:
+            k = K_CONSERVATIVE
+            warnings.append("k (ideal gaz Cp/Cv) girilmedi; en büyük alanı veren C = 315 kullanıldı.")
+        if "z" not in given:
+            z = 1.0
+            warnings.append("Z girilmedi; Z = 1 kullanıldı.")
     return z, mw, k, notes
+
+
+def _apply_isentropic_area(case: ReliefCase, result: Dict[str, Any], z: float, kd: float, kb: float, warnings) -> None:
+    """Keep the larger of the gas equation area and the real-gas nozzle integral area.
+
+    The gas equation describes an ideal gas; for heavy vapour its area is several percent too small.
+    """
+    flux = None
+    if case.composition and COOLPROP_AVAILABLE:
+        try:
+            y = mole_fractions(dict(case.composition), case.fraction_type)
+        except ValueError:  # Z, MW and k were given and the composition is incomplete
+            y = None
+        if y:
+            flux = isentropic_mass_flux(y, case.t_rankine / 1.8, case.p1_psia * PA_PER_PSI, case.p2_psia * PA_PER_PSI)
+    if flux is None:
+        if not 0.8 <= z <= 1.1:
+            warnings.append(
+                f"Z = {z:.3f}, 0.8-1.1 aralığının dışında ve gerçek gaz lüle integrali hesaplanamadı; gaz denklemi alanı "
+                "birkaç yüzde küçük verebilir. Alanı gerçek gaz verisiyle doğrulayın."
+            )
+        return
+    formula_area = result["Required_Area_sqin"]
+    # lb/h to kg/s, then m2 to in2
+    area = case.w_lb_h * 0.45359237 / 3600.0 / (flux * kd * kb * case.kc * case.num_valves) / 6.4516e-4
+    if area <= formula_area:
+        return
+    letter, selected = select_orifice(area)
+    result.update(Required_Area_sqin=area, Selected_Orifice_Letter=letter, Selected_Orifice_Area_sqin=selected)
+    if "Orifice_Loading_Pct" in result:
+        result["Orifice_Loading_Pct"] = area / selected * 100.0 if isinstance(selected, (int, float)) else None
+    warnings.append(
+        f"Alanı gerçek gaz izentropik lüle integrali belirledi: {area:.3f} in² (gaz denklemi {formula_area:.3f} in²). "
+        "Lüle içindeki yoğuşma modellenmez; yoğuşma bekleniyorsa iki fazlı tahliye (two_phase) hesabı yapın."
+    )
 
 
 def _piping_assessment(case: ReliefCase, w_lb_h=None, q_gpm=None) -> Dict[str, Any]:
@@ -239,7 +293,13 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
     Route a ReliefCase to the correct sizing method and return the result
     dict enriched with provenance under ``Result_Meta``.
     """
-    warnings = []
+    if case.service in ("fire_wetted", "fire_unwetted", "thermal_expansion"):
+        return _size_load_case(case)
+
+    warnings = backpressure_warnings(
+        get_backpressure_percent(case.p2_psia, _set_psig(case), case.atm_psia),
+        case.valve_type, case.overpressure_pct,
+    )
     meta: Dict[str, Any] = {
         "Standard": STANDARD_EDITION,
         "Service": case.service,
@@ -254,7 +314,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
             p2_psia=case.p2_psia,
             t_rankine=case.t_rankine,
             kd=case.kd if case.kd is not None else PRELIM_KD_GAS,
-            kb=_gas_kb(case) or 1.0,
+            kb=_gas_kb(case),
             kc=case.kc,
             num_valves=case.num_valves,
         )
@@ -267,9 +327,9 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
                          "temperature is not supplied (saturated assumed)",
         })
         if case.t_rankine is None:
-            warnings.append("No steam temperature supplied; KSH = 1.0 (saturated) assumed.")
+            warnings.append("Buhar sıcaklığı girilmedi; doymuş buhar (KSH = 1.0) kabul edildi.")
         if case.p2_psia > 0.5 * case.p1_psia:
-            warnings.append("Back pressure above ~50% of relieving pressure; verify critical flow with the manufacturer.")
+            warnings.append("Karşı basınç tahliye basıncının %50'sinden yüksek; Napier denklemi kritik akış içindir, alanı üretici ile doğrulayın.")
         _merge_piping(case, meta, warnings, w_lb_h=w_steam)
         return _wrap(result, meta, warnings)
 
@@ -290,9 +350,11 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
                 num_valves=case.num_valves,
                 overpressure_pct=case.overpressure_pct,
             )
+            _apply_isentropic_area(case, result, z, result["Kd"], result["Kb"], warnings)
+            result.update(z_used=z, mw_used=mw, k_used=k)
             meta.update({
                 "Method": "Pilot-operated gas (API 520 Part I 5.6 + 7)",
-                "Kd_Basis": "0.99 pilot-operated (API 520 Table 13)",
+                "Kd_Basis": "0.975 preliminary (pilot; a higher certified Kd needs manufacturer data)",
                 "Kb_Basis": "Kb = 1.0 (pilot capacity independent of backpressure; "
                             "subcritical F2 form takes no Kb term, as in Eq 16)",
             })
@@ -302,10 +364,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
             return _wrap(result, meta, warnings)
 
         kb = _gas_kb(case)
-        if kb is None:
-            warnings.append("No set pressure supplied; Kb = 1.0 assumed. Backpressure correction may be unconservative.")
-            kb = 1.0
-        elif case.valve_type == "balanced_bellows":
+        if case.valve_type == "balanced_bellows":
             _, basis = select_kb_curve(case.overpressure_pct)
             meta["Kb_Basis"] = f"Figure 31 {basis} overpressure curve"
         else:
@@ -317,6 +376,8 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
             kd=case.kd if case.kd is not None else PRELIM_KD_GAS,
             kb=kb, kc=case.kc, num_valves=case.num_valves,
         )
+        _apply_isentropic_area(case, result, z, result["Kd"], kb, warnings)
+        result.update(z_used=z, mw_used=mw, k_used=k)
         meta.update({
             "Method": "Gas/vapor (API 520 Part I 5.6, Eq 6/16)",
             "Kd_Basis": f"{case.kd if case.kd is not None else PRELIM_KD_GAS} ({'certified' if case.kd else 'preliminary 0.975'})",
@@ -348,7 +409,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
                 warnings.append("Viscous liquid orifice selection did not converge within maximum iterations — engineering review required.")
             meta.update({
                 "Method": "Pilot-operated liquid (API 520 Part I 5.8 + 7)",
-                "Kd_Basis": "0.80 pilot-operated liquid",
+                "Kd_Basis": "0.65 preliminary (pilot; a higher certified Kd needs manufacturer data)",
                 "Kv_Basis": "Kv = 1.0 (viscosity <= 100 cP per 5.8.1.3)",
                 "Backpressure_Note": (
                     "Kw evaluated on total backpressure. Constant (superimposed) "
@@ -414,13 +475,7 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
         else:
             omega = case.omega
 
-        kb = case.kb
-        if kb is None:
-            if case.valve_type == "balanced_bellows" and case.set_pressure_psig:
-                kb = get_kb(case.p2_psia, case.set_pressure_psig,
-                            "balanced_bellows", case.overpressure_pct, case.atm_psia)
-            else:
-                kb = 1.0
+        kb = _gas_kb(case)
 
         result = calculate_two_phase_area(
             w_lb_h=w, p0_psia=case.p1_psia, p_back_psia=case.p2_psia,
@@ -470,6 +525,62 @@ def size_relief_case(case: ReliefCase) -> Dict[str, Any]:
         return _wrap(result, meta, warnings)
 
     raise ValueError(f"Unsupported service: {case.service}")
+
+
+def _size_load_case(case: ReliefCase) -> Dict[str, Any]:
+    """Turn a fire or thermal expansion case into a relief load and size it as gas or liquid."""
+    warnings = []
+    extra: Dict[str, Any] = {}
+    if case.service == "thermal_expansion":
+        q = case.q_gpm
+        if q is None:
+            q = calculate_thermal_expansion_load(
+                _require(case.expansion_coeff_per_f, "expansion_coeff_per_f"),
+                _require(case.heat_input_btu_h, "heat_input_btu_h"),
+                _require(case.g, "g"),
+                _require(case.cp_btu_lb_f, "cp_btu_lb_f"),
+            )
+        extra["Relief_Load_gpm"] = q
+        update = {"service": "liquid", "q_gpm": q}
+        method = "Thermal expansion load q = B H / (500 G c) (API 521)"
+    elif case.service == "fire_wetted":
+        _require(case.t_rankine, "t_rankine")
+        w, heat = calculate_fire_wetted_load(
+            _require(case.a_wetted_sqft, "a_wetted_sqft"), case.f_factor,
+            _require(case.heat_of_vap_btu_lb, "heat_of_vap_btu_lb"), case.adequate_drainage,
+        )
+        extra.update(Relief_Load_lb_h=w, Fire_Heat_Btu_h=heat)
+        # Z of the vapour is below 1, so Z = 1 is the larger area; the overall
+        # composition would give the Z of the boiling liquid.
+        update = {"service": "gas", "w_lb_h": w, "z": case.z}
+        method = "Wetted fire load W = Q / latent heat (API 521)"
+    else:
+        t1 = _require(case.t_rankine, "t_gas_rankine")
+        _, mw, k, _ = _mixture_properties(case.model_copy(update={"z": 1.0}), warnings)
+        kd = case.kd if case.kd is not None else PRELIM_KD_GAS
+        a_req, f_prime = calculate_fire_unwetted_area(
+            _require(case.a_exposed_sqft, "a_exposed_sqft"), case.p1_psia, t1,
+            _require(case.t_wall_rankine, "t_wall_rankine"), k, kd,
+        )
+        extra["Fire_F_Prime"] = f_prime
+        if f_prime <= FIRE_UNWETTED_F_PRIME_MIN:
+            warnings.append(f"Yangın katsayısı F' alt sınır değerinde ({FIRE_UNWETTED_F_PRIME_MIN}) tutuldu (ön kontrol).")
+        # The molecular weight cancels out of the area; it only sets the reported load.
+        w = a_req * calculate_c_coefficient(k) * kd * case.p1_psia * ((mw or 1.0) / t1) ** 0.5
+        if mw is not None:
+            extra["Relief_Load_lb_h"] = w
+        update = {"service": "gas", "w_lb_h": w, "z": 1.0, "k": k, "mw": mw or 1.0}
+        method = "Unwetted fire area A = F' A' / sqrt(P1), F' = 0.1406/(C Kd) (Tw-T1)^1.25/T1^0.6506 (API 521)"
+
+    result = size_relief_case(case.model_copy(update=update))
+    meta = result.pop("Result_Meta")
+    warnings += [w_ for w_ in meta.pop("Warnings") if w_ not in warnings]
+    if case.service == "fire_unwetted" and mw is None:
+        result.pop("mw_used", None)
+        meta.pop("Z_MW_k_Basis", None)
+    result.update(extra)
+    meta.update(Service=case.service, Load_Method=method)
+    return _wrap(result, meta, warnings)
 
 
 def _wrap(result: Dict[str, Any], meta: Dict[str, Any], warnings) -> Dict[str, Any]:

@@ -5,8 +5,8 @@
  */
 
 import { uiIcon } from "../utils/uiIcons.js";
-import { projectStore, getActiveTurbineUnit } from "../store/projectStore.js";
-import { buildUnitOperatingEnvelope, getTurbineUnitKey } from "../utils/envelopeBuilder.js";
+import { projectStore, getActiveTurbineUnit, escapeHtml } from "../store/projectStore.js";
+import { buildUnitOperatingEnvelope, currentDerateChart, currentRadarChart, noTurbineText, getTurbineUnitKey } from "../utils/envelopeBuilder.js";
 import { uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -42,22 +42,9 @@ export function renderChartsView(container) {
     lastLang = lang;
     lastUnitKey = unitKey;
 
-    const activeEnvelope = buildUnitOperatingEnvelope(charts.operating_envelope, activeUnit, proj.results);
-    const envOp = activeEnvelope?.operating_point || {};
-    const envSurge = envOp.surge_margin_pct;
-    const envChoke = envOp.choke_margin_pct;
-    const envBasisLabel = envOp.basis === "oem" ? "OEM Doğrulanmış" : "Parametrik Zarf";
-    const envBadgeCls =
-      (envSurge !== undefined && envSurge !== null && envSurge < 10.0) ||
-      (envChoke !== undefined && envChoke !== null && envChoke < 5.0)
-        ? "badge-danger"
-        : envSurge !== undefined && envSurge !== null && envSurge < 15.0
-          ? "badge-warning"
-          : "badge-success";
-    const envStatusText =
-      envSurge !== undefined && envSurge !== null
-        ? `${envOp.turbine_model || "Ünite"} • Surge: ${envSurge >= 0 ? "+" : ""}%${Number(envSurge).toFixed(1)} (${envBasisLabel})`
-        : envBasisLabel;
+    const activeEnvelope = buildUnitOperatingEnvelope(charts.operating_envelope, activeUnit, proj.results, lang);
+    const derate = currentDerateChart(charts.turbine_derate, proj.selectedUnits);
+    const derateNumber = (value, digits) => Number.isFinite(value) ? value.toLocaleString("tr-TR", { maximumFractionDigits: digits }) : "—";
 
     if (renderFrameId) {
       cancelAnimationFrame(renderFrameId);
@@ -81,15 +68,15 @@ export function renderChartsView(container) {
         </div>
 
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px;">
-          <!-- Operating Envelope & Anti-Surge Map (API 617 / ASME PTC 10) -->
+          <!-- Operating envelope illustration -->
           <div class="card" style="padding: 12px; grid-column: 1 / -1;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
               <div style="font-weight: 700; font-size: 13px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
                 ${uiIcon("gauge", 14)}
-                <span>Kompresör Aerodinamik Çalışma Zarfı & Anti-Surge Haritası (API 617 / ASME PTC 10)</span>
+                <span>${escapeHtml(t("envelope_example_title", lang))}</span>
               </div>
-              <span class="badge ${envBadgeCls}" id="badge-envelope-status">
-                ${envStatusText}
+              <span class="badge badge-info" id="badge-envelope-status">
+                ${escapeHtml(t("envelope_no_map", lang))}
               </span>
             </div>
             <div id="chart-envelope" style="width: 100%; height: 360px;"></div>
@@ -127,21 +114,22 @@ export function renderChartsView(container) {
 
           <!-- Turbine Radar -->
           <div class="card" style="padding: 12px;">
-            <div style="font-weight: 600; font-size: 12px; margin-bottom: 8px;">Gaz Türbini Seçim Radarı (API 617)</div>
+            <div style="font-weight: 600; font-size: 12px; margin-bottom: 8px;">Gaz Türbini Seçim Radarı</div>
             <div id="chart-radar" style="width: 100%; height: 320px;"></div>
           </div>
 
-          <!-- Turbine ISO 2314 Ambient Derate Curves -->
+          <!-- Turbine Ambient Derate Curves -->
           <div class="card" style="padding: 12px; grid-column: 1 / -1;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
               <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
                 ${uiIcon("thermometer", 14)}
-                <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314)</span>
+                <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (KASP genel faktörleri)</span>
               </div>
               <span class="badge badge-info">
-                Tasarım Ortam Sıcaklığı: ${charts.turbine_derate?.site_temp_c || 19}°C • Gereken Güç: ${Math.round(charts.turbine_derate?.required_power_kw || 2500).toLocaleString('tr-TR')} kW
+                Tasarım Ortam Sıcaklığı: ${derateNumber(derate?.site_temp_c, 1)}°C • Gereken Güç: ${derateNumber(derate?.required_power_kw, 0)} kW
               </span>
             </div>
+            ${proj.selectedUnits?.length ? "" : `<div class="status-banner status-banner-warning" role="note">${escapeHtml(noTurbineText(proj.results, lang))}</div>`}
             <div id="chart-turbine-derate" style="width: 100%; height: 340px;"></div>
           </div>
 
@@ -152,7 +140,7 @@ export function renderChartsView(container) {
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
                     <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
                       ${uiIcon("zap", 14)}
-                      <span>İstasyon Enerji ve Güç Akış Diyagramı (Sankey - API 617 / ASME)</span>
+                      <span>İstasyon Enerji ve Güç Akış Diyagramı (Sankey)</span>
                     </div>
                     <span class="badge badge-success">Yakıt Isıl Girişi → Faydalı Gaz Gücü</span>
                   </div>
@@ -200,14 +188,14 @@ export function renderChartsView(container) {
     // This gives the browser event loop time to breathe and prevents UI thread freezing
     const chartQueue = [
       ["chart-envelope", activeEnvelope],
-      ["chart-turbine-derate", charts.turbine_derate],
+      ["chart-turbine-derate", derate],
       ...(charts.power_sankey ? [["chart-sankey", charts.power_sankey]] : []),
       ["chart-ts", charts.ts_diagram],
       ["chart-pv", charts.pv_diagram],
       ["chart-hs", charts.hs_mollier],
       ["chart-kz", charts.kz_path],
       ["chart-stage", charts.stage_overview],
-      ["chart-radar", charts.turbine_radar],
+      ["chart-radar", currentRadarChart(charts.turbine_radar)],
     ];
 
     let queueIdx = 0;

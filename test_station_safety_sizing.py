@@ -101,7 +101,7 @@ def test_esd_sizing_separates_duty_count_and_calculates_diameter(station_with_us
         assert valve["selected_size_in"] >= valve["line_size_in"]
         assert "IEC 60534" in (valve["standard"] or "")
 
-    assert esd["allowable_dp_bar"] == pytest.approx(0.35)
+    assert "allowable_dp_bar" not in esd  # review finding 57: it never changed the sizing
     assert esd["missing_inputs"] == []
 
 

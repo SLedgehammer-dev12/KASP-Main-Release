@@ -10,10 +10,13 @@ Standard schedule selection from ASME B36.10M (Carbon Steel) and ASME B36.19M (S
 import math
 from typing import Any, Dict, List, Optional
 
+from kasp.core.pipe_sizing import ASME_B36_10M_DATA
+
 from .database import (
     ASME_B36_10_TABLE,
     ASME_B36_19_TABLE,
     PIPE_SIZES_TABLE,
+    b313_allowable_stress_mpa,
     get_pipe_size_by_inch,
     get_smys_info,
     is_stainless_grade,
@@ -141,11 +144,13 @@ class WallThicknessEngine:
         manufacturing_process: str = "SAWH",  # "SMLS", "ERW HFW", "SAWH", "SAWL"
         apply_negative_tolerance: bool = True,
         manual_negative_tolerance_percent: Optional[float] = None,
-        psl_level: str = "PSL2"           # "PSL1", "PSL2"
+        psl_level: str = "PSL2",          # "PSL1", "PSL2"
+        selected_wall_mm: Optional[float] = None
     ) -> Dict[str, Any]:
         """
         Calculates required wall thickness across BOTAŞ, ASME B31.8/B31.4, or ASME B31.3,
         and selects the appropriate nominal schedule from ASME B36.10M or ASME B36.19M.
+        With `selected_wall_mm` that wall is checked instead of selecting a schedule.
         """
         try:
             _p = float(design_pressure_bar)
@@ -159,7 +164,7 @@ class WallThicknessEngine:
         if not _p > 0.0:
             raise ValueError("design_pressure_bar must be > 0.")
         if not 0.0 < _f <= 1.0:
-            raise ValueError("design_factor_f must be in (0, 1].")
+            raise ValueError(f"Tasarım faktörü F, 0 ile 1 arasında olmalıdır (girilen: {_f}).")
         if not 0.0 < _e <= 1.0:
             raise ValueError("longitudinal_joint_factor_e must be in (0, 1].")
         if not 0.0 < _t <= 1.0:
@@ -183,8 +188,10 @@ class WallThicknessEngine:
                 d_mm = round(inch_val * 25.4, 2)
                 d_inch = f"{inch_val}\""
             except (ValueError, TypeError):
-                d_mm = 114.3
-                d_inch = diameter_inch
+                if inch_clean not in ASME_B36_10M_DATA:
+                    raise ValueError(f"Bilinmeyen boru anma çapı: '{diameter_inch}'.")
+                d_mm = ASME_B36_10M_DATA[inch_clean]["OD_mm"]
+                d_inch = f'{inch_clean}"'
 
         smys_info = get_smys_info(material_grade)
         smys_mpa = smys_info['yield_min_mpa']  # MPa
@@ -213,12 +220,12 @@ class WallThicknessEngine:
             
             effective_apply_tolerance = False
             tolerance_percent_used = 0.0
-            tolerance_rule_description = "BOTAŞ Şartnamesi Standart Et Kalınlığı Matrisi (Negatif Tolerans Düşümü Yapılmaz)"
+            tolerance_rule_description = "BOTAŞ Şartnamesi: nominal et kalınlığından negatif tolerans düşülmez"
 
         elif "B31.3" in std_upper:
             # ASME B31.3 Process Piping (Paragraph 304.1.2)
             # t = (P * D) / [2 * (S * E * W + P * Y)] + c
-            allowable_s_mpa = smys_info.get('allowable_stress_mpa', smys_mpa / 1.5)
+            allowable_s_mpa = b313_allowable_stress_mpa(smys_info)
             e_quality = longitudinal_joint_factor_e
             w_factor = 1.0  # Weld joint strength reduction factor
             y_coeff = 0.40  # Coefficient for ferritic/austenitic steel at T < 482 C
@@ -283,7 +290,9 @@ class WallThicknessEngine:
                     tolerance_rule_description = f"Kullanıcı Tanımlı Negatif İmalat Toleransı: -%{tolerance_percent_used:.1f}"
                 else:
                     # Automatic API 5L Table 11
-                    tol_info = WallThicknessEngine.get_api_5l_wall_negative_tolerance(d_mm, t_req, manufacturing_process)
+                    tol_info = WallThicknessEngine.get_api_5l_wall_negative_tolerance(
+                        d_mm, selected_wall_mm or t_req, manufacturing_process
+                    )
                     tolerance_percent_used = tol_info['tolerance_percent']
                     tolerance_rule_description = tol_info['rule_description']
                     effective_apply_tolerance = True
@@ -299,11 +308,11 @@ class WallThicknessEngine:
         for k, v in target_schedule_table.items():
             k_clean = str(k).replace('\\', '').replace('"', '').replace("'", '').strip()
             if k_clean == inch_key or f"{k_clean}\"" == d_inch:
-                avail_thks = v
+                avail_thks = list(v)
                 break
             try:
                 if float(k_clean) == float(inch_key):
-                    avail_thks = v
+                    avail_thks = list(v)
                     break
             except (ValueError, TypeError):
                 pass
@@ -314,7 +323,7 @@ class WallThicknessEngine:
                 if abs(p['mm'] - d_mm) < 1.0:
                     matched_inch = p['inch'].replace('\\', '').replace('"', '').replace("'", '').strip()
                     if matched_inch in target_schedule_table:
-                        avail_thks = target_schedule_table[matched_inch]
+                        avail_thks = list(target_schedule_table[matched_inch])
                         break
 
         if not avail_thks:
@@ -325,14 +334,19 @@ class WallThicknessEngine:
                 31.75, 34.92, 38.10, 41.28, 44.45, 47.62, 50.80
             ]
 
+        if avail_thks and not is_stainless and inch_key in ASME_B36_10M_DATA:
+            # The line sizing table lists thicker walls for some sizes; both engines must end at the same wall.
+            thickest = max(avail_thks) + 0.05
+            avail_thks += sorted({t for t in ASME_B36_10M_DATA[inch_key]["schedules"].values() if t > thickest})
+
         # If required thickness exceeds highest standard schedule in table, dynamically append safe nominal thickness
-        if t_req > max(avail_thks):
+        if selected_wall_mm is None and t_req > max(avail_thks):
             step_thk = math.ceil(t_req / 0.5) * 0.5
             avail_thks.append(step_thk)
 
         # Select standard nominal thickness based on effective tolerance check
-        selected_thk = avail_thks[-1]
-        for thk in sorted(avail_thks):
+        selected_thk = avail_thks[-1] if selected_wall_mm is None else float(selected_wall_mm)
+        for thk in sorted(avail_thks) if selected_wall_mm is None else ():
             if effective_apply_tolerance and tolerance_percent_used > 0:
                 eff_thk = thk * (1.0 - (tolerance_percent_used / 100.0))
                 if eff_thk >= t_req:
@@ -344,8 +358,9 @@ class WallThicknessEngine:
                     break
 
         if effective_apply_tolerance and tolerance_percent_used > 0:
-            neg_tolerance_val = round(selected_thk * (1.0 - (tolerance_percent_used / 100.0)), 2)
-            is_safe = neg_tolerance_val >= t_req
+            net_thk = selected_thk * (1.0 - (tolerance_percent_used / 100.0))
+            neg_tolerance_val = round(net_thk, 3)
+            is_safe = net_thk >= t_req
         else:
             neg_tolerance_val = selected_thk
             is_safe = selected_thk >= t_req
@@ -375,6 +390,25 @@ class WallThicknessEngine:
                         # Fallback for small diameters (e.g. <= 5") which are primarily station piping
                         botas_thk_rec = pipe_size['botas_thk'].get('0.50_ist_75bar', pipe_size['botas_thk'].get('0.50_ist1', 0.0))
                     botas_label = "BOTAŞ Şartnamesi (Hat F=0.50)"
+
+        # The matrix is a comparison only where it applies: up to the grade it lists at this size and up to
+        # its pressure column. Its note lets other pipe be calculated, so the calculated wall stands for stronger steel.
+        below_matrix = None
+        grade_listed = not pipe_size or smys_mpa <= get_smys_info(pipe_size["default_material"])["yield_min_mpa"]
+        if botas_label and not grade_listed:
+            botas_thk_rec = 0.0
+            botas_label = f"BOTAŞ tablosunda {material_grade} yok; hesapla belirlendi"
+        elif botas_thk_rec:
+            over_pressure = is_station and design_pressure_bar > 82.5
+            below_matrix = selected_thk < botas_thk_rec - 0.05  # the table is rounded to 0.1 mm
+            if (over_pressure and not below_matrix) or t_req > botas_thk_rec + 0.005:
+                botas_thk_rec, below_matrix = 0.0, None
+                botas_label = "BOTAŞ matrisi kapsamı dışında (basınç veya malzeme)"
+            elif over_pressure:
+                botas_label += f"; tasarım basıncı {design_pressure_bar:.1f} bar daha yüksek"
+
+        else:
+            botas_label = ""
 
         # Standard minimum manufacturing wall thickness per BOTAŞ 5120_R7 or API 5L Table 11
         if "BOTAŞ" in std_upper or "BOTAS" in std_upper:
@@ -423,8 +457,10 @@ class WallThicknessEngine:
                 'standard_tolerance_rule': std_tol_info['rule_description'],
                 'tolerance_percent_used': tolerance_percent_used,
                 'tolerance_rule_description': tolerance_rule_description,
-                'botas_standard_thickness_mm': round(botas_thk_rec, 2),
+                'botas_standard_thickness_mm': round(botas_thk_rec, 2) or None,
                 'botas_standard_label': botas_label,
+                'is_below_botas_matrix': below_matrix,
+                'is_botas_grade_listed': grade_listed,
                 'is_nominal_sufficient': is_safe,
                 'available_schedule_thicknesses': [round(x, 2) for x in sorted(avail_thks)]
             }

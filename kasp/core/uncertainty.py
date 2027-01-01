@@ -333,6 +333,11 @@ class UncertaintyAnalyzer:
         
         return sensitivity
     
+    @staticmethod
+    def _relative_step(value: float, standard_uncertainty: float) -> float:
+        """Perturb by one standard uncertainty; 1 % of an absolute temperature would leave the valid range."""
+        return standard_uncertainty / abs(value) if value and standard_uncertainty > 0 else 0.01
+
     def analyze_uncertainty(
         self,
         measurement_values: Dict[str, Any],
@@ -391,7 +396,8 @@ class UncertaintyAnalyzer:
                 instrument_type = instrument_spec
 
             try:
-                accuracy = self.db.get_instrument_accuracy(instrument_type)
+                # Same 1-sigma convention as propagate_performance_uncertainty (accuracy limit / sqrt 3)
+                accuracy = self.db.get_standard_uncertainty(instrument_type)
                 measured_value = numeric_measurements[param]
                 
                 # Calculate absolute uncertainty
@@ -430,7 +436,8 @@ class UncertaintyAnalyzer:
                 sensitivity = self.calculate_sensitivity_coefficient(
                     wrapped_function,
                     param,
-                    numeric_measurements
+                    numeric_measurements,
+                    self._relative_step(numeric_measurements[param], measurement_uncertainties[param]),
                 )
                 sensitivities[param] = sensitivity
                 
@@ -640,7 +647,9 @@ class UncertaintyAnalyzer:
             if std_uncertainties[p] <= 0.0:
                 sensitivities[p] = 0.0
                 continue
-            sensitivities[p] = self.calculate_sensitivity_coefficient(_wrapped, p, base_values)
+            sensitivities[p] = self.calculate_sensitivity_coefficient(
+                _wrapped, p, base_values, self._relative_step(base_values[p], std_uncertainties[p])
+            )
 
         sigma_1, contribs = self.calculate_combined_uncertainty(std_uncertainties, sensitivities)
         sum_sq = sigma_1 ** 2

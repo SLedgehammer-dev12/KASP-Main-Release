@@ -30,8 +30,9 @@ def test_dimensionless_coeffs_per_stage_head():
     assert coeffs["num_stages"] == 4
     assert coeffs["head_stage_kj_kg"] == 70.0
     
-    # Single stage head is 70,000 J/kg -> U_est = sqrt(70000 / 0.50) ≈ 374.17 m/s
-    assert 350.0 < coeffs["U_est_m_s"] < 400.0
+    # Review finding 53: 280 kJ/kg needs 7 impellers -> U_est = sqrt(40000 / 0.50) ≈ 282.8 m/s
+    assert coeffs["estimated_impellers"] == 7
+    assert 280.0 < coeffs["U_est_m_s"] < 285.0
     assert 0.45 <= coeffs["psi"] <= 0.55
     assert 0.03 <= coeffs["phi"] <= 0.06
     assert coeffs["Ns"] != "-"

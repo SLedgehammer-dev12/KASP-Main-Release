@@ -1,10 +1,8 @@
 """
 Pilot-operated pressure relief valve sizing (API 520 Part I Section 7).
 
-Pilot-operated valves have distinct Kd values:
-- Gas/Vapor: Kd = 0.99
-- Liquid: Kd = 0.80
-- Two-phase: Kd = 0.85
+Preliminary sizing uses the same Kd as spring-loaded valves (gas 0.975,
+liquid 0.65); a higher certified Kd needs the manufacturer's data.
 
 Also, pilot valves can operate closer to set pressure and
 have lower blowdown (typically 3-5% vs 7-15% for conventional).
@@ -14,13 +12,13 @@ from typing import Dict, Optional, Union
 from .valve_selection import select_orifice
 from .constants import (
     LIQUID_FORMULA_CONSTANT, GAS_SUBCRITICAL_CONSTANT,
+    PRELIM_KD_GAS, PRELIM_KD_LIQUID, PRELIM_KD_TWO_PHASE,
 )
 
 
-# API 520 Table 13 — Pilot-operated discharge coefficients
-KD_GAS = 0.99
-KD_LIQUID = 0.80
-KD_TWO_PHASE = 0.85
+KD_GAS = PRELIM_KD_GAS
+KD_LIQUID = PRELIM_KD_LIQUID
+KD_TWO_PHASE = PRELIM_KD_TWO_PHASE
 
 
 def calculate_pilot_gas_area(
@@ -40,7 +38,7 @@ def calculate_pilot_gas_area(
     """
     Calculate required orifice area for a pilot-operated gas relief valve.
 
-    Uses Kd = 0.99 per API 520 Section 7. Pilot-operated capacity is
+    Uses the preliminary gas Kd. Pilot-operated capacity is
     essentially independent of backpressure, so Kb = 1.0 unless the caller
     supplies an explicit engineering override. In particular the
     subcritical equation (F2 form) already accounts for backpressure and
@@ -93,7 +91,7 @@ def calculate_pilot_liquid_area(
     """
     Calculate required orifice area for a pilot-operated liquid relief valve.
     
-    Uses Kd = 0.80 per API 520 Section 7.
+    Uses the preliminary liquid Kd.
     """
     from .liquid_relief import calculate_reynolds, viscosity_correction_factor, select_orifice as _select
 

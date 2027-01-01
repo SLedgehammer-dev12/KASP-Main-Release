@@ -550,26 +550,22 @@ class CompressorAerodynamics:
 
             Q_m3s = m_flow / rho if rho > 0 else 0.0
 
-            # Santrifüj çark ucu çevresel hızı (kademe başına kafa ve hedef ψ≈0.50 ile)
+            # Varsayımlar: ψ = 0.50 ve φ = 0.04. Devir ve çap çark başına yükten türetilir;
+            # tek çarkın yükü ~45 kJ/kg ile (U≈300 m/s) sınırlandığı için çark sayısı da tahmindir.
             psi_target = 0.50
-            U_est = max(10.0, (head_stage_j_kg / psi_target) ** 0.5)
-
-            # Dinamik çap tahmini: tipik φ (0.03-0.06) ve U (<=450 m/s) kısıtlarıyla
-            if Q_m3s > 0 and U_est > 0:
-                phi_target = 0.04  # orta aralık
-                D_est = (Q_m3s / (U_est * phi_target)) ** 0.5
-                # U kısıtı: tip speed <= 450 m/s (API 617 standart santrifüj çark sınırı)
-                if U_est > 450.0:
-                    U_est = 450.0
-                    D_est = (Q_m3s / (U_est * phi_target)) ** 0.5
+            phi_target = 0.04
+            estimated_impellers = max(num_stages, int(math.ceil(head_total_j_kg / (psi_target * 300.0 ** 2))))
+            head_per_impeller_j_kg = head_total_j_kg / estimated_impellers
+            U_est = max(10.0, (head_per_impeller_j_kg / psi_target) ** 0.5)
+            if Q_m3s > 0:
                 # Çap sınırları: 0.15m - 1.8m (gerçekçi kompresör aralığı)
-                D_ref = max(0.15, min(1.8, D_est))
+                D_ref = max(0.15, min(1.8, (Q_m3s / (U_est * phi_target)) ** 0.5))
             else:
                 D_ref = 0.5  # fallback
 
             RPM_est = (U_est * 60.0) / (math.pi * D_ref)
 
-            psi = head_stage_j_kg / (U_est ** 2) if U_est > 0 else 0.0
+            psi = head_per_impeller_j_kg / (U_est ** 2) if U_est > 0 else 0.0
             phi = Q_m3s / (U_est * (D_ref ** 2)) if U_est > 0 and D_ref > 0 else 0.0
             Re = (rho * U_est * D_ref) / mu if mu > 0 else 0.0
             Ma = U_est / a_sound if a_sound > 0 else 0.0
@@ -579,16 +575,10 @@ class CompressorAerodynamics:
             # Ds (Özgül Çap): D·H^(1/4) / √Q
             Ns = None
             Ds = None
-            if head_stage_j_kg > 0 and Q_m3s > 0 and D_ref > 0:
+            if Q_m3s > 0 and D_ref > 0:
                 omega = (2.0 * U_est) / D_ref  # rad/s
-                Ns = round((omega * math.sqrt(Q_m3s)) / (head_stage_j_kg ** 0.75), 3)
-                Ds = round((D_ref * (head_stage_j_kg ** 0.25)) / math.sqrt(Q_m3s), 3)
-
-            # Tek çark için API 617 tipik maksimum politropik yük (~45 kJ/kg @ U≈300 m/s, ψ≈0.50)
-            max_head_per_impeller_j_kg = psi_target * (300.0 ** 2)
-            estimated_impellers = max(num_stages, int(math.ceil(head_total_j_kg / max_head_per_impeller_j_kg)))
-            head_per_impeller_j_kg = head_total_j_kg / estimated_impellers
-            U_impeller_m_s = min(450.0, max(10.0, math.sqrt(head_per_impeller_j_kg / psi_target)))
+                Ns = round((omega * math.sqrt(Q_m3s)) / (head_per_impeller_j_kg ** 0.75), 3)
+                Ds = round((D_ref * (head_per_impeller_j_kg ** 0.25)) / math.sqrt(Q_m3s), 3)
 
             return {
                 "psi": round(psi, 4),
@@ -604,7 +594,7 @@ class CompressorAerodynamics:
                 "num_stages": num_stages,
                 "estimated_impellers": estimated_impellers,
                 "head_per_impeller_kj_kg": round(head_per_impeller_j_kg / 1000.0, 2),
-                "U_impeller_m_s": round(U_impeller_m_s, 1),
+                "U_impeller_m_s": round(U_est, 1),
             }
         except Exception:
             return None

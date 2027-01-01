@@ -175,10 +175,12 @@ class TestThermoEngineToStationAndCoolerCoupling:
         assert actual_rho_suction == pytest.approx(design_co2["rho_in"], rel=0.02)
         assert abs(actual_rho_suction - fake_rho_089) > 5.0
 
-        # Discharge temperature must match ThermoEngine t_out
+        # Discharge temperature must match ThermoEngine t_out from the pressure after cyclone + filter (finding 56)
         nodes_co2 = _node_map(station_co2)
         t_hot_co2 = nodes_co2["N05_COMPRESSOR_DISCHARGE"]["temp_c"]
-        assert t_hot_co2 == pytest.approx(design_co2["t_out_c"], abs=0.5)
+        nozzle_co2 = execute_design_calculation({**inputs_co2, "p_in": nodes_co2["N04_FILTER_OUTLET"]["pressure_bar"]})
+        assert t_hot_co2 == pytest.approx(nozzle_co2["t_out_c"], abs=0.1)
+        assert t_hot_co2 > design_co2["t_out_c"]
 
         # AirCoolerAdapter detailed_design on CO2-rich gas must run with real discharge conditions
         ac_detail_co2 = station_co2["equipment_sizing"]["air_coolers"]["detailed_design"]

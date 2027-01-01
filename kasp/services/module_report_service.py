@@ -27,6 +27,11 @@ def _safe(value: Any) -> Any:
     return str(value)
 
 
+def _fuel(results: Dict[str, Any], key: str) -> Any:
+    value = results.get(key)
+    return "Hesaplanamadı" if value is None else value
+
+
 def _module_results(modules: Dict[str, Any], module_id: str) -> Dict[str, Any]:
     module = (modules or {}).get(module_id) or {}
     if isinstance(module, dict):
@@ -112,7 +117,7 @@ def build_module_workbook(
         summary_rows.extend([
             ("Mil Gücü / Ünite (kW)", results.get("power_shaft_per_unit_kw")),
             ("Sürücü Gücü API 617 / Ünite (kW)", results.get("power_unit_kw")),
-            ("Yakıt Tüketimi / Ünite (kg/h)", results.get("fuel_unit_kgh")),
+            ("Yakıt Tüketimi / Ünite (kg/h)", _fuel(results, "fuel_unit_kgh")),
             ("Isı Tüketim Oranı - Heat Rate (kJ/kWh)", results.get("heat_rate")),
         ])
     _write_kv(ws, "KASP Entegrasyon Raporu", summary_rows)
@@ -139,8 +144,8 @@ def build_module_workbook(
             ("Sürücü Isıl Verimi (%)", results.get("driver_thermal_efficiency_pct") or inputs.get("therm_eff")),
             ("Heat Rate (kJ/kWh)", results.get("heat_rate")),
             ("Alt Isıl Değer - LHV (kJ/kg)", results.get("lhv")),
-            ("Yakıt Tüketimi / Ünite (kg/h)", results.get("fuel_unit_kgh")),
-            ("İstasyon Toplam Yakıt (kg/h)", results.get("fuel_total_kgh")),
+            ("Yakıt Tüketimi / Ünite (kg/h)", _fuel(results, "fuel_unit_kgh")),
+            ("İstasyon Toplam Yakıt (kg/h)", _fuel(results, "fuel_total_kgh")),
         ]
         _write_kv(ws, "Kompresör Tasarım ve Yakıt Özeti", design_kv)
 
@@ -187,7 +192,7 @@ def build_module_workbook(
                     c = ws.cell(row=start_row + offset, column=col_idx, value=_safe(val))
                     c.border = BORDER
 
-    # 1C. Matched ISO 2314 Turbines
+    # 1C. Matched Turbines
     if turbine_rows:
         ws = wb.create_sheet("Türbinler")
         t_headers = [
@@ -220,7 +225,7 @@ def build_module_workbook(
                 u.get("power_margin_pct"),
                 u.get("selection_score"),
             ])
-        _write_table(ws, "Eşleşen Gaz Türbinleri (ISO 2314 Saha Düzeltmeli)", t_headers, t_data)
+        _write_table(ws, "Eşleşen Gaz Türbinleri (Saha Düzeltmeli, KASP genel faktörleri)", t_headers, t_data)
 
     # 2. PSV
     psv = _module_results(modules, "psv")
@@ -234,6 +239,9 @@ def build_module_workbook(
             ("Seçilen Orifis Alanı (in²)", psv.get("Selected_Orifice_Area_sqin") or psv.get("selected_orifice_area_sqin")),
             ("Orifis Yükü (%)", psv.get("Orifice_Loading_Pct") or psv.get("orifice_loading_pct")),
             ("Akış Tipi", psv.get("Flow_Type") or psv.get("flow_type")),
+            ("Tahliye Çıkış Hızı (m/s)", psv.get("vent_exit_velocity_ms")),
+            ("Tahliye Çıkışı Boğuluyor", psv.get("vent_exit_choked")),
+            ("Tahliye Çıkış Ağzı Basıncı (bar a)", psv.get("vent_outlet_pressure_bar")),
             ("Standart", ((modules.get("psv") or {}).get("provenance") or {}).get("standard")),
         ])
 
@@ -248,7 +256,7 @@ def build_module_workbook(
             ("Lokasyon", api5l.get("location_type")),
             ("Gerekli Et Kalınlığı (mm)", api5l.get("required_thickness_mm")),
             ("Seçilen Nominal (mm)", api5l.get("selected_nominal_thickness_mm")),
-            ("BOTAŞ Standart (mm)", api5l.get("botas_standard_thickness_mm")),
+            ("BOTAŞ Standart (mm)", api5l.get("botas_standard_thickness_mm") or api5l.get("botas_standard_label")),
             ("Tolerans Kuralı", api5l.get("tolerance_rule")),
             ("Uygunluk", api5l.get("is_sufficient")),
         ])
@@ -274,6 +282,8 @@ def build_module_workbook(
     if cooler:
         ws = wb.create_sheet("AirCooler")
         _write_kv(ws, "API 661 Fin-Fan Hava Soğutucu", [
+            ("Durum", "Yeterli" if cooler.get("design_ok", True) else "Başarısız: alan veya gaz ΔP koşulu sağlanmıyor"),
+            ("Bay Sayısı", cooler.get("bay_count")),
             ("Isıl Yük (kW)", cooler.get("heat_duty_kw") or cooler.get("Q_kW")),
             ("Gerekli Alan (m²)", cooler.get("required_area_m2")),
             ("Gerçek Alan (m²)", cooler.get("actual_area_m2")),
@@ -304,6 +314,8 @@ def build_module_workbook(
             ("Açıklık (%)", valve.get("opening_percent")),
             ("Choked", valve.get("is_choked")),
             ("Gürültü (dB)", valve.get("noise_db")),
+            ("Aktüatör", (valve.get("actuator") or {}).get("model")),
+            ("Varsayılan Katsayılar", ", ".join(f"{k} = {v}" for k, v in (valve.get("assumed_coefficients") or {}).items())),
             ("Uyarı", valve.get("warning")),
         ])
 
@@ -312,10 +324,22 @@ def build_module_workbook(
         ws = wb.create_sheet("Istasyon")
         sm = station_data.get("station_summary") or {}
         eq = station_data.get("equipment_sizing") or {}
+        design_pressures = (station_data.get("station_piping") or {}).get("design_pressures") or {}
+        choked_lines = ((station_data.get("station_piping") or {}).get("spec_4500_compliance") or {}).get("choked_lines")
         _write_kv(ws, "Kompresör İstasyonu Özeti", [
             ("Toplam Debi (kg/s)", sm.get("total_mass_flow_kgs")),
             ("Basınç Oranı", sm.get("pressure_ratio")),
             ("Toplam Güç (MW)", sm.get("total_power_mw")),
+            ("Güç Hesap Esası", sm.get("power_basis")),
+            ("Tasarım Sekmesi Gücü, filtre kaybı hariç (kW)", sm.get("design_basis_power_kw")),
+            ("Yakıt Çekişi / Çıkış Debisi (kg/s)", f"{sm.get('fuel_flow_kgs', '-')} / {sm.get('export_mass_flow_kgs', '-')}"),
+            *(
+                (f"{label} Tasarım Basıncı (bar a)", f"{dp.get('value_bar_a')} ({dp.get('basis')})")
+                for label, dp in (
+                    ("Emiş", design_pressures.get("suction")), ("Basma", design_pressures.get("discharge"))
+                ) if dp
+            ),
+            *([("Boğulan Boru Hatları", f"{', '.join(choked_lines)} bu debiyi taşıyamaz (boğulma)")] if choked_lines else []),
             ("Soğutucu Isıl Yükü (MWth)", sm.get("cooler_heat_duty_mw")),
             ("Boru Standardı", f"{station_data.get('station_piping', {}).get('pipe_standard')} / {station_data.get('station_piping', {}).get('psl_level')}"),
             ("Siklon / Filtre", f"{eq.get('cyclones', {}).get('configuration')} / {eq.get('cartridge_filters', {}).get('configuration')}"),
@@ -326,19 +350,21 @@ def build_module_workbook(
         lines = ((station_data.get("station_piping") or {}).get("lines") or {})
         if lines:
             ws = wb.create_sheet("BoruHatları")
-            headers = ["Hat No", "Tanım", "Debi (kg/s)", "Basınç (bar a)", "NPS", "Schedule", "t_req (mm)", "t_seçilen (mm)", "Standart t_min (mm)", "Standart", "Hız (m/s)", "EVR (%)", "ΔP/100m (bar)", "Durum"]
+            headers = ["Hat No", "Tanım", "Debi (kg/s)", "Basınç (bar a)", "Tasarım Basıncı (bar a)", "NPS", "Schedule", "t_req (mm)", "t_seçilen (mm)", "Standart t_min (mm)", "BOTAŞ Matrisi (mm)", "Standart", "Hız (m/s)", "EVR (%)", "ΔP/100m (bar)", "Durum"]
             rows = []
             for line in lines.values():
                 std = line.get("standard_recommendation") or {}
                 rows.append([
                     line.get("tag"), line.get("name"), line.get("flow_kgs"), line.get("pressure_bar"),
+                    line.get("design_pressure_bar"),
                     line.get("nominal_size_in"), line.get("schedule"), line.get("min_required_thickness_mm"),
                     line.get("wall_thickness_mm"), std.get("minimum_standard_thickness_mm"),
+                    std.get("botas_standard_thickness_mm"),
                     f"{std.get('standard', '-')} {std.get('psl_level', '')}".strip(),
                     line.get("actual_velocity_ms"), line.get("erosion_ratio_pct"),
                     line.get("pressure_drop_bar_per_100m"), line.get("velocity_status"),
                 ])
-            _write_table(ws, "15 Proses Hattı Boru Boyutlandırma", headers, rows)
+            _write_table(ws, f"{len(rows)} Proses Hattı Boru Boyutlandırma", headers, rows)
 
     # 8. Warnings (design + validation + module warnings, deduplicated)
     collected_warnings: List[str] = []
@@ -368,6 +394,8 @@ def build_module_workbook(
         if isinstance(module, dict):
             for w in (module.get("warnings") or []):
                 _add_warn(w)
+    for w in (station_data.get("warnings") or []):
+        _add_warn(w)
     if collected_warnings:
         ws = wb.create_sheet("Uyarılar")
         _write_table(

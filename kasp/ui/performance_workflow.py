@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 
-from kasp.core.performance_corrections import calculate_site_correction_factors
-from kasp.ui.design_input_binding import eos_method_from_ui_text, lhv_source_from_ui_text
+from kasp.core.performance_corrections import calculate_site_correction_factors, optional_speed_rpm
+from kasp.services.performance_service import compare_with_design, design_unit_reference
+from kasp.i18n import set_tr_text, tr
+from kasp.ui.design_input_binding import eos_method_from_ui_text, lhv_source_from_ui_text, parse_fuel_gas
 
 
 def performance_ui_float(value, default=0.0):
@@ -24,8 +26,8 @@ def performance_eff_to_decimal(value, default=0.0):
 
 
 def performance_pct_deviation(actual, expected):
-    if expected in (None, 0):
-        return 0.0
+    if actual is None or expected in (None, 0):
+        return None
     return ((actual - expected) / expected) * 100.0
 
 
@@ -79,6 +81,8 @@ def build_performance_report_inputs(ui_context, inputs, results, *, design_input
         "altitude": site_corrections.get("altitude_m", design_inputs.get("altitude", 0.0)),
         "performance_standard": site_corrections.get("standard", ui_context.get("performance_standard", "ASME PTC 10")),
         "site_correction_inputs": site_corrections,
+        "test_speed_rpm": inputs.get("test_speed_rpm"),
+        "design_speed_rpm": inputs.get("design_speed_rpm"),
     }
 
 
@@ -88,14 +92,13 @@ def build_performance_report_payload(
     *,
     design_inputs=None,
     design_results=None,
-    evaluate_status_fn=None,
 ):
     design_inputs = design_inputs or {}
     design_results = design_results or {}
 
     actual_poly_eff = performance_eff_to_decimal(raw_results.get("poly_eff", 0.0))
     actual_therm_eff = performance_eff_to_decimal(
-        raw_results.get("actual_therm_eff", raw_results.get("turb_eff", 0.0))
+        raw_results.get("actual_therm_eff", raw_results.get("turb_eff", 0.0)), None
     )
     actual_heat_rate = raw_results.get("actual_heat_rate", 0.0)
     actual_power = raw_results.get("shaft_power_kw", 0.0)
@@ -105,20 +108,17 @@ def build_performance_report_payload(
     corrected_power = raw_results.get("corrected_power_kw", actual_power)
     corrected_heat_rate = raw_results.get("corrected_heat_rate", actual_heat_rate)
 
-    design_poly_eff = performance_eff_to_decimal(
-        design_results.get(
-            "design_poly_efficiency",
-            design_inputs.get("poly_eff", raw_results.get("poly_eff", 0.0)),
-        )
-    )
-    expected_therm_eff = performance_eff_to_decimal(
-        design_inputs.get("therm_eff", raw_results.get("turb_eff", 0.0))
-    )
-    expected_heat_rate = design_results.get("heat_rate", actual_heat_rate)
-    expected_power = design_results.get("power_shaft_per_unit_kw", actual_power)
+    reference = design_unit_reference(design_results)
+    verdict = compare_with_design(raw_results, reference)
+    design_poly_eff = performance_eff_to_decimal(reference.get("poly_eff"), None)
+    expected_therm_eff = performance_eff_to_decimal(design_inputs.get("therm_eff"), None)
+    expected_heat_rate = design_results.get("heat_rate")
+    expected_power = reference.get("shaft_power_kw")
 
     test_mass_flow = performance_ui_float(report_inputs.get("flow_kgs", report_inputs.get("flow", 0.0)), 0.0)
-    fuel_flow_kgh = performance_ui_float(report_inputs.get("fuel_flow", 0.0), 0.0)
+    fuel_flow_kgh = report_inputs.get("fuel_flow", 0.0)
+    if fuel_flow_kgh is not None:  # None: not calculated, the process gas is not a fuel
+        fuel_flow_kgh = performance_ui_float(fuel_flow_kgh, 0.0)
     compression_ratio = (
         performance_ui_float(report_inputs.get("p2_pa", report_inputs.get("p_out", 0.0)), 0.0)
         / max(performance_ui_float(report_inputs.get("p1_pa", report_inputs.get("p_in", 1.0)), 1.0), 1e-9)
@@ -157,10 +157,12 @@ def build_performance_report_payload(
             "heat_rate": corrected_heat_rate,
             "correction_factors": correction_factors,
         },
+        "corrected_driver_power_kw": raw_results.get("corrected_driver_power_kw"),
+        "warnings": [*(raw_results.get("warnings") or []), *verdict["warnings"]],
+        "uncertainty": raw_results.get("uncertainty"),
+        "verdict_rows": verdict["verdict_rows"],
+        "performance_status": verdict["performance_status"],
     }
-
-    if evaluate_status_fn is not None:
-        perf_results["performance_status"] = evaluate_status_fn(perf_results)
 
     return report_inputs, perf_results
 
@@ -254,6 +256,7 @@ class PerformanceInputBinder:
 
         # bar(g)/psig donusumlerinde gercek ortam basinci kullanilir (P1-6)
         ambient_pressure_pa = ambient_pressure_kpa * 1000.0
+        fuel_gas_edit = getattr(self.window, "fuel_gas_edit", None)
         inputs = {
             "p1_pa": self.engine.convert_pressure_to_pa(
                 float(self.window.perf_p1_edit.text()), p1_unit, ambient_pressure_pa=ambient_pressure_pa
@@ -269,7 +272,8 @@ class PerformanceInputBinder:
                 gas_obj,
                 eos_method,
             ),
-            "rpm": performance_ui_float(self.window.perf_rpm_edit.text(), 0.0),
+            "test_speed_rpm": optional_speed_rpm(self.window.perf_rpm_edit.text(), "Test devri"),
+            "design_speed_rpm": optional_speed_rpm(self.window.perf_design_rpm_edit.text(), "Tasarım devri"),
             "mech_eff": float(self.window.perf_mech_eff_edit.text()),
             "driver_mode": "turb_eff" if self.window.radio_turb_eff.isChecked() else "fuel_cons",
             "driver_val": float(
@@ -278,6 +282,7 @@ class PerformanceInputBinder:
                 else self.window.perf_fuel_cons_edit.text()
             ),
             "gas_comp": gas_comp,
+            "fuel_gas_comp": parse_fuel_gas(fuel_gas_edit.text()) if fuel_gas_edit is not None else {},
             "eos_method": eos_method,
             "lhv_source": lhv_source_from_ui_text(self.window.perf_lhv_source_combo.currentText()),
             "site_correction_inputs": {
@@ -309,6 +314,7 @@ class PerformanceResultsPresenter:
 
     def clear(self):
         for attr in (
+            "perf_res_status",
             "perf_res_poly_eff",
             "perf_res_isen_eff",
             "perf_res_head",
@@ -338,7 +344,13 @@ class PerformanceResultsPresenter:
     def apply(self, results):
         results = results or {}
         fmt = self._fmt
-        self.window.perf_res_poly_eff.setText(fmt(results, "poly_eff", ".2f", "%"))
+        if hasattr(self.window, "perf_res_status"):
+            set_tr_text(self.window.perf_res_status, (results.get("performance_status") or {}).get("status", "—"))
+        poly_eff = fmt(results, "poly_eff", ".2f", "%")
+        expanded = ((results.get("uncertainty") or {}).get("polytropic_efficiency") or {}).get("expanded_uncertainty")
+        if expanded is not None:
+            poly_eff = f"{poly_eff} ± {expanded * 100.0:.1f} puan (k=2)"
+        set_tr_text(self.window.perf_res_poly_eff, poly_eff)
         self.window.perf_res_isen_eff.setText(fmt(results, "isen_eff", ".2f", "%"))
         self.window.perf_res_head.setText(fmt(results, "poly_head_kj_kg", ".1f"))
         self.window.perf_res_power_gas.setText(fmt(results, "gas_power_kw", ".0f"))
@@ -346,9 +358,16 @@ class PerformanceResultsPresenter:
             f"Motor: {fmt(results, 'motor_power_kw', '.0f')} | Saft: {fmt(results, 'shaft_power_kw', '.0f')}"
         )
         if hasattr(self.window, "perf_res_corrected"):
-            self.window.perf_res_corrected.setText(
-                f"Guc: {fmt(results, 'corrected_power_kw', '.0f')} kW | "
-                f"Isi Orani: {fmt(results, 'corrected_heat_rate', '.0f')} kJ/kWh"
+            # Ortam düzeltmesi türbin gücüne uygulanır; PTC 10 seçiliyse yalnızca kompresör mil gücü vardır
+            power_label, power_key = (
+                ("Turbin Gucu", "corrected_driver_power_kw")
+                if results.get("corrected_driver_power_kw") is not None
+                else ("Kompresor Mil Gucu", "corrected_power_kw")
+            )
+            set_tr_text(
+                self.window.perf_res_corrected,
+                f"{power_label}: {fmt(results, power_key, '.0f')} kW | "
+                f"Isi Orani: {fmt(results, 'corrected_heat_rate', '.0f')} kJ/kWh",
             )
 
         if self.window.radio_turb_eff.isChecked():
@@ -410,7 +429,6 @@ class PerformanceEvaluationController:
             raw_results,
             design_inputs=self.window.last_design_inputs,
             design_results=self.window.last_design_results_raw,
-            evaluate_status_fn=self.engine._evaluate_performance_status,
         )
 
     def _set_perf_btn_enabled(self, enabled):
@@ -491,8 +509,12 @@ class PerformanceEvaluationController:
             self.window.last_perf_inputs, self.window.last_perf_results = self.build_report_payload(
                 report_inputs, results
             )
-            self.results_presenter.apply(results)
+            status = self.window.last_perf_results["performance_status"]
+            self.results_presenter.apply({**results, "performance_status": status})
             self.window.append_log("[SUCCESS] Performans degerlendirmesi basariyla tamamlandi.")
+            self.window.append_log(f"[INFO] {tr('Performans Durumu')}: {status['status']} - {status['description']}")
+            for warning in self.window.last_perf_results["warnings"]:
+                self.window.append_log(f"[WARNING] {warning}")
         except Exception as exc:
             self._on_perf_error(str(exc))
 

@@ -1,8 +1,4 @@
-import math
-import logging
 from typing import Dict, List, Tuple
-
-logger = logging.getLogger(__name__)
 
 # API 520 Part I 10th ed. Figure 31 — Backpressure correction factor Kb for
 # balanced spring-loaded PRVs (vapors and gases). Separate curves are given
@@ -70,23 +66,35 @@ def get_backpressure_percent(back_pressure_psia, set_pressure_psig, atm_psia=14.
     return (bp_gauge / set_pressure_psig) * 100.0
 
 
-def check_backpressure_limit(bp_pct, valve_type="conventional"):
-    """
-    Check whether the back pressure is within the recommended operating
-    limit for the valve type (API 520 Part I 5.3.3.2).
-
-    Returns (passes: bool, message: str).
-    """
+def backpressure_warnings(bp_pct, valve_type="conventional", overpressure_pct=10.0):
+    """Screening warnings for a total back pressure given in % of the set (gauge) pressure."""
+    if valve_type == "conventional" and bp_pct > 10.0:
+        return [
+            f"Toplam karşı basınç ayar basıncının %{bp_pct:.1f}'i; konvansiyonel vana için %10 ön kontrol "
+            "sınırının üzerinde. Oluşan (built-up) karşı basınçsa vana kararsız çalışabilir ve kapasite düşer; "
+            "sabit (superimposed) karşı basınçsa açma basıncını yükseltir. İkisi de bu hesapta yok; "
+            "balanslı körüklü veya pilot vana değerlendirin ve üreticiyle doğrulayın."
+        ]
     if valve_type == "balanced_bellows":
+        warnings = []
         if bp_pct > 50.0:
-            return (False, f"Back pressure {bp_pct:.1f}% exceeds the 50% limit for balanced bellows valves (API 520 Part I 5.3.3.2.3). Consult the manufacturer.")
-    elif valve_type == "conventional":
-        if bp_pct > 50.0:
-            return (False, f"Back pressure {bp_pct:.1f}% exceeds the ~50% limit for conventional valves — flow becomes subcritical; consult the manufacturer (API 520 Part I 5.3.3.2.4).")
-    elif valve_type == "pilot":
-        if bp_pct > 50.0:
-            return (True, f"Back pressure {bp_pct:.1f}% is high for a pilot-operated valve — verify the pilot and outlet piping with the manufacturer (API 520 Part I 5.3.4.3).")
-    return (True, "")
+            warnings.append(
+                f"Toplam karşı basınç ayar basıncının %{bp_pct:.1f}'i; balanslı körüklü vana için %50 ön kontrol "
+                "sınırının üzerinde. Kb/Kw eğrisi %50'de bittiği için uç değerde tutuldu, gereken alan daha "
+                "büyük olabilir. Üreticiyle doğrulayın."
+            )
+        if overpressure_pct > 21.5 and bp_pct > 30.0:
+            warnings.append(
+                f"Kb eğrisi en fazla %21 aşırı basınç için var; %{overpressure_pct:.0f} için %21 eğrisi "
+                "kullanıldı. Üreticiyle doğrulayın."
+            )
+        return warnings
+    if valve_type == "pilot" and bp_pct > 50.0:
+        return [
+            f"Toplam karşı basınç ayar basıncının %{bp_pct:.1f}'i; pilot vana ve çıkış borusu için "
+            "üreticiyle doğrulayın (ön kontrol)."
+        ]
+    return []
 
 
 def interpolate_kb(bp_pct: float, curve: Dict[float, float]) -> float:
@@ -155,27 +163,10 @@ def get_kb(
     bp_pct = get_backpressure_percent(back_pressure_psia, set_pressure_psig, atm_psia)
 
     if valve_type in ("conventional", "pilot"):
-        if valve_type == "conventional" and bp_pct > 50.0:
-            logger.warning(
-                "Conventional valve back pressure %.1f%% exceeds the ~50%% limit of set pressure.",
-                bp_pct,
-            )
         return 1.0
 
-    curve, basis = select_kb_curve(overpressure_pct)
-    if overpressure_pct > 21.5:
-        logger.warning(
-            "Backpressure correction for %.1f%% overpressure is outside Figure 31 "
-            "(10/16/21%%); the 21%% curve (Kb = 1.0) is used only up to 50%% — "
-            "consult the manufacturer.",
-            overpressure_pct,
-        )
-    if bp_pct > 50.0:
-        logger.warning(
-            "Balanced bellows back pressure %.1f%% is above the Figure 31 range (50%%). "
-            "Kb is clamped to the curve endpoint — consult the manufacturer.",
-            bp_pct,
-        )
+    # Above 50 % the curve endpoint is used; backpressure_warnings() tells the user.
+    curve, _ = select_kb_curve(overpressure_pct)
     return interpolate_kb(bp_pct, curve)
 
 

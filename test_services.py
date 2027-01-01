@@ -173,4 +173,5 @@ def test_performance_service():
     for row in perf_res["comparison"]:
         assert "name" in row and "test_val" in row and "design_val" in row
         assert "dev_pct" in row and "tol_crit" in row
-        assert row["status"] in {"OK", "WARNING", "CRITICAL"}
+        assert row["status"] == "INFO"
+    assert perf_res["performance_status"]["status"] == "REFERANS YOK"

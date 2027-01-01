@@ -671,6 +671,10 @@ def build_calculation_group(window, left_layout, *, coolprop_loaded, thermo_load
     thermo_layout.addRow("", window.eos_recommendation_badge)
     thermo_layout.addRow("Kök Çözücü Algoritması:", window.solver_method_combo)
     thermo_layout.addRow("LHV/HHV Kaynağı:", window.lhv_source_combo)
+    window.fuel_gas_edit = QLineEdit()
+    window.fuel_gas_edit.setPlaceholderText("Boş: proses gazı (örn. METHANE 95; ETHANE 5)")
+    window.fuel_gas_edit.setToolTip("Türbin yakıtı proses gazından farklıysa bileşimini mol % olarak girin.")
+    thermo_layout.addRow("Yakıt Gazı (mol %):", window.fuel_gas_edit)
     thermo_group.setLayout(thermo_layout)
     left_layout.addWidget(thermo_group)
 
@@ -746,9 +750,9 @@ def build_calculation_group(window, left_layout, *, coolprop_loaded, thermo_load
 
     window.consistency_check = QCheckBox("Tutarlılık İterasyonu Kullan")
     window.consistency_check.setToolTip(
-        "Girdi politropik verim ile hesaplanan verim eşitlenene kadar iterasyon yapar.\n\n"
+        "Yöntemin geri hesapladığı politropik verim, girilen hedef verime eşit olana kadar çözer.\n\n"
         "KAPALI (Hızlı): Tek geçiş, hızlı hesaplama\n"
-        "AÇIK (Tutarlı): İteratif, yavaş ama termodinamik olarak tutarlı"
+        "AÇIK (Tutarlı): Birkaç geçiş; sonuç hedef verimi sağlar"
     )
     sizing_layout.addRow(window.consistency_check)
 
@@ -772,7 +776,7 @@ def build_calculation_group(window, left_layout, *, coolprop_loaded, thermo_load
     window.consistency_tolerance.setValue(0.1)
     window.consistency_tolerance.setDecimals(2)
     window.consistency_tolerance.setEnabled(False)
-    window.consistency_tolerance.setToolTip("Yakınsama toleransı: |η_calc - η_used| < tol")
+    window.consistency_tolerance.setToolTip("Yakınsama toleransı: |η_hesaplanan - η_hedef| < tolerans")
     iter_layout.addWidget(window.consistency_tolerance, 0, 3)
 
     sizing_layout.addRow(iter_container)
@@ -897,7 +901,7 @@ def wire_help_guidance(window):
         },
         "consistency_check": {
             "title": "Tutarlılık İterasyonu",
-            "desc": "Hesaplanan politropik verim ile kullanılan verim eşitlenene kadar iterasyon yapar. Termodinamik kararlılık için şiddetle tavsiye edilir."
+            "desc": "Yöntemin geri hesapladığı politropik verim, girilen hedef verime eşit olana kadar yönteme verilen verimi çözer. Hedef ve ulaşılan verim uyarılarda gösterilir."
         }
     }
     

@@ -47,6 +47,10 @@ except Exception as _ccp_err:  # noqa: BLE001 - eksik veri dosyası vb. tüm hat
 
 logger = logging.getLogger(__name__)
 
+# chemicals, tablolarını ilk kullanımda yükler ve daha bitmeden "yüklendi" der; aynı anda gelen ikinci
+# iş parçacığı NameError alır ve EOS değişirdi. Kilit bütün motorlar için ortaktır.
+THERMO_DATA_LOCK = threading.Lock()
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PR/SRK ikili etkileşim katsayıları (kij) — literatür derlemesi.
@@ -84,6 +88,9 @@ _PR_SRK_KIJ = {
     ("WATER", "CARBONDIOXIDE"): 0.120,
     ("WATER", "HYDROGENSULFIDE"): 0.100,
 }
+_PR_SRK_KIJ = {tuple(sorted(pair)): value for pair, value in _PR_SRK_KIJ.items()}
+# Kullanıcının kij değerlerini hesaba katan EOS'lar
+KIJ_EOS = ("pr", "srk", "ccp")
 # Yüksek sapma riskli bileşenler (kij ve polarite duyarlılığı)
 _HIGH_ERROR_COMPONENTS = {"CARBONDIOXIDE", "HYDROGENSULFIDE", "HYDROGEN", "WATER", "H2S", "CO2"}
 
@@ -140,15 +147,23 @@ def _build_kij_matrix(ids, custom_kij=None) -> list[list[float]] | None:
                 any_nonzero_or_override = True
                 continue
             kij = _PR_SRK_KIJ.get(key)
-            if kij is None:
-                # Alt/çapraz anahtar (ör. H2S/CO2 alias) denemesi
-                kij = _PR_SRK_KIJ.get((normalized[i], normalized[j]))
-            if kij is None:
-                kij = _PR_SRK_KIJ.get((normalized[j], normalized[i]))
             if kij is not None:
                 matrix[i][j] = matrix[j][i] = float(kij)
                 any_nonzero_or_override = True
     return matrix if any_nonzero_or_override else None
+
+
+def ignored_kij_warning(custom_kij, gas_comp, eos_names) -> str | None:
+    """Kullanıcının bu gaza ait kij değerlerini hesaba katmayan EOS'lar için uyarı metni."""
+    gases = {_NORM_ALIASES.get(_KEY(gas), _KEY(gas)) for gas, share in gas_comp.items() if share > 0}
+    pairs = ["-".join(pair) for pair in _parse_custom_kij_overrides(custom_kij) if gases.issuperset(pair)]
+    ignoring = sorted(set(eos_names) - set(KIJ_EOS))
+    if not pairs or not ignoring:
+        return None
+    return (
+        f"Girilen k_ij değerleri ({', '.join(pairs)}) {', '.join(ignoring)} hesabında kullanılmadı; "
+        "yalnızca PR, SRK ve CCP bu değerleri kullanır."
+    )
 
 
 def _check_missing_kij_pairs(ids, kijs) -> list[str]:
@@ -216,6 +231,9 @@ class ThermodynamicSolver:
         if isinstance(gas_obj, dict):
             ids = gas_obj.get("ids", gas_obj.get("IDs", []))
             fractions = gas_obj.get("mol_fractions", gas_obj.get("zs", []))
+            if not ids:
+                # NeqSim payload: plain {component: fraction} dict
+                return hash(tuple(sorted((str(k), str(v)) for k, v in gas_obj.items())))
             components_tuple = tuple(sorted(zip(ids, fractions)))
             custom_kij = gas_obj.get("custom_kij")
             if custom_kij and isinstance(custom_kij, dict):
@@ -380,7 +398,7 @@ class ThermodynamicSolver:
         Tüm EOS motorları için tutarlı faz çıktısı üretir.
         - Fallback işaretçileri ('ideal_fallback', 'z_factor_fallback', 'ideal') korunur.
         - İki faz ('twophase' / 'two-phase') korunur.
-        - Gaz rejimi (ρ < 100 kg/m³ veya Z > 0.7) -> 'gas'
+        - Gaz rejimi (ρ < 100 kg/m³ veya Z > 0.7 ve ρ < 400 kg/m³) -> 'gas'
           (CoolProp HEOS çok-bileşenli karışımlarda faz dışı varsayılan 0='liquid' dönebildiğinden
           gaz fiziği EOS ham faz etiketini ezer.)
         - Yüksek yoğunluklu bölgede raw_phase == 'supercritical' veya 0.3 < Z ≤ 0.7 -> 'supercritical'
@@ -391,7 +409,8 @@ class ThermodynamicSolver:
         if raw_phase in ("twophase", "two-phase"):
             return "two-phase"
 
-        if density < 100.0 or Z > 0.7:
+        # Çok yüksek basınçta sıkışmış sıvının da Z değeri 0.7'yi aşar; onu yoğunluğu ele verir.
+        if density < 100.0 or (Z > 0.7 and density < 400.0):
             return "gas"
         if raw_phase == "supercritical" or Z > 0.3:
             return "supercritical"
@@ -798,8 +817,8 @@ class ThermodynamicSolver:
         pkg_key = tuple(ids)
         with self._as_lock:
             if pkg_key not in self._package_cache:
-                constants, properties = ChemicalConstantsPackage.from_IDs(ids)
-                self._package_cache[pkg_key] = (constants, properties)
+                with THERMO_DATA_LOCK:
+                    self._package_cache[pkg_key] = ChemicalConstantsPackage.from_IDs(ids)
             return self._package_cache[pkg_key]
 
     def _get_coolprop_abstract_state(self, mixture_string: str):
@@ -891,12 +910,22 @@ class ThermodynamicSolver:
 
         H = S = Z = D = a = Cp = Cv = MW_kg_mol = mu_val = None
         phase_str = None
+        gas_phase_imposed = False
 
         if is_native_coolprop:
             AS = self._get_coolprop_abstract_state(mixture_string)
             if AS is not None:
                 try:
-                    AS.update(CP.PT_INPUTS, float(P_pa), float(T_k))
+                    try:
+                        AS.update(CP.PT_INPUTS, float(P_pa), float(T_k))
+                    except ValueError as exc:
+                        # Both texts mean the phase search found no usable density (common with H2)
+                        no_density = any(m in str(exc) for m in ("No density solutions", "One stationary point"))
+                        if not no_density or not self._is_clearly_gas(mixture_string, P_pa, T_k):
+                            raise
+                        AS.specify_phase(CP.iphase_gas)
+                        gas_phase_imposed = True
+                        AS.update(CP.PT_INPUTS, float(P_pa), float(T_k))
                     H = float(AS.hmass())
                     S = float(AS.smass())
                     D = float(AS.rhomass())
@@ -918,6 +947,9 @@ class ThermodynamicSolver:
                 except Exception as exc:
                     logger.debug("AbstractState fast path failed for %s: %s", mixture_string, exc)
                     H = None
+                finally:
+                    if gas_phase_imposed:
+                        AS.unspecify_phase()
 
         if H is None:
             H = CP.PropsSI('Hmass', 'P', P_pa, 'T', T_k, mixture_string)
@@ -963,8 +995,43 @@ class ThermodynamicSolver:
         # çıktısı Cp/Cv ile aynı olabildiğinden gerçek k_s ayrıca saklanır.
         state.raw_props["isentropic_exponent"] = (a * a * D / P_pa) if a and D and P_pa > 0 else 0.0
         state.raw_props["cp_cv_ratio"] = k
+        if gas_phase_imposed and phase_str == "gas":
+            state.raw_props["gas_phase_imposed"] = True
         return state
-        
+
+    def _is_clearly_gas(self, mixture_string: str, P_pa: float, T_k: float) -> bool:
+        """PR kararlılık testi bu noktada ve 10 K altında tek gaz fazı veriyorsa True.
+
+        10 K payı PR çiğ noktası hatası içindir; pay içindeki noktalar yedek EOS'a gider ve raporlanır.
+        """
+        from kasp.core.vle import perform_vle_flash
+
+        composition = self._parse_composition_from_gas_obj(mixture_string)
+        for margin_k in (0.0, 10.0):
+            flash = perform_vle_flash(P_pa, T_k - margin_k, composition, use_eos_fugacity=True)
+            if flash["k_value_method"] != "pr_fugacity" or flash["is_two_phase"]:
+                return False
+        return True
+
+    def _ideal_gas_integrals(self, ids, zs, properties, T_k: float) -> tuple[float, float]:
+        """298.15 K'den T_k'ye ∫Cp dT (J/mol) ve ∫Cp/T dT (J/mol/K); bileşen integralleri önbelleğe alınır."""
+        T_ref = 298.15
+        T_rounded = round(float(T_k), 5)
+        h_molar = s_molar = 0.0
+        with self._cache_lock:
+            if len(self._h_int_cache) >= 2 * self._max_cache_size:
+                self._h_int_cache.clear()
+            for i in range(len(zs)):
+                h_key = (ids[i], T_ref, T_rounded)
+                s_key = (ids[i], T_ref, T_rounded, 'S')
+                if h_key not in self._h_int_cache:
+                    self._h_int_cache[h_key] = properties.HeatCapacityGases[i].T_dependent_property_integral(T_ref, T_k)
+                if s_key not in self._h_int_cache:
+                    self._h_int_cache[s_key] = properties.HeatCapacityGases[i].T_dependent_property_integral_over_T(T_ref, T_k)
+                h_molar += zs[i] * self._h_int_cache[h_key]
+                s_molar += zs[i] * self._h_int_cache[s_key]
+        return h_molar, s_molar
+
     def _solve_thermo_eos(self, P_pa: float, T_k: float, gas_data: dict, eos_method: str) -> ThermodynamicState:
         """Thermo PR/SRK modülünü kullanarak özellikleri çözer."""
         if not THERMO_LOADED:
@@ -1079,22 +1146,8 @@ class ThermodynamicSolver:
         k = Cp_real / Cv_real if Cv_real > 0 else 1.4
         
         # Enthalpy & Entropy (cached integrals for performance)
-        T_ref = 298.15
-        T_rounded = round(float(T_k), 5)
-        H_ig_molar = 0.0
-        S_ig_molar = 0.0
-        log_p_ref = math.log(P_pa / 101325.0)
-        with self._cache_lock:
-            for i in range(len(zs)):
-                h_key = (ids[i], T_ref, T_rounded)
-                s_key = (ids[i], T_ref, T_rounded, 'S')
-                if h_key not in self._h_int_cache:
-                    self._h_int_cache[h_key] = properties.HeatCapacityGases[i].T_dependent_property_integral(T_ref, T_k)
-                if s_key not in self._h_int_cache:
-                    self._h_int_cache[s_key] = properties.HeatCapacityGases[i].T_dependent_property_integral_over_T(T_ref, T_k)
-                H_ig_molar += zs[i] * self._h_int_cache[h_key]
-                S_ig_molar += zs[i] * self._h_int_cache[s_key]
-        S_ig_molar -= 8.314462 * log_p_ref
+        H_ig_molar, S_ig_molar = self._ideal_gas_integrals(ids, zs, properties, T_k)
+        S_ig_molar -= 8.314462 * math.log(P_pa / 101325.0)
         
         H = (H_ig_molar + h_dep) / molar_mass
         S = (S_ig_molar + s_dep) / molar_mass
@@ -1215,11 +1268,19 @@ class ThermodynamicSolver:
             aga8_warnings.append(msg)
 
         # GERG-2008 pyaga8 API'sinde calc_density(verbose) imzası kullanılır.
-        if method == 'gerg2008':
-            engine.calc_density(0)
-        else:
-            engine.calc_density()
-        engine.calc_properties()
+        try:
+            if method == 'gerg2008':
+                engine.calc_density(0)
+            else:
+                engine.calc_density()
+            engine.calc_properties()
+        except BaseException as exc:
+            # pyaga8 0.1 panics with a BaseException that no fallback would see; 0.2 raises RuntimeError.
+            if not isinstance(exc, RuntimeError) and type(exc).__name__ != "PanicException":
+                raise
+            raise ValueError(
+                f"{method_label} bu noktada çözüm bulamadı: P={P_pa / 1e5:.2f} bar, T={T_k - 273.15:.1f} °C."
+            ) from exc
 
         # Değerlerin okunması
         Z = engine.z
@@ -1315,7 +1376,10 @@ class ThermodynamicSolver:
         tp_ids = []
         for component_id in ids:
             canonical = reverse_map.get(str(component_id).lower(), str(component_id).upper())
-            tp_id = THERMOPACK_MAPPING.get(canonical, canonical)
+            tp_id = THERMOPACK_MAPPING.get(canonical)
+            if tp_id is None:
+                # An unknown component makes thermopack's Fortran code stop the whole process.
+                raise ValueError(f"thermopack '{component_id}' bileşenini desteklemez.")
             tp_ids.append(tp_id)
             
         with self._as_lock:
@@ -1420,6 +1484,7 @@ class ThermodynamicSolver:
         reverse_map = GasMixtureBuilder.REVERSE_THERMO_ID_MAP
         
         fluid = {}
+        canonicals = []
         for c_id, fraction in zip(ids, zs):
             if fraction <= 1e-6:
                 continue
@@ -1427,6 +1492,8 @@ class ThermodynamicSolver:
             ccp_name = CCP_MAPPING.get(canonical, canonical)
             fluid[ccp_name] = fraction
             
+            canonicals.append(canonical)
+
         # Normalize fluid sum to 1.0
         total = sum(fluid.values())
         if total > 0:
@@ -1438,6 +1505,13 @@ class ThermodynamicSolver:
             T=Q_(T_k, 'K'),
             EOS='PR'
         )
+        # ccp'nin PR modeli kij = 0 ile başlar; ortak tablo ve kullanıcı değerleri burada verilir.
+        kijs = _build_kij_matrix(canonicals, custom_kij=gas_data.get("custom_kij"))
+        if kijs is not None:
+            for i in range(len(canonicals)):
+                for j in range(i + 1, len(canonicals)):
+                    state_ccp.set_binary_interaction_double(i, j, "kij", kijs[i][j])
+            state_ccp.update(p=Q_(P_pa, 'Pa'), T=Q_(T_k, 'K'))
         
         H = state_ccp.h().to('J/kg').magnitude
         S = state_ccp.s().to('J/kg/K').magnitude
@@ -1455,11 +1529,8 @@ class ThermodynamicSolver:
         if Z < 0.3:
             phase_str = 'liquid'
             
-        try:
-            speed_of_sound = float(state_ccp.speed_of_sound().to('m/s').magnitude)
-        except Exception:
-            speed_of_sound = self._speed_of_sound(k, P_pa, density)
-        
+        speed_of_sound = float(state_ccp.speed_sound().to('m/s').magnitude)
+
         mu_est = self._estimate_real_gas_viscosity(T_k, density, MW_g_mol, ids=ids, zs=zs)
         return self._build_state(
             P_pa=P_pa,
@@ -1478,8 +1549,8 @@ class ThermodynamicSolver:
             speed_of_sound=speed_of_sound
         )
 
-    def _solve_fallback(self, P_pa: float, T_k: float, gas_obj, eos: str) -> ThermodynamicState:
-        """Kütüphane başarısız olduğunda PR/SRK denenir, sonra ideal gaz yaklaşımı."""
+    def _solve_fallback(self, P_pa: float, T_k: float, gas_obj, eos: str, retry_eos: bool = True) -> ThermodynamicState:
+        """Kütüphane başarısız olduğunda GERG-2008, PR, SRK denenir (retry_eos), sonra ideal gaz yaklaşımı."""
         orig_p_pa = float(P_pa) if P_pa is not None else 0.0
         orig_t_k = float(T_k) if T_k is not None else 0.0
         unphysical_pt = (
@@ -1489,13 +1560,13 @@ class ThermodynamicSolver:
             or not math.isfinite(orig_t_k)
         )
 
-        # Önce PR ve SRK ile tekrar dene (fallback zincirinde, aynı eos hariç)
-        if not unphysical_pt:
+        # Önce GERG-2008, PR ve SRK ile tekrar dene (aynı eos hariç)
+        if retry_eos and not unphysical_pt:
             thermo_gas_data = self._coerce_thermo_gas_data(gas_obj)
             if thermo_gas_data is not None:
-                for fallback_eos in (m for m in ('pr', 'srk') if m != eos):
+                for fallback_eos in (m for m in ('gerg2008', 'pr', 'srk') if m != eos):
                     try:
-                        state = self._solve_thermo_eos(P_pa, T_k, thermo_gas_data, fallback_eos)
+                        state = self._dispatch(P_pa, T_k, thermo_gas_data, fallback_eos)
                         state.raw_props['fallback'] = True
                         state.raw_props['fallback_layer'] = 'eos'
                         state.raw_props['fallback_from'] = eos
@@ -1525,7 +1596,11 @@ class ThermodynamicSolver:
             zs = gas_obj.get("mol_fractions", gas_obj.get("zs", []))
 
         # 2. Dinamik Ideal Cp Hesaplama
+        T_ref = 298.15
         Cp_ideal = 1000.0 # Güvenli taban
+        H_ideal = S_ideal = None  # ∫Cp dT ve ∫Cp/T dT, J/kg ve J/(kg·K)
+        # B ve C yolları: Cp = cp_a + cp_b * T, J/(kg·K)
+        cp_a = cp_b = None
         
         # A) Thermo kütüphanesi kuruluysa ve bileşenler çözülebildiyse tam polynomial Cp
         if THERMO_LOADED and ids and zs and len(ids) == len(zs):
@@ -1535,7 +1610,8 @@ class ThermodynamicSolver:
                 Cp_ig_molar = sum(
                     zs[i] * properties.HeatCapacityGases[i](T_k) for i in range(len(zs))
                 )
-                Cp_ideal = Cp_ig_molar / M_kg_mol
+                h_molar, s_molar = self._ideal_gas_integrals(ids, zs, properties, T_k)
+                Cp_ideal, H_ideal, S_ideal = Cp_ig_molar / M_kg_mol, h_molar / M_kg_mol, s_molar / M_kg_mol
             except Exception as e:
                 logger.debug("Thermo Cp calculation failed: %s", e)
                 
@@ -1561,14 +1637,20 @@ class ThermodynamicSolver:
                     for i in range(len(zs))
                 )
                 # 298.15K'den uzaklaştıkça ideal Cp artış faktörü
-                temp_factor = 1.0 + 0.001 * (T_k - 298.15)
-                Cp_ideal = (cp_molar_mix * temp_factor) / M_kg_mol
+                cp_b = 0.001 * cp_molar_mix / M_kg_mol
+                cp_a = cp_molar_mix / M_kg_mol - cp_b * T_ref
+                Cp_ideal = cp_a + cp_b * T_k
             except Exception as e:
                 logger.debug("Standard Cp calculation failed: %s", e)
 
         # C) Eğer her şey başarısız olursa eski doğrusal formül
         if Cp_ideal == 1000.0 or Cp_ideal <= 0:
-            Cp_ideal = max(200.0, 1000 + 0.1 * (T_k - 273.15))
+            cp_a, cp_b = 1000 - 0.1 * 273.15, 0.1
+            Cp_ideal, H_ideal = cp_a + cp_b * T_k, None
+
+        if H_ideal is None:
+            H_ideal = cp_a * (T_k - T_ref) + 0.5 * cp_b * (T_k**2 - T_ref**2)
+            S_ideal = cp_a * math.log(T_k / T_ref) + cp_b * (T_k - T_ref)
         
         Cv_ideal = Cp_ideal - R_specific
         k_ideal = Cp_ideal / Cv_ideal if Cv_ideal > 0 else 1.4
@@ -1598,10 +1680,8 @@ class ThermodynamicSolver:
             Z_ideal = max(0.5, min(1.5, 1.0 - 0.1 * (P_pa / (STD_PRESS_PA * 10))))
         rho_ideal = P_pa / (R_specific * T_k * Z_ideal) if T_k > 0 and R_specific > 0 else 1.0
         
-        H_ideal = Cp_ideal * (T_k - 298.15)
-        # S referansı da H ile aynı olmalı (T_ref=298.15 K, P_ref=STD_PRESS_PA → S=0).
-        # Önceki log(T/273.15) paydası PR yoluyla ~Cp·ln(298.15/273.15)≈90 J/kgK süreksizlik yaratıyordu.
-        S_ideal = Cp_ideal * math.log(T_k / 298.15) - R_specific * math.log(P_pa / STD_PRESS_PA) if T_k > 0 else 0
+        # S referansı da H ile aynıdır (T_ref=298.15 K, P_ref=STD_PRESS_PA → S=0).
+        S_ideal -= R_specific * math.log(P_pa / STD_PRESS_PA)
         
         mu_fb = self._estimate_real_gas_viscosity(
             T_k, max(0.1, rho_ideal), M_kg_mol * 1000.0, ids=ids, zs=zs
@@ -1967,6 +2047,9 @@ class ThermodynamicSolver:
         else:
             neqsim_comp = GasMixtureBuilder.build_neqsim_input(gas_data)
 
+        if neqsim_comp.get("neon"):
+            raise RuntimeError("NeqSim veritabanında neon için ideal gaz ısı kapasitesi yok (sıfır); başka bir EOS kullanın.")
+
         # EOS seçimi: varsayılan SRK-CPA (polar bileşenler için), PR/SRK opsiyonel
         eos_class = self._neqsim_SystemSrkCPA
 
@@ -1981,14 +2064,15 @@ class ThermodynamicSolver:
         except Exception as e:
             logger.warning("NeqSim setMixingRule(2) başarısız; varsayılan mixing rule ile devam: %s", e)
         system.init(0)
+        import jpype as _jp
+        # A failed flash is raised: the EOS chain then moves on and reports it
+        _jp.JClass("neqsim.thermodynamicoperations.ThermodynamicOperations")(system).TPflash()
+        # Until level 3, NeqSim returns Cp, Cv, H and S without their real-gas part (Cp 6 % low at 40 bar)
+        system.init(3)
         try:
-            import jpype as _jp
-            ThermodynamicOperations = _jp.JClass("neqsim.thermodynamicoperations.ThermodynamicOperations")
-            ThermodynamicOperations(system).TPflash()
             system.initPhysicalProperties()
         except Exception as e:
-            logger.debug("NeqSim TPflash/initPhysicalProperties fallback to init(1): %s", e)
-            system.init(1)
+            logger.debug("NeqSim initPhysicalProperties failed: %s", e)
 
         # Yakınsama kontrolü — yakınsamadıysa sonuç güvenilmez, açıkça uyar
         neqsim_solved = True
@@ -2038,9 +2122,9 @@ class ThermodynamicSolver:
         MW = molar_mass * 1000.0  # g/mol
         k = Cp / Cv if Cv > 0 else 1.4
         try:
-            speed_of_sound = float(phase.getSpeedOfSound())
+            speed_of_sound = float(phase.getSoundSpeed())
         except Exception as e:
-            logger.debug("NeqSim speedOfSound fallback: %s", e)
+            logger.warning("NeqSim speed of sound fallback: %s", e)
             speed_of_sound = self._speed_of_sound(k, P_pa, max(density, 0.1))
         try:
             mu_val = float(phase.getViscosity())

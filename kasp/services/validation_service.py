@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 from typing import Dict, Any, List, Tuple
 
+from kasp.core.constants import SUPPORTED_GASES, normalize_component
+from kasp.core.contracts import design_range_errors
 from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.units import UnitSystem
 from kasp.core.exceptions import UnitConversionError
@@ -157,6 +159,36 @@ def validate_pressure_ratio(
         return False, 0.0, f"Basınç oranı hesaplanamadı: {e}", "error"
 
 
+def gas_composition_errors(gas_comp: Any) -> List[str]:
+    """Return error messages for an empty, non-numeric, negative or unknown gas composition."""
+    if not isinstance(gas_comp, dict) or not gas_comp:
+        return ["En az bir gaz bileşeni girilmelidir."]
+    messages = []
+    total = 0.0
+    for name, raw in gas_comp.items():
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = math.nan
+        if not math.isfinite(value):
+            messages.append(f"Gaz bileşeni oranı sayı olmalıdır: {name}.")
+        elif value < 0:
+            messages.append(f"Gaz bileşeni oranı negatif olamaz: {name} = {value:g}.")
+        else:
+            total += value
+        if normalize_component(str(name)) not in SUPPORTED_GASES:
+            messages.append(f"Desteklenmeyen gaz bileşeni: {name}.")
+    if not messages and total <= 0:
+        messages.append("En az bir gaz bileşeni girilmelidir.")
+    return messages
+
+
+def fuel_gas_errors(inputs: Dict[str, Any]) -> List[str]:
+    """Errors of the optional turbine fuel composition; empty means the process gas is the fuel."""
+    fuel = inputs.get("fuel_gas_comp")
+    return [f"Yakıt gazı: {message}" for message in gas_composition_errors(fuel)] if fuel else []
+
+
 def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
     """
     Comprehensive validation of all design inputs dictionary.
@@ -203,8 +235,11 @@ def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
     elif sev_f == "warning":
         warnings.append({"field": "flow", "message": msg_f})
 
-    num_stages = int(inputs.get("num_stages", 1))
-    if num_stages < 1 or num_stages > 20:
+    raw_stages = float(inputs.get("num_stages", 1))
+    num_stages = int(raw_stages)
+    if num_stages != raw_stages:
+        errors.append({"field": "num_stages", "message": tr("Kademe sayısı tam sayı olmalıdır.")})
+    elif num_stages < 1 or num_stages > 20:
         errors.append({"field": "num_stages", "message": "Kademe sayısı 1 ile 20 arasında olmalıdır."})
 
     # PR check if p1 and p2 are valid
@@ -219,11 +254,14 @@ def validate_design_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
         elif sev_pr == "warning":
             warnings.append({"field": "num_stages", "message": msg_pr})
 
+    errors.extend({**error, "message": tr(error["message"])} for error in design_range_errors(inputs))
+
     # Gas composition validation
     gas_comp = inputs.get("gas_comp") or {}
-    if not gas_comp or sum(float(v) for v in gas_comp.values()) <= 0:
-        errors.append({"field": "gas_comp", "message": "En az bir gaz bileşeni girilmelidir."})
-    else:
+    gas_errors = gas_composition_errors(gas_comp)
+    errors.extend({"field": "gas_comp", "message": message} for message in gas_errors)
+    errors.extend({"field": "fuel_gas_comp", "message": message} for message in fuel_gas_errors(inputs))
+    if not gas_errors:
         total = sum(float(v) for v in gas_comp.values())
         if abs(total - 100.0) >= 1.0:
             warnings.append({"field": "gas_comp", "message": f"Gaz bileşimi toplamı %{total:.2f}; %100'e normalize edilecek."})

@@ -22,7 +22,7 @@ def get_basic_result_definitions():
 
 
 def get_turbine_table_headers():
-    return ["Sıra", "Türbin", "Güç (kW)", "Isı Oranı", "Verimlilik", "Surge Margin", "Seçim Puanı", "Öneri"]
+    return ["Sıra", "Türbin", "Güç (kW)", "Isı Oranı", "Verimlilik", "Seçim Puanı", "Öneri"]
 
 
 def get_detailed_analysis_tab_titles():
@@ -73,6 +73,17 @@ def build_basic_results_tab(window):
     window.fallback_info_group.setLayout(fallback_info_layout)
     window.fallback_info_group.setVisible(False)
     layout.addWidget(window.fallback_info_group)
+
+    window.warnings_info_group = QGroupBox("⚠️ Hesaplama Uyarıları")
+    warnings_info_layout = QVBoxLayout()
+    window.warnings_info_label = QLabel("")
+    window.warnings_info_label.setTextFormat(Qt.PlainText)
+    window.warnings_info_label.setWordWrap(True)
+    window.warnings_info_label.setObjectName("warnings_info_label")
+    warnings_info_layout.addWidget(window.warnings_info_label)
+    window.warnings_info_group.setLayout(warnings_info_layout)
+    window.warnings_info_group.setVisible(False)
+    layout.addWidget(window.warnings_info_group)
 
     results_group = QGroupBox("🎯 Hesaplama Sonuçları")
     results_layout = QGridLayout()
@@ -133,7 +144,7 @@ def build_turbine_selection_tab(window):
     layout = QVBoxLayout(window.turbine_selection_tab)
 
     window.turbine_table = QTableWidget()
-    window.turbine_table.setColumnCount(8)
+    window.turbine_table.setColumnCount(7)
     window.turbine_table.setHorizontalHeaderLabels(get_turbine_table_headers())
     header = window.turbine_table.horizontalHeader()
     header.setSectionResizeMode(1, QHeaderView.Stretch)

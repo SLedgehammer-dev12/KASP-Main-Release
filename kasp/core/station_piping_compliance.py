@@ -12,9 +12,9 @@ import math
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kasp.core.pipe_sizing import (
-    PIPE_MATERIALS,
     churchill_friction_factor,
     lee_gonzalez_eakin_viscosity,
+    resolve_pipe_material,
 )
 
 GAS_CONSTANT_R = 8.314462
@@ -34,6 +34,7 @@ def _estimate_z_papay(p_bar: float, t_c: float, gas_mw: float) -> float:
 
 # Spec 4-NGTL 0-CS-M-002-4500 §5.1 Limits
 SPEC_4500_REF = "4-NGTL 0-CS-M-002-4500 §5.1"
+CHOKED_LINE_TEXT = "bu debiyi taşıyamaz (boğulma)"
 SPEC_MAX_SUCTION_DP_BAR = 1.0
 SPEC_MAX_DISCHARGE_DP_BAR = 0.5
 SPEC_MAX_VELOCITY_MS = 20.0
@@ -87,7 +88,7 @@ def compute_empirical_dp_crosscheck(
 
     def _dp_from_f(f_darcy: float) -> float:
         delta_p2 = max(0.0, f_darcy * geom_factor)
-        p2_sq = max(STD_PRESS_PA ** 2, (p1_pa ** 2) - delta_p2)
+        p2_sq = max(min(STD_PRESS_PA, 0.5 * p1_pa) ** 2, (p1_pa ** 2) - delta_p2)
         p2_pa = math.sqrt(p2_sq)
         return round(max(0.0, (p1_pa - p2_pa) / 1e5), 4)
 
@@ -135,8 +136,8 @@ def calculate_compressible_pipe_dp(
     Multi-segment compressible steady-state Darcy-Weisbach pressure drop solver
     (adapted from Natural Gas Flow Calc `calculate_pressure_drop`).
 
-    Splits `equiv_length_m` into `num_segments` steps and updates real EOS gas density,
-    viscosity, velocity, Mach number, and Churchill friction factor per segment.
+    Midpoint integration of friction and acceleration over at least `num_segments` steps, with real EOS
+    gas density, viscosity, velocity, Mach number, and Churchill friction factor at each point.
     """
     d_m = max(1e-3, float(id_mm) / 1000.0)
     area_m2 = math.pi * (d_m ** 2) / 4.0
@@ -171,58 +172,55 @@ def calculate_compressible_pipe_dp(
         except Exception:
             return fb
 
-    p_curr = max(1.01325, float(p_in_bar))
+    p_in_val = max(1e-3, float(p_in_bar))
+    # A line cannot blow out below the atmosphere; one that starts near it may.
+    p_floor = min(1.01325, 0.5 * p_in_val)
+    flow = max(0.0, float(mass_flow_kgs))
+    p_curr = p_in_val
     choked = False
-    v_in = 0.0
-    v_out = 0.0
-    v_max = 0.0
-    mach_in = 0.0
-    mach_out = 0.0
-    mach_max = 0.0
-    rho_in = 0.0
-    rho_out = 0.0
-    c_sound_ref = 400.0
-    re_last = 1.0e5
-    f_last = 0.012
-    z_sum = 0.0
-    segs_done = 0
+    slope = None  # local d(rho)/dp from the previous half step
 
-    for idx in range(n_seg):
-        st = _query_state(p_curr)
+    def _flow_state(p_b: float, d_rho_dp: Optional[float]) -> Dict[str, float]:
+        """Local velocity and dp/dx [bar/m] with the acceleration term; `margin` reaches 0 at isothermal choking."""
+        st = _query_state(p_b)
         rho = st["density_kgm3"]
-        mu = st["viscosity_pa_s"]
-        c_s = st["speed_of_sound_ms"]
-        z_v = st["z_factor"]
-        vel = max(0.0, float(mass_flow_kgs)) / (rho * area_m2) if area_m2 > 0 else 0.0
-        mach = vel / max(50.0, c_s)
-        re = (rho * vel * d_m) / max(1e-7, mu)
+        vel = flow / (rho * area_m2) if area_m2 > 0 else 0.0
+        re = (rho * vel * d_m) / max(1e-7, st["viscosity_pa_s"])
         f_d = churchill_friction_factor(re, rel_roughness)
-        dp_seg = single_phase_segment_loss(rho, vel, f_d, dl, d_m)
+        margin = 1.0 - vel ** 2 * (rho / p_b if d_rho_dp is None else d_rho_dp) / 1e5
+        return {
+            **st, "vel": vel, "re": re, "f": f_d, "margin": margin,
+            "mach": vel / max(50.0, st["speed_of_sound_ms"]),
+            "grad": single_phase_segment_loss(rho, vel, f_d, 1.0, d_m) / max(1e-6, margin),
+        }
 
-        if idx == 0:
-            v_in = vel
-            mach_in = mach
-            rho_in = rho
-            c_sound_ref = c_s
-        v_out = vel
-        mach_out = mach
-        rho_out = rho
-        v_max = max(v_max, vel)
-        mach_max = max(mach_max, mach)
-        re_last = re
-        f_last = f_d
-        z_sum += z_v
-        segs_done += 1
-
-        if mach >= 1.0 or (p_curr - dp_seg) <= 1.01325:
-            p_curr = max(1.01325, p_curr - dp_seg)
+    first = here = _flow_state(p_curr, None)
+    z_length = 0.0
+    x_done = 0.0
+    while x_done < l_eq * (1.0 - 1e-9):
+        if here["margin"] <= 0.0 or here["mach"] >= 1.0:
             choked = True
             break
-        p_curr -= dp_seg
+        # The step shrinks where the pressure falls fast, so the error stays small up to choking.
+        step = min(dl, l_eq - x_done)
+        if here["grad"] > 0.0:
+            step = min(step, 0.02 * p_curr / here["grad"])
+        p_mid = p_curr - 0.5 * step * here["grad"]
+        if here["density_kgm3"] > 0.0 and p_curr - p_mid > 1e-4 * p_curr:
+            slope = (here["density_kgm3"] - _query_state(p_mid)["density_kgm3"]) / (p_curr - p_mid)
+        mid = _flow_state(p_mid, slope)
+        p_next = p_curr - step * mid["grad"]
+        if mid["margin"] <= 0.0 or p_next <= p_floor:
+            choked = True
+            break
+        p_curr = p_next
+        z_length += mid["z_factor"] * step
+        x_done += step
+        here = _flow_state(p_curr, slope)
 
-    dp_total = max(0.0, float(p_in_bar) - p_curr)
-    z_avg = z_sum / max(1, segs_done)
-    empirical = compute_empirical_dp_crosscheck(
+    z_avg = z_length / x_done if x_done > 0.0 else first["z_factor"]
+    # A choked line has no outlet state: the loss up to the choking point is not the loss of the line.
+    empirical = None if choked else compute_empirical_dp_crosscheck(
         mass_flow_kgs=mass_flow_kgs,
         p_in_bar=p_in_bar,
         t_c=t_c,
@@ -230,57 +228,40 @@ def calculate_compressible_pipe_dp(
         equiv_length_m=l_eq,
         gas_mw=gas_mw,
         z_avg=z_avg,
-        reynolds=re_last,
+        reynolds=here["re"],
     )
 
     return {
         "method": "compressible_darcy_weisbach_20seg",
         "equiv_length_m": round(l_eq, 1),
         "p_inlet_bar": round(float(p_in_bar), 3),
-        "p_outlet_bar": round(p_curr, 3),
-        "dp_total_bar": round(dp_total, 4),
-        "velocity_in_ms": round(v_in, 2),
-        "velocity_out_ms": round(v_out, 2),
-        "velocity_max_ms": round(v_max, 2),
-        "mach_inlet": round(mach_in, 4),
-        "mach_outlet": round(mach_out, 4),
-        "mach_max": round(mach_max, 4),
-        "sonic_velocity_ms": round(c_sound_ref, 1),
-        "rho_inlet_kgm3": round(rho_in, 2),
-        "rho_outlet_kgm3": round(rho_out, 2),
-        "reynolds": round(re_last, 0),
-        "friction_factor": round(f_last, 5),
+        "p_outlet_bar": None if choked else round(p_curr, 3),
+        "dp_total_bar": None if choked else round(max(0.0, p_in_val - p_curr), 4),
+        "velocity_in_ms": round(first["vel"], 2),
+        "velocity_out_ms": None if choked else round(here["vel"], 2),
+        "velocity_max_ms": round(max(first["vel"], here["vel"]), 2),
+        "mach_inlet": round(first["mach"], 4),
+        "mach_outlet": None if choked else round(here["mach"], 4),
+        "mach_max": round(max(first["mach"], here["mach"]), 4),
+        "sonic_velocity_ms": round(first["speed_of_sound_ms"], 1),
+        "rho_inlet_kgm3": round(first["density_kgm3"], 2),
+        "rho_outlet_kgm3": None if choked else round(here["density_kgm3"], 2),
+        "reynolds": round(here["re"], 0),
+        "friction_factor": round(here["f"], 5),
         "choked": choked,
         "empirical_dp_bar": empirical,
     }
 
 
 def _resolve_material_props(pipe_material: str) -> Dict[str, Any]:
-    raw_name = str(pipe_material or "API 5L X70")
-    smys_val = PIPE_MATERIALS.get(raw_name, PIPE_MATERIALS.get("API 5L X70", 483.0))
-    if isinstance(smys_val, dict):
-        smys_mpa = float(smys_val.get("SMYS_MPa", 483.0))
-        uts_mpa = float(smys_val.get("UTS_MPa", 570.0))
-    else:
-        smys_mpa = float(smys_val or 483.0)
-        uts_mpa = max(smys_mpa + 85.0, smys_mpa * 1.18)
-        try:
-            from kasp.integrations.api5l.vendor.database import get_smys_info
+    from kasp.integrations.api5l.vendor.database import b313_allowable_stress_mpa
 
-            grade = raw_name.replace("API 5L ", "").strip()
-            if grade.lower() in {"gr. b", "gr b", "grade b"}:
-                grade = "GRADE B"
-            info = get_smys_info(grade)
-            if isinstance(info, dict):
-                smys_mpa = float(info.get("yield_min_mpa") or smys_mpa)
-                uts_mpa = float(info.get("tensile_min_mpa") or uts_mpa)
-        except Exception:
-            pass
-    is_ss = any(tok in raw_name.upper() for tok in ("304", "316", "SS", "DUPLEX"))
+    info = resolve_pipe_material(pipe_material)
+    is_ss = bool(info.get("is_stainless"))
     return {
-        "smys_mpa": smys_mpa,
-        "uts_mpa": uts_mpa,
-        "b313_allowable_s_mpa": min(smys_mpa * (2.0 / 3.0), uts_mpa / 3.0),
+        "smys_mpa": info["yield_min_mpa"],
+        "uts_mpa": info["tensile_min_mpa"],
+        "b313_allowable_s_mpa": b313_allowable_stress_mpa(info),
         "youngs_modulus_mpa": 193000.0 if is_ss else 200000.0,
         "thermal_alpha_per_k": 16.5e-6 if is_ss else 11.7e-6,
     }
@@ -295,7 +276,7 @@ def evaluate_b313_b318_stress(
 ) -> Dict[str, Any]:
     """
     ASME B31.8 hoop pressure design + ANSI B31.3 sustained & thermal expansion stress check.
-    Returns governing values across the evaluated header segments.
+    Returns governing values across the evaluated line segments.
     """
     mat = _resolve_material_props(pipe_material)
     smys = mat["smys_mpa"]
@@ -332,10 +313,11 @@ def evaluate_b313_b318_stress(
         p_mpa = max(0.1, p_des_bar / 10.0)
 
         # B31.8 Barlow hoop stress at net wall thickness
-        t_req_b318 = (p_mpa * od_mm) / (2.0 * s_hoop_limit_b318) + corrosion_allowance_mm
+        s_hoop_limit = s_hoop_limit_b318 * float(seg.get("temperature_factor_T") or 1.0)
+        t_req_b318 = (p_mpa * od_mm) / (2.0 * s_hoop_limit) + corrosion_allowance_mm
         s_hoop = (p_mpa * od_mm) / (2.0 * t_net_mm)
         pct_smys = (s_hoop / smys) * 100.0
-        b318_seg_ok = (s_hoop <= s_hoop_limit_b318 * 1.001) and (wall_mm >= t_req_b318)
+        b318_seg_ok = (s_hoop <= s_hoop_limit * 1.001) and (wall_mm >= t_req_b318)
 
         # Recommended support spacing so bending stress <= 25% of B31.3 basic allowable S_h
         od_m = od_mm / 1000.0
@@ -407,6 +389,7 @@ def evaluate_b313_b318_stress(
         "b313_max_thermal_mpa": round(worst_thermal_mpa, 1),
         "b313_allowable_thermal_sa_mpa": round(1.5 * s_allow_b313, 1),
         "b313_max_thermal_pct": round(max_thermal_ratio_pct, 1),
+        "thermal_basis": "ön kontrol: esnek yerleşim varsayımı (tam ankrajlı gerilmenin %35'i); esneklik analizi yerine geçmez",
         "b313_compliant": all_b313_ok,
         "recommended_support_span_m": round(min_recommended_span_m, 1),
         "compliant": all_b318_ok and all_b313_ok,
@@ -520,6 +503,10 @@ def evaluate_acoustic_pulsation(
     }
 
 
+# One screening limit for the risk card, the warning and the compliance result
+AIV_LIMIT_DB = 165.0
+
+
 def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Carucci-Mueller (1982) Akustik Kaynaklı Titreşim (AIV) taraması:
@@ -550,7 +537,7 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
             pwl_db = 10.0 * math.log10(max(1e-30, term)) + 126.1
             if pwl_db >= 170.0:
                 risk = "Kritik (Severe)"
-            elif pwl_db >= 165.0:
+            elif pwl_db >= AIV_LIMIT_DB:
                 risk = "Yüksek (High)"
             elif pwl_db >= 155.0:
                 risk = "Orta (Moderate)"
@@ -562,10 +549,11 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
             max_pwl_db = pwl_db
             governing_tag = tag
 
-        if pwl_db >= 165.0:
+        if pwl_db >= AIV_LIMIT_DB:
             flags.append(
-                f"AIV riski yüksek ({tag}: PWL = {pwl_db:.1f} dB >= 165 dB): "
-                "Energy Institute / Carucci-Mueller uyarınca kalın et, kademeli kısma veya akustik susturucu değerlendirilmelidir."
+                f"AIV riski yüksek ({tag}: PWL = {pwl_db:.1f} dB >= {AIV_LIMIT_DB:.0f} dB): "
+                f"{case.get('note') or ''}Carucci-Mueller ön kontrolüdür; daha kalın et, kademeli kısma (düşük gürültülü trim), "
+                "debiyi paralel vanalara bölme veya akustik susturucu değerlendirilmelidir."
             )
 
         results.append({
@@ -580,7 +568,7 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     if max_pwl_db >= 170.0:
         overall_risk = "Kritik (Severe)"
-    elif max_pwl_db >= 165.0:
+    elif max_pwl_db >= AIV_LIMIT_DB:
         overall_risk = "Yüksek (High)"
     elif max_pwl_db >= 155.0:
         overall_risk = "Orta (Moderate)"
@@ -592,7 +580,8 @@ def evaluate_aiv_screening(valve_cases: List[Dict[str, Any]]) -> Dict[str, Any]:
         "governing_tag": governing_tag,
         "max_pwl_db": round(max_pwl_db, 1),
         "risk_level": overall_risk,
-        "compliant": max_pwl_db < 170.0,
+        "limit_db": AIV_LIMIT_DB,
+        "compliant": max_pwl_db < AIV_LIMIT_DB,
         "mitigation_notes": flags,
         "cases": results,
     }
@@ -616,9 +605,15 @@ def evaluate_station_piping_compliance(
     suction_equiv_length_m: float = DEFAULT_SUCTION_EQUIV_LENGTH_M,
     discharge_equiv_length_m: float = DEFAULT_DISCHARGE_EQUIV_LENGTH_M,
     eos_state_fn: Optional[Callable[[float, float], Dict[str, Optional[float]]]] = None,
+    asv_flow_kgs: Optional[float] = None,
+    bdv_flow_kgs: Optional[float] = None,
+    recycle_flow_kgs: Optional[float] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """
     Evaluate full Technical Spec 4-NGTL 0-CS-M-002-4500 §5.1 piping compliance across the station network.
+    `asv_flow_kgs` and `bdv_flow_kgs` are the calculated flows per valve for the AIV screening; without them
+    35 % and 20 % of the station flow are assumed and the report says so. `recycle_flow_kgs` is the capacity of
+    the station recycle valve PCV-101, the full station flow when it is not given.
     Returns `(compliance_report_dict, warnings_list)`.
     """
     suct_hdr = lines.get("suction_header") or {}
@@ -644,7 +639,7 @@ def evaluate_station_piping_compliance(
     )
     dp_scrubber_excl = max(0.0, float(dp_cyclone_bar or 0.0)) + max(0.0, float(dp_filter_bar or 0.0))
     suction_dp_piping = suction_hyd["dp_total_bar"]
-    suction_dp_ok = (suction_dp_piping <= SPEC_MAX_SUCTION_DP_BAR) and (not suction_hyd["choked"])
+    suction_dp_ok = suction_dp_piping is not None and suction_dp_piping <= SPEC_MAX_SUCTION_DP_BAR
 
     # 2. Discharge piping ΔP (excluding Gas Cooler):
     #    40% hot unit discharge piping + 60% cooled station discharge piping to PIG-L
@@ -659,7 +654,7 @@ def evaluate_station_piping_compliance(
         gas_mw=gas_mw,
         eos_state_fn=eos_state_fn,
     )
-    p_cold_start = max(1.01325, float(p_cooled_bar or (p_out_bar - float(dp_cooler_bar or 0.0))))
+    p_cold_start = float(p_cooled_bar or (p_out_bar - float(dp_cooler_bar or 0.0)))
     disch_cold_hyd = calculate_compressible_pipe_dp(
         mass_flow_kgs=mass_flow_kgs,
         p_in_bar=p_cold_start,
@@ -670,12 +665,16 @@ def evaluate_station_piping_compliance(
         eos_state_fn=eos_state_fn,
     )
     dp_cooler_excl = max(0.0, float(dp_cooler_bar or 0.0))
-    disch_dp_piping = round(disch_hot_hyd["dp_total_bar"] + disch_cold_hyd["dp_total_bar"], 4)
-    disch_dp_ok = (
-        (disch_dp_piping <= SPEC_MAX_DISCHARGE_DP_BAR)
-        and (not disch_hot_hyd["choked"])
-        and (not disch_cold_hyd["choked"])
-    )
+    disch_choked = disch_hot_hyd["choked"] or disch_cold_hyd["choked"]
+    disch_dp_piping = None if disch_choked else round(disch_hot_hyd["dp_total_bar"] + disch_cold_hyd["dp_total_bar"], 4)
+    disch_dp_ok = disch_dp_piping is not None and disch_dp_piping <= SPEC_MAX_DISCHARGE_DP_BAR
+    choked_lines = {
+        side: [str(line.get("tag", fallback)) for hyd, line, fallback in checked if hyd["choked"]]
+        for side, checked in (
+            ("Emiş", [(suction_hyd, suct_hdr, "L-102")]),
+            ("Basma", [(disch_hot_hyd, unit_disch_hdr, "L-109A"), (disch_cold_hyd, disch_hdr, "L-109")]),
+        )
+    }
 
     # 3. Spec 4500 §5.1 Velocity check (<= 20.0 m/s across headers & branches)
     worst_vel_tag = "-"
@@ -692,40 +691,26 @@ def evaluate_station_piping_compliance(
     velocity_ok = len(lines_exceeding_20) == 0
 
     # 4. ANSI B31.3 + ASME B31.8 stress & support span analysis
+    # The wall is the one selected for each line; its net value follows the selected standard.
     stress_segments = [
         {
-            "key": "suction_header",
-            "tag": suct_hdr.get("tag", "L-102"),
-            "p_design_bar": suct_hdr.get("design_pressure_bar", max(p_in_bar * 1.15, p_out_bar)),
-            "t_design_c": t_in_c,
-            "od_mm": suct_hdr.get("od_mm", 508.0),
-            "wall_thickness_mm": suct_hdr.get("wall_thickness_mm", 14.3),
-            "rho_kgm3": suct_hdr.get("density_kgm3", suction_hyd["rho_inlet_kgm3"]),
-            "minimum_standard_thickness_mm": (suct_hdr.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
-            "mill_tolerance_pct": (suct_hdr.get("standard_recommendation") or {}).get("tolerance_percent"),
-        },
-        {
-            "key": "unit_discharge_header",
-            "tag": unit_disch_hdr.get("tag", "L-109A"),
-            "p_design_bar": unit_disch_hdr.get("design_pressure_bar", p_out_bar * 1.10),
-            "t_design_c": t_discharge_c,
-            "od_mm": unit_disch_hdr.get("od_mm", 508.0),
-            "wall_thickness_mm": unit_disch_hdr.get("wall_thickness_mm", 14.3),
-            "rho_kgm3": unit_disch_hdr.get("density_kgm3", disch_hot_hyd["rho_inlet_kgm3"]),
-            "minimum_standard_thickness_mm": (unit_disch_hdr.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
-            "mill_tolerance_pct": (unit_disch_hdr.get("standard_recommendation") or {}).get("tolerance_percent"),
-        },
-        {
-            "key": "discharge_header",
-            "tag": disch_hdr.get("tag", "L-109"),
-            "p_design_bar": disch_hdr.get("design_pressure_bar", p_out_bar * 1.10),
-            "t_design_c": t_cooled_c,
-            "od_mm": disch_hdr.get("od_mm", 508.0),
-            "wall_thickness_mm": disch_hdr.get("wall_thickness_mm", 14.3),
-            "rho_kgm3": disch_hdr.get("density_kgm3", disch_cold_hyd["rho_inlet_kgm3"]),
-            "minimum_standard_thickness_mm": (disch_hdr.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
-            "mill_tolerance_pct": (disch_hdr.get("standard_recommendation") or {}).get("tolerance_percent"),
-        },
+            "key": key,
+            "tag": line.get("tag", key),
+            "p_design_bar": line.get("design_pressure_bar", p_out_bar * 1.15),
+            "t_design_c": line.get("temp_c", t_discharge_c),
+            "temperature_factor_T": line.get("temperature_factor_T"),
+            "od_mm": line.get("od_mm"),
+            "wall_thickness_mm": line.get("wall_thickness_mm"),
+            "rho_kgm3": line.get("gas_density_kgm3") or line.get("density_kgm3"),
+            "minimum_standard_thickness_mm": (line.get("standard_recommendation") or {}).get("minimum_standard_thickness_mm"),
+            "mill_tolerance_pct": (line.get("standard_recommendation") or {}).get("tolerance_percent"),
+        }
+        for key, line in lines.items()
+    ]
+    walls_below_standard = [
+        str(line.get("tag", key))
+        for key, line in lines.items()
+        if (line.get("standard_recommendation") or {}).get("is_sufficient") is False
     ]
     stress_report = evaluate_b313_b318_stress(
         segments=stress_segments,
@@ -769,7 +754,7 @@ def evaluate_station_piping_compliance(
             acoustic_inputs.append({
                 "tag": br.get("tag", branch_key),
                 "velocity_ms": float(br.get("actual_velocity_ms") or 0.0),
-                "rho_kgm3": float(br.get("density_kgm3") or 35.0),
+                "rho_kgm3": float(br.get("gas_density_kgm3") or br.get("density_kgm3") or 35.0),
                 "sonic_velocity_ms": ref_sonic,
                 "od_mm": float(br.get("od_mm") or 406.4),
                 "id_mm": float(br.get("id_mm") or 380.0),
@@ -784,7 +769,16 @@ def evaluate_station_piping_compliance(
     if p_out_bar > p_in_bar and mass_flow_kgs > 0.0:
         aiv_cases.append({
             "tag": "ASV-RECYCLE",
-            "mass_flow_kgs": mass_flow_kgs * 0.35,
+            "mass_flow_kgs": mass_flow_kgs * 0.35 if asv_flow_kgs is None else asv_flow_kgs,
+            "p_in_bar": p_out_bar,
+            "p_out_bar": p_in_bar,
+            "t_in_c": t_discharge_c,
+            "mw_g_mol": gas_mw,
+        })
+        aiv_cases.append({
+            "tag": "PCV-101",
+            "note": "Tam debi geri dönüş (recycle) hâlidir. ",
+            "mass_flow_kgs": mass_flow_kgs if recycle_flow_kgs is None else recycle_flow_kgs,
             "p_in_bar": p_out_bar,
             "p_out_bar": p_in_bar,
             "t_in_c": t_discharge_c,
@@ -792,21 +786,30 @@ def evaluate_station_piping_compliance(
         })
         aiv_cases.append({
             "tag": "BDV-HP",
-            "mass_flow_kgs": min(mass_flow_kgs, max(5.0, mass_flow_kgs * 0.20)),
+            "mass_flow_kgs": (
+                min(mass_flow_kgs, max(5.0, mass_flow_kgs * 0.20)) if bdv_flow_kgs is None else bdv_flow_kgs
+            ),
             "p_in_bar": p_out_bar,
             "p_out_bar": max(1.013, 2.0),
             "t_in_c": t_cooled_c,
             "mw_g_mol": gas_mw,
         })
     aiv_screening = evaluate_aiv_screening(aiv_cases)
+    aiv_screening["flow_basis"] = "varsayım" if asv_flow_kgs is None or bdv_flow_kgs is None else "istasyon hesabı"
 
     warnings: List[str] = []
-    if not suction_dp_ok:
+    for side, tags in choked_lines.items():
+        if tags:
+            warnings.append(
+                f"Şartname {SPEC_4500_REF}: {side} hattı ({', '.join(tags)}) {CHOKED_LINE_TEXT}; "
+                "basınç kaybı hesaplanamaz. Çapı büyütün, debiyi veya uzunluğu azaltın."
+            )
+    if not suction_dp_ok and not suction_hyd["choked"]:
         warnings.append(
             f"Şartname {SPEC_4500_REF}: Emiş hattı borulama ΔP (scrubber hariç) sınırı aşıldı "
             f"({suction_dp_piping:.3f} bar > {SPEC_MAX_SUCTION_DP_BAR:.1f} bar, L_eq={suct_len:.0f} m)."
         )
-    if not disch_dp_ok:
+    if not disch_dp_ok and not disch_choked:
         warnings.append(
             f"Şartname {SPEC_4500_REF}: Basma hattı borulama ΔP (gaz soğutucu hariç) sınırı aşıldı "
             f"({disch_dp_piping:.3f} bar > {SPEC_MAX_DISCHARGE_DP_BAR:.1f} bar, L_eq={disch_len:.0f} m)."
@@ -822,27 +825,31 @@ def evaluate_station_piping_compliance(
         )
     for note in acoustic_report["mitigation_notes"]:
         warnings.append(f"Şartname {SPEC_4500_REF} (Akustik/Pulsasyon): {note}")
+    warnings.extend(aiv_screening["mitigation_notes"])
 
     overall_compliant = (
         suction_dp_ok
         and disch_dp_ok
         and velocity_ok
         and stress_report["compliant"]
+        and not walls_below_standard
         and acoustic_report["compliant"]
+        and aiv_screening["compliant"]
     )
 
     report = {
         "spec_ref": SPEC_4500_REF,
-        "engine_source": "Natural Gas Flow Calc Compressible 20-Seg Darcy-Weisbach + Churchill + Weymouth/Panhandle",
+        "engine_source": "Natural Gas Flow Calc Compressible Midpoint Darcy-Weisbach + Churchill + Weymouth/Panhandle",
         "overall_compliant": overall_compliant,
+        "choked_lines": [tag for tags in choked_lines.values() for tag in tags],
         "suction_piping": {
             "equiv_length_m": round(suct_len, 1),
             "header_nps": suct_hdr.get("nominal_size_in"),
             "dp_piping_bar": suction_dp_piping,
             "limit_bar": SPEC_MAX_SUCTION_DP_BAR,
-            "utilization_pct": round((suction_dp_piping / SPEC_MAX_SUCTION_DP_BAR) * 100.0, 1),
+            "utilization_pct": None if suction_dp_piping is None else round((suction_dp_piping / SPEC_MAX_SUCTION_DP_BAR) * 100.0, 1),
             "dp_excluded_scrubber_bar": round(dp_scrubber_excl, 3),
-            "dp_total_with_scrubber_bar": round(suction_dp_piping + dp_scrubber_excl, 3),
+            "dp_total_with_scrubber_bar": None if suction_dp_piping is None else round(suction_dp_piping + dp_scrubber_excl, 3),
             "mach_max": suction_hyd["mach_max"],
             "velocity_out_ms": suction_hyd["velocity_out_ms"],
             "empirical_dp_bar": suction_hyd["empirical_dp_bar"],
@@ -857,13 +864,13 @@ def evaluate_station_piping_compliance(
             "dp_cold_segment_bar": disch_cold_hyd["dp_total_bar"],
             "dp_piping_bar": disch_dp_piping,
             "limit_bar": SPEC_MAX_DISCHARGE_DP_BAR,
-            "utilization_pct": round((disch_dp_piping / SPEC_MAX_DISCHARGE_DP_BAR) * 100.0, 1),
+            "utilization_pct": None if disch_dp_piping is None else round((disch_dp_piping / SPEC_MAX_DISCHARGE_DP_BAR) * 100.0, 1),
             "dp_excluded_cooler_bar": round(dp_cooler_excl, 3),
-            "dp_total_with_cooler_bar": round(disch_dp_piping + dp_cooler_excl, 3),
+            "dp_total_with_cooler_bar": None if disch_dp_piping is None else round(disch_dp_piping + dp_cooler_excl, 3),
             "mach_max": max(disch_hot_hyd["mach_max"], disch_cold_hyd["mach_max"]),
             "empirical_hot_dp_bar": disch_hot_hyd["empirical_dp_bar"],
             "empirical_cold_dp_bar": disch_cold_hyd["empirical_dp_bar"],
-            "choked": disch_hot_hyd["choked"] or disch_cold_hyd["choked"],
+            "choked": disch_choked,
             "compliant": disch_dp_ok,
         },
         "velocity_check": {
@@ -874,6 +881,10 @@ def evaluate_station_piping_compliance(
             "compliant": velocity_ok,
         },
         "stress_b313_b318": stress_report,
+        "wall_thickness_check": {
+            "failing_lines": walls_below_standard,
+            "compliant": not walls_below_standard,
+        },
         "acoustic_pulsation": acoustic_report,
         "aiv_screening": aiv_screening,
     }

@@ -677,6 +677,7 @@ def size_liquid_valve(
             "valve_spec": build_valve_spec(
                 "liquid", data.inlet_pressure_bar_a, is_choked, regime,
                 vendor_pressure_class="", vendor_leakage_class="",
+                temperature_c=data.temperature_c,
             ),
         }
     )
@@ -992,7 +993,8 @@ def size_gas_valve(
         ]
 
     gas_density_kg_m3 = (data.inlet_pressure_bar_a * 1e5 * mw * 0.001) / (8.314 * t_k * z)
-    flow_kg_s_gas = (flow_nm3h * mw * 0.001) / (22.414 * 3600.0)
+    # Nm3/h / 22.414 is kmol/h; times MW is kg/h.
+    flow_kg_s_gas = (flow_nm3h * mw) / (22.414 * 3600.0)
     noise_db = _predict_valve_noise(
         "gas", flow_kg_s_gas, data.inlet_pressure_bar_a, data.outlet_pressure_bar_a,
         t_k, gas_density_kg_m3, k, mw, required_kv,
@@ -1009,7 +1011,13 @@ def size_gas_valve(
         "mach_outlet": mach_out,
         "speed_of_sound_m_s": c_out,
     }
-    if mach_out > GAS_MACH_LIMIT:
+    if mach_out > 1.0:
+        velocity["pipe_out_m_s"], velocity["mach_outlet"] = c_out, 1.0
+        warnings.append(
+            "Vana cikis kesiti istenen debide bogulur (ses hizi); cikis basinci verilen degerden yuksek olur. "
+            "Daha buyuk vana govdesi veya cikis hatti gerekir."
+        )
+    elif mach_out > GAS_MACH_LIMIT:
         warnings.append(
             f"Cikis Mach sayisi {mach_out:.2f} onerilen {GAS_MACH_LIMIT:.1f} sinirini asiyor; "
             "gurultu/erozyon riski yuksek."
@@ -1069,6 +1077,7 @@ def size_gas_valve(
             "valve_spec": build_valve_spec(
                 "gas", data.inlet_pressure_bar_a, is_choked,
                 vendor_pressure_class="", vendor_leakage_class="",
+                temperature_c=data.temperature_c,
             ),
             "trim_guidance": recommend_trim(
                 "gas", "", is_choked, noise_db,
@@ -1347,6 +1356,7 @@ def size_steam_valve(
             "valve_spec": build_valve_spec(
                 "steam", data.inlet_pressure_bar_a, is_choked,
                 vendor_pressure_class="", vendor_leakage_class="",
+                temperature_c=data.temperature_c,
             ),
             "trim_guidance": recommend_trim(
                 "steam", "", is_choked, noise_db,

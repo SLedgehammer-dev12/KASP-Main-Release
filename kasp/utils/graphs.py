@@ -816,7 +816,7 @@ class GraphGenerator:
             ax.axis("off")
 
             fuel_kw = float(results.get("fuel_thermal_kw",
-                         float(results.get("fuel_unit_kgh", 0)) * float(results.get("lhv", 0)) / 3600))
+                         float(results.get("fuel_unit_kgh") or 0) * float(results.get("lhv", 0)) / 3600))
             motor_kw = float(results.get("power_motor_per_unit_kw",
                          float(results.get("power_unit_kw", 0)) / 1.04))
             mech_eff_raw = float(results.get("mech_eff", 98.0))
@@ -825,12 +825,13 @@ class GraphGenerator:
             gas_kw = float(results.get("power_gas_per_unit_kw", shaft_kw * 0.92))
             fuel_is_estimated = fuel_kw <= 0
             if fuel_is_estimated:
-                fuel_kw = motor_kw / 0.35
+                heat_rate = float(results.get("heat_rate") or 0) or 3600.0 / 0.35
+                fuel_kw = motor_kw * heat_rate / 3600.0
 
             fuel_loss = max(0.0, fuel_kw - motor_kw)
             drive_loss = max(0.0, motor_kw - shaft_kw)
             mech_loss = max(0.0, shaft_kw - gas_kw)
-            fuel_label = "Tahmini Yakıt Girişi (η=35%)" if fuel_is_estimated else "Yakıt Girişi"
+            fuel_label = f"Tahmini Yakıt Girişi (η={motor_kw / max(fuel_kw, 1e-9):.0%})" if fuel_is_estimated else "Yakıt Girişi"
 
             sankey = Sankey(ax=ax, scale=0.6 / max(fuel_kw, 1), format="%.0f", unit=" kW")
             s0 = sankey.add(flows=[fuel_kw, -fuel_loss, -motor_kw],
@@ -975,7 +976,7 @@ class GraphGenerator:
             canvas = _new_canvas(8, 6)
             ax = canvas.fig.add_subplot(111, polar=True)
 
-            categories = ["Güç Uygunluğu", "Isıl Verim", "Surge Marjı", "Stonewall", "Tip Skoru"]
+            categories = ["Güç Uygunluğu", "Isıl Verim", "Tip Skoru"]
             N = len(categories)
             angles = np.linspace(0, 2 * np.pi, N, endpoint=False).tolist()
             angles += angles[:1]
@@ -1010,26 +1011,8 @@ class GraphGenerator:
                     ),
                 )
 
-                sm_raw = getattr(unit, "surge_margin_percent", None)
-                if sm_raw is None:
-                    surge = 60.0
-                else:
-                    sm = max(0.0, float(sm_raw))
-                    if sm >= 20.0:
-                        surge = 100.0
-                    elif sm >= 10.0:
-                        surge = 80.0 + (sm - 10.0) * 2.0
-                    elif sm > 0:
-                        surge = sm * 8.0
-                    else:
-                        surge = 0.0
-
-                stm_raw = getattr(unit, "stonewall_margin_percent", None)
-                stm = float(stm_raw) if stm_raw is not None else 10.0
-                stonewall = min(100.0, max(0.0, stm * 5.0))
-
                 type_score = float(EngineSettings.TURBINE_TYPE_SCORES.get(getattr(unit, "type_str", ""), 65))
-                values = [power, hr, surge, stonewall, type_score]
+                values = [power, hr, type_score]
                 values += values[:1]
                 color = colors_line[i % len(colors_line)]
                 label = f"{unit.manufacturer} {unit.model}"[:25]
@@ -1108,7 +1091,9 @@ class GraphManager:
         eos = eos_method or inputs.get("eos_method", "coolprop")
         # Fallback sonrasi etkin EOS'u kullan (CCP→thermopack gibi durumlarda gereksiz fallback onlenir)
         # Hem 'effective_eos' hem '_effective_eos' anahtari desteklenir (tablo-grafik tutarliligi icin, P0)
-        eos = results.get("effective_eos") or results.get("_effective_eos") or eos
+        effective_eos = results.get("effective_eos") or results.get("_effective_eos")
+        if effective_eos and effective_eos != "ideal_gas":  # etiket, kurulabilir bir model degil
+            eos = effective_eos
 
         self._graph_error = None
         if not headless and self.current_graphs:

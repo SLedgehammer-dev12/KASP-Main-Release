@@ -62,6 +62,8 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const sm = stationData?.station_summary || {};
   const pLines = stationData?.station_piping?.lines || {};
   const pArch = stationData?.station_piping?.piping_architecture || {};
+  const headerCheck = stationData?.parameter_sources?.coupling_checks?.headers_equalized_to_max_nps;
+  const chokedLines = stationData?.station_piping?.spec_4500_compliance?.choked_lines || [];
   const suctLine = pLines.suction_header || {};
   const compSuctHeaderLine = pLines.comp_suction_header || suctLine;
   const compBranchLine = pLines.comp_suction_branch || {};
@@ -152,7 +154,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
   const numCoolerBays = Math.max(2, eq.air_coolers?.bay_count || 2);
   const coolerDesign = eq.air_coolers?.detailed_design || {};
   const coolerGeometry = coolerDesign.geometry || {};
-  const coolerTubeRows = Math.max(1, Number(coolerGeometry.tube_rows || 4));
+  const coolerTubeRows = Math.max(1, Number(coolerGeometry.tube_rows || eq.air_coolers?.tube_bundle?.tube_rows || 4));
   const coolerTubesPerRow = Math.max(1, Number(coolerGeometry.tubes_per_row || 24));
   const coolerTubeLength = Math.max(1.0, Number(coolerGeometry.tube_length || 6.0));
   const coolerFansPerBay = Math.max(1, Math.min(4, Number(coolerGeometry.n_fans || 2)));
@@ -271,7 +273,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         </div>
         <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Yakıt Tüketimi (İstasyon):</span>
-          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${Number(eq.fuel_gas?.total_fuel_kgh ?? ((sm.total_power_mw || 24.5) * 195)).toFixed(0)} kg/h (~${Number(eq.fuel_gas?.total_fuel_sm3h ?? (((sm.total_power_mw || 24.5) * 195) / 0.772)).toFixed(0)} Sm³/h)</span>
+          <span style="font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; font-weight: 600; color: #4ADE80;">${eq.fuel_gas?.total_fuel_kgh > 0 ? `${Number(eq.fuel_gas.total_fuel_kgh).toFixed(0)} kg/h (~${Number(eq.fuel_gas.total_fuel_sm3h).toFixed(0)} Sm³/h)` : "-"}</span>
         </div>
         <div class="hud-extra" style="display: flex; justify-content: space-between; margin: 3px 0; color: #9FB0C7;">
           <span>Filtreleme & Soğutma:</span>
@@ -281,6 +283,9 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
           <span>Boru & Saha Standartı:</span>
           <span style="font-family: var(--font-mono, monospace); font-weight: 600; color: #CBD5E1;">${escapeHtml(suctLine.nominal_size_in || '48"')} ASME B31.8 / API 617</span>
         </div>
+        ${chokedLines.length ? `<div id="hud-choked-lines" role="alert" style="margin-top: 6px; padding: 4px 6px; border: 1px solid #ef4444; border-radius: 4px; color: #fca5a5; font-weight: 700;">
+          ${escapeHtml(chokedLines.join(", "))}: ${escapeHtml(t("station_line_choked", uiLang))}
+        </div>` : ""}
       </div>
 
       <!-- Top-Center Interactive Layer & Cutaway Controls -->
@@ -346,10 +351,10 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Anti-Surge (ASV) / Recycle Header:</span><b style="color:#fff;">${escapeHtml(antiSurgeLine.nominal_size_in || '5"')} / ${escapeHtml(pLines.station_recycle?.nominal_size_in || '6"')} ➔ Suction Header</b></div>
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Gaz Soğutucu Giriş / Çıkış / TCV:</span><b style="color:#fff;">${escapeHtml(coolerInletLine.nominal_size_in || '6"')} / ${escapeHtml(coolerOutletLine.nominal_size_in || '6"')} / ${escapeHtml(coolerBypassLine.nominal_size_in || '3 1/2"')} (➔ Discharge Header)</b></div>
           <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Boru Malzemesi / Et Kalınlığı:</span><b style="color:#38bdf8;">${escapeHtml(suctLine.pipe_material || 'API 5L X70')} • t = ${escapeHtml(suctLine.wall_thickness_mm || 9.5)} mm (t_req: ${escapeHtml(suctLine.min_required_thickness_mm || 6.4)} mm)</b></div>
-          <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Ana Header Gaz Hızı &amp; EVR:</span><b style="color:#4ADE80;">${escapeHtml(suctLine.actual_velocity_ms || 14.8)} m/s (%${escapeHtml(suctLine.erosion_ratio_pct || 72.0)} EVR &lt; %100)</b></div>
-          <div style="margin-top: 6px; padding: 5px 8px; background: rgba(34,197,94,0.14); border: 1px solid rgba(34,197,94,0.4); border-radius: 4px; color: #4ADE80; font-weight: 600; text-align: center;">
-            ✓ ANA HEADER EŞİTLİĞİ (${escapeHtml(suctLine.nominal_size_in || '10"')}) &amp; SINIR TANIMLARI DOĞRULANDI
-          </div>
+          <div style="display: flex; justify-content: space-between; margin: 2px 0;"><span>Ana Header Gaz Hızı &amp; EVR:</span><b style="color:${suctLine.erosion_ratio_pct < 100 ? "#4ADE80" : "#fbbf24"};">${escapeHtml(suctLine.actual_velocity_ms ?? "-")} m/s (%${escapeHtml(suctLine.erosion_ratio_pct ?? "-")} EVR, sınır %100)</b></div>
+          ${headerCheck ? `<div id="pipe-section-header-check" style="margin-top: 6px; padding: 5px 8px; background: ${headerCheck.verified ? "rgba(34,197,94,0.14)" : "rgba(245,158,11,0.14)"}; border: 1px solid ${headerCheck.verified ? "rgba(34,197,94,0.4)" : "rgba(245,158,11,0.4)"}; border-radius: 4px; color: ${headerCheck.verified ? "#4ADE80" : "#fbbf24"}; font-weight: 600; text-align: center;">
+            ${escapeHtml(t("header_common_size", uiLang))}: ${escapeHtml(t(headerCheck.verified ? "check_passed" : "check_failed", uiLang))}
+          </div>` : ""}
         </div>
       </div>
 
@@ -4395,7 +4400,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       const cycHt = eq.cyclones?.heat_tracing || {};
       rows = [
         ["Proses Basıncı:", `${sm.suction_pressure_bar || 45.0} bar(a)`],
-        ["Temiz ΔP / Alarm:", `${eq.cyclones?.pressure_drop_bar || 0.25} bar (Temiz ≤ 400 mbar · Kirli 700 mbar)`],
+        ["Temiz ΔP / Alarm:", `${eq.cyclones?.pressure_drop_bar || 0.25} bar${eq.cyclones?.pressure_drop_assumed ? ` ${t("assumed_tag", uiLang)}` : ""} (Temiz ≤ 400 mbar · Kirli 700 mbar)`],
         ["Ünite Payı / Debi:", `%${eq.cyclones?.unit_capacity_pct || 50} · ${eq.cyclones?.flow_per_unit_kgs || (sm.total_mass_flow_kgs / Math.max(1, numCyclones - 1)).toFixed(1)} kg/s (${eq.cyclones?.internal_cyclone_elements || "-"} tüp)`],
         ["Ayırma Verimi (5260):", `≥ 8 µm %100 · ≥ 4 µm %90 (Katı & Sıvı)`],
         ["Mekanik (ASME VIII):", `Ø${eq.cyclones?.vessel_diameter_mm || 1200} mm · Spherical Head · 1.6 mm CA · SS Cıvata`],
@@ -4436,7 +4441,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Basınç Oranı (PR):", `${((sm.discharge_pressure_bar || 75.0) / Math.max(1, (sm.suction_pressure_bar - 0.25))).toFixed(2)} : 1`],
         ["Emiş / Basma Sıcaklığı:", `${sm.suction_temp_c || 15.0} °C → ${eq.air_coolers?.inlet_temp_c || 68.0} °C`],
         ["Tren Güç / Gaz Debisi:", `${pwrKw.toLocaleString()} kW (${(pwrKw / 1000).toFixed(2)} MW) · ${tc.flow_per_unit_kgs || (sm.total_mass_flow_kgs / numComps).toFixed(1)} kg/s`],
-        ["ISO 6976 Yakıt / Tren:", `${fuelKgh.toFixed(1)} kg/h (~${fuelSm3h.toFixed(0)} Sm³/h · LHV ${fg.lhv_kj_kg || "-"} kJ/kg)`],
+        ["ISO 6976 Yakıt / Tren:", `${fuelKgh > 0 ? `${fuelKgh.toFixed(1)} kg/h (~${fuelSm3h.toFixed(0)} Sm³/h` : "- kg/h ("} · LHV ${fg.lhv_kj_kg || "-"} kJ/kg)`],
         ["Ünite Vanası & Strainer:", `2×MOV (≤${uv.motor_actuator_stroke_max_s || 30}s) + Geçici Konik Strainer + Non-Slam Çek`],
         ["Dry Gas Seal (API 692):", `${dgs.filtration_rating_um || 1} µm Duplex + PDCV Regülatör + Carbon Seal`],
         ["Yağlama (Spec 4500 §6.7):", `${lo.flow_lpm_per_unit || "-"} L/dk · ≥5 dk (${lo.reservoir_min_working_volume_l || "-"} L) · 10 µm Duplex + 2-Fan Cooler`],
@@ -4455,7 +4460,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Çekiş Konumu:", fg.takeoff_location || "Ana CFS Filtre Çıkışı / Gaz Soğutucu Girişi Öncesi"],
         ["Seperatör & Blow-Flask:", `1 µm (%99.8) Yatay Sock Filtre + ≥ ${fg.separator_heat_tracing_min_c || 2} °C Blow-Flask`],
         ["Eşanjör & Regülatör:", `${fg.heat_exchanger_redundancy || "1+1 Eşanjör"} (${fg.heat_exchanger_outlet_c || "20 ± 5 °C"})`],
-        ["Ünite / Toplam Yakıt (%120):", `${fg.fuel_per_unit_kgh || 0} kg/h (%120: ${fg.design_fuel_per_unit_kgh || 0}) · Toplam ${fg.total_fuel_kgh || 0} kg/h`],
+        ["Ünite / Toplam Yakıt (%120):", `${fg.fuel_per_unit_kgh || "-"} kg/h (%120: ${fg.design_fuel_per_unit_kgh || "-"}) · Toplam ${fg.total_fuel_kgh || "-"} kg/h`],
         ["ISO 6976 LHV & Borulama:", `${fg.lhv_kj_kg || "-"} kJ/kg · ${fg.pipe_material || "316 SS"} · ${fg.spare_sets_required || "2 set yedek"}`],
       ];
     } else if (key === "compressor_building") {
@@ -4475,10 +4480,10 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       const ac = eq.air_coolers || {};
       const tb = ac.tube_bundle || {};
       rows = [
-        ["Kompresör Çıkışı = Soğutucu Girişi:", `${ac.inlet_temp_c ?? 68.0} °C (${ac.compressor_outlet_coupled ? "✓ Doğrulandı" : "Aktif"})`],
+        ["Kompresör Çıkışı = Soğutucu Girişi:", `${ac.inlet_temp_c ?? 68.0} °C`],
         ["Hava / Maks. Çıkış Sınırı (4500):", `${ac.air_inlet_temp_c ?? 15.0} °C (Ref ≤40 °C) → ≤ ${ac.requested_max_outlet_temp_c ?? 45.0} °C (${ac.outlet_temp_c ?? 38.0} °C)`],
         ["Toplam Isıl Yük / LMTD:", `${ac.total_heat_duty_mw || 14.8} MWth • LMTD ${ac.lmtd_c ?? "-"} °C (Approach ${ac.approach_temp_c ?? 15.0} °C)`],
-        ["Dinamik Tüp Demeti ΔP (5234):", `${ac.pressure_drop_bar || 0.35} bar (İzin ≤${tb.allowable_dp_bar ?? 0.50} bar · v=${tb.tube_velocity_ms ?? "-"} m/s · ${tb.tubes_per_bay ?? "-"} tüp/bay · 12 BWG)`],
+        [`Tüp Demeti ΔP (5234, ${t(ac.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", uiStore.getState().lang)}):`, `${ac.pressure_drop_bar || 0.35} bar (İzin ≤${tb.allowable_dp_bar ?? 0.50} bar · v=${tb.tube_velocity_ms ?? "-"} m/s · ${tb.tube_rows ?? 4} sıra, ${tb.tubes_per_bay ?? "-"} tüp/bay · 12 BWG)`],
         ["Fan & VFD Tahriki (5234 / §5.14):", `${ac.total_fans || (numCoolerBays * 2)} Adet Forced-Draft VFD · IEEE 519 (≥%95) · ≤${ac.max_fan_tip_speed_ms ?? 50} m/s · ≤${ac.fan_motor_max_kw ?? 29.8} kW`],
         ["Titreşim, Güneşlik & İzolasyon:", `Murphy Titreşim Stop · 2.0 mm Alüminyum Panjur Güneşlik · Kilitli Manuel Vana + 1" Vent/Drenaj`],
         ["Kolektör Boru Çapı:", `${ac.inlet_header_pipe_size || '48"'} / Riser: ${ac.riser_pipe_size || '30"'}`],
@@ -4488,6 +4493,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       }
       const coolerDesign = ac.detailed_design;
       if (coolerDesign) {
+        if (coolerDesign.design_ok === false) rows.push(["API 661 Durumu:", t("cooler_design_failed", uiStore.getState().lang)]);
         rows.push(
           ["API 661 Gerekli Alan:", `${Number(coolerDesign.required_area_m2 || 0).toFixed(1)} m²`],
           ["API 661 Gerçek Alan:", `${Number(coolerDesign.actual_area_m2 || 0).toFixed(1)} m² (%${Number(coolerDesign.overdesign_pct || 0).toFixed(1)} overdesign)`],
@@ -4535,13 +4541,12 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Toplam / Vana Başına Alan:", `${Number(psvSizing.required_area_total_sqin || psvSizing.required_area_sqin || 0).toFixed(3)} in² / ${Number(psvSizing.required_area_sqin || 0).toFixed(3)} in²`],
         ["Hesaplanan Eşdeğer Çap:", `Ø${Number(psvSizing.required_diameter_in || 0).toFixed(2)}" (Orifis Ø${Number(psvSizing.selected_orifice_diameter_in || 0).toFixed(2)}")`],
         ["Seçilen API 526 Orifis / Flanş:", `${psvSizing.selected_orifice || "-"} (${psvSizing.inlet_flange_in || '8"'} × ${psvSizing.outlet_flange_in || '10"'})`],
-        ["Atmosferik Vent Çıkış Hızı:", `${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s (ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³)`],
+        ["Atmosferik Vent Çıkış Hızı:", `${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s${psvSizing.vent_exit_choked ? ` (${escapeHtml(t("station_vent_choked", uiLang))} ${Number(psvSizing.vent_outlet_pressure_bar).toFixed(1)} bar(a))` : ""} (ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³)`],
         ["Önerilen Min. PSV Sayısı:", `${psvSizing.recommended_duty_count || 1} Duty + 1 Standby (Toplam ${psvSizing.recommended_total_count || 2})`],
         ["Yerleşim & Özel Şartname:", `Binalara ≥35 m · Choke Flow · Dual-Outlet Flanş · 2" Pilot + Snubber + Field Test (4500 §5.10 / Özel p.32)`],
       ];
     } else if (key === "esd_valves") {
       const esd = eq.esd_sizing || {};
-      const utilBdv = eq.station_utilities?.safety_and_bypass?.bdv_4500 || {};
       const auto = esd.auto_inputs || {};
       const suct = esd.suction || {};
       const disch = esd.discharge || {};
@@ -4563,7 +4568,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Hesaplanan Boşaltma Çapı:", `YB: ${disch.calculated_size_in || disch.selected_size_in || '-'}" (DN${disch.calculated_dn_mm || '-'}) • DB: ${suct.calculated_size_in || suct.selected_size_in || '-'}" (DN${suct.calculated_dn_mm || '-'})`],
         ["Tam Geçişli Hat ESD Çapı:", `Basma: ${disch.selected_size_in || '-'}" • Emiş: ${suct.selected_size_in || '-'}"`],
         ["Önerilen Paralel BDV Sayısı:", `${disch.recommended_duty_count || 1} Aktif (Kurulu: ${esd.esd_count || 2} Adet)`],
-        ["Spec 4500 §5.11 ESD Şartı:", `Binalara ≥35 m · 1 barg ≤60 s (${utilBdv.esd_60s_compliant ? "✓ UYGUN" : `Mevcut ${esd.depressurization_time_min ?? 15} dk`}) · Yağlamalı Plug · Gas-over-Oil Fail-Open`],
+        ["Spec 4500 §5.11 ESD Şartı:", `Binalara ≥35 m · 1 barg ≤60 s (Girilen hedef süre: ${esd.depressurization_time_min ?? "-"} dk) · Yağlamalı Plug · Gas-over-Oil Fail-Open`],
       ];
     } else if (key === "ultrasonic_meter") {
       const usm = eq.ultrasonic_meter || {};
@@ -4594,7 +4599,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       tag = `PIG-R-56"x48"`;
       sub = `Suction Pig Alıcı Kovanı & İstasyon Yan Vanaları (4500 §5.4, §5.12–13)`;
       rows = [
-        ["Kovan Ölçüsü:", `${pig.receiver || 'PIG-R 56"x48" (ANSI Class 600)'}`],
+        ["Kovan Ölçüsü:", `${pig.receiver || "-"}`],
         ["İşletme Basıncı:", `${sm.suction_pressure_bar || 45.0} bar(a)`],
         ["İstasyon Yan & Ana Vana:", `${pig.side_valves || "Gas-over-Oil Fail-Closed"} · ΔP Kilidi: ${pig.dp_interlock_barg || "0.5–4.0 barg"}`],
         ["Loading & Station Bypass:", `${pig.loading_line || "4500 §5.12 Loading"} · ${pig.station_bypass_check || "4500 §5.13 Non-Slam Check Bypass"}`],
@@ -4625,7 +4630,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["ASV Loop Çapı:", `${antiSurgeLine.nominal_size_in || '5"'} (${antiSurgeLine.flow_kgs || 8.16} kg/s)`],
         ["ASV Header Çapı:", `${pLines.station_recycle?.nominal_size_in || '6"'} (mevcut ara header)`],
         ["Stroking Süresi:", `< ${eq.turbo_compressors?.anti_surge_stroke_time_s || 1.5} saniye (Tam Açılma)`],
-        ["Surge Sınır Debisi:", `${eq.turbo_compressors?.surge_limit_flow_kgs || (sm.total_mass_flow_kgs / numComps * 0.65).toFixed(1)} kg/s`],
+        ["Varsayılan Surge Debisi (%68):", `${eq.turbo_compressors?.surge_limit_flow_kgs ?? "-"} kg/s`],
         ["Kontrol Mantığı:", `SLL + %10 ASCL Emniyet Çizgisi`],
         ["Akustik İyileştirme:", `Kademeli difüzör trim / düşük gürültülü trim`],
       ];
@@ -4667,7 +4672,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         ["Basınçlı Hava & Kurutucu:", `${ca.demand_nm3h || "-"} Nm³/h · ${ca.compressor_configuration || "1+1 %100 VFD Eş-Yaşlandırma"}`],
         ["Hava Kalitesi & Tank (4320/4330):", `${ca.dewpoint_c ?? -40} °C Çiy Noktası (Alarm ${ca.high_dewpoint_alarm_c ?? -20} °C) · Tank ${ca.receiver_volume_m3 ?? 25} m³ (≥${ca.holdup_time_min ?? 10} dk) · ≥304 SS`],
         ["Kullanım Gazı Skidi (Özel §4.8.6):", `Çekiş: ${ug.takeoff_location || "Gas Cooler Girişi"} · Kapasite ${ug.calculated_demand_sm3h || 1485} Sm³/h (Min 1485) · Harici MCC Elektrik Isıtıcı + Odorizer + PE`],
-        ["Power Gas & Metanol Dehidratör:", `${pg.design_pressure_bar ?? 82.5} bar(g) (%110 MAOP) · Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C · 1\" Drop / 1/2\" SS`],
+        ["Power Gas & Metanol Dehidratör:", `${pg.design_pressure_bar ?? 82.5} bar(g) (${pg.design_pressure_basis || "%110 MAOP"}) · Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C · 1\" Drop / 1/2\" SS`],
         ["Isıtma Glikol & Emniyet (§11 / §5.12-13):", `${hg.heat_load_kw || "-"} kWth (${hg.medium || "90/70 °C %50/%50 Glikol"} · 2×70% Kazan · 3×50% Pompa) · ${sb.station_bypass_check || "Non-Slam Check Bypass"}`],
       ];
     } else if (key === "guard_shelter") {
@@ -4836,8 +4841,6 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       const esd = eq.esd_sizing || {};
       const esdCountVal = Number(esd.esd_count || 2);
       const esdDutyVal = Number(esd.esd_duty_count || 1);
-      const esdDpVal = esd.allowable_dp_bar ?? 0.5;
-      const esdTypeVal = esd.valve_type || "full_bore_ball";
       const bdvTimeVal = esd.depressurization_time_min ?? 15;
       const hpVolVal = esd.esd_hp_volume_m3 ?? 50.0;
       const lpVolVal = esd.esd_lp_volume_m3 ?? 40.0;
@@ -4865,19 +4868,6 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
               Eşzamanlı Aktif ESD
               <select id="hud-esd-duty" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:4px; padding:2px 4px; font-size:10px;">
                 ${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${esdDutyVal === n ? "selected" : ""}>${n} Aktif</option>`).join("")}
-              </select>
-            </label>
-            <label style="color:#cbd5e1; display:flex; flex-direction:column; gap:2px;">
-              İzin Verilen ΔP (bar)
-              <input type="number" id="hud-esd-dp" step="0.05" min="0.05" value="${escapeHtml(esdDpVal)}" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:4px; padding:2px 4px; font-size:10px; font-family:monospace;" />
-            </label>
-            <label style="color:#cbd5e1; display:flex; flex-direction:column; gap:2px;">
-              ESD Vana Tipi
-              <select id="hud-esd-type" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:4px; padding:2px 4px; font-size:10px;">
-                <option value="full_bore_ball" ${esdTypeVal === "full_bore_ball" ? "selected" : ""}>Full-Bore Ball</option>
-                <option value="ball" ${esdTypeVal === "ball" ? "selected" : ""}>Ball</option>
-                <option value="butterfly" ${esdTypeVal === "butterfly" ? "selected" : ""}>Butterfly</option>
-                <option value="gate" ${esdTypeVal === "gate" ? "selected" : ""}>Gate</option>
               </select>
             </label>
             <label style="grid-column: 1 / -1; color:#cbd5e1; display:flex; justify-content:space-between; align-items:center; gap:6px;">
@@ -5027,6 +5017,7 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
       ["Gaz Hızı / Sınır & EVR:", `${vel.toFixed(2)} / ≤ ${maxVelLimit.toFixed(1)} m/s (%${evr.toFixed(1)} EVR)`],
       ["Birim Basınç Kaybı:", `${dp.toFixed(3)} bar / 100m`],
       ["Boru Malzemesi:", escapeHtml(lineData.pipe_material || suctLine.pipe_material || "API 5L X70")],
+      ...(chokedLines.includes(directLine?.tag) ? [["ΔP:", escapeHtml(t("station_line_choked", uiLang))]] : []),
     ];
 
     return `
@@ -5271,16 +5262,12 @@ export function createStation3dView(container, stationData, onSelectEquipment, o
         if (typeof options.onUpdateSafetyInputs !== "function") return;
         const esdCount = parseInt(hudEl.querySelector("#hud-esd-count")?.value || "2", 10);
         const esdDuty = parseInt(hudEl.querySelector("#hud-esd-duty")?.value || "1", 10);
-        const esdDp = parseFloat(hudEl.querySelector("#hud-esd-dp")?.value);
-        const esdType = hudEl.querySelector("#hud-esd-type")?.value || "full_bore_ball";
         const bdvTime = parseFloat(hudEl.querySelector("#hud-esd-bdv-time")?.value);
         const hpVol = parseFloat(hudEl.querySelector("#hud-esd-hp-vol")?.value);
         const lpVol = parseFloat(hudEl.querySelector("#hud-esd-lp-vol")?.value);
         options.onUpdateSafetyInputs({
           esd_count: Number.isFinite(esdCount) ? esdCount : 2,
           esd_duty_count: Number.isFinite(esdDuty) ? Math.min(esdCount, esdDuty) : 1,
-          esd_allowable_dp_bar: Number.isFinite(esdDp) && esdDp > 0 ? esdDp : 0.5,
-          esd_valve_type: esdType,
           bdv_depressurization_time_min: Number.isFinite(bdvTime) && bdvTime > 0 ? bdvTime : 15,
           esd_hp_volume_m3: Number.isFinite(hpVol) && hpVol > 0 ? hpVol : 50.0,
           esd_lp_volume_m3: Number.isFinite(lpVol) && lpVol > 0 ? lpVol : 40.0,

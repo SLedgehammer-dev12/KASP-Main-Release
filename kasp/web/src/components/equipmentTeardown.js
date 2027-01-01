@@ -64,7 +64,7 @@ function infoRows(key, ctx, lang = "tr") {
     return [
       [isEn ? "Equipment" : "Ekipman", `V-101 … ${endTag} · ${nCyc} ${isEn ? "units" : "ünite"} (%${cyc.unit_capacity_pct ?? 50})`],
       [isEn ? "Process pressure" : "Proses basıncı", `${pSuc} bar(a)`],
-      [isEn ? "Clean / dirty ΔP" : "Temiz / kirli ΔP", `${dpCyc} bar (≤ 0.400 / 0.700 bar)`],
+      [isEn ? "Clean / dirty ΔP" : "Temiz / kirli ΔP", `${dpCyc} bar${cyc.pressure_drop_assumed ? ` ${t("assumed_tag", isEn ? "en" : "tr")}` : ""} (≤ 0.400 / 0.700 bar)`],
       [isEn ? "Inlet temperature" : "Giriş sıcaklığı", `${tSuc} °C`],
       [isEn ? "Unit flow / tubes" : "Ünite debisi / tüp", `${flowCyc} kg/s · ${cyc.internal_cyclone_elements ?? "-"} ${isEn ? "tubes" : "tüp"}`],
       [isEn ? "Filtration grade (5260)" : "Ayırma hassasiyeti (5260)", isEn ? "≥ 8 µm 100% · ≥ 4 µm 90%" : "≥ 8 µm %100 · ≥ 4 µm %90"],
@@ -114,6 +114,9 @@ function infoRows(key, ctx, lang = "tr") {
     ];
     const design = eq.air_coolers?.detailed_design;
     if (design) {
+      if (design.design_ok === false) {
+        rows.push([isEn ? "API 661 status" : "API 661 durumu", isEn ? "Design failed" : "Tasarım başarısız"]);
+      }
       rows.push([
         isEn ? "API 661 area" : "API 661 alan",
         `${Number(design.actual_area_m2 || 0).toFixed(1)} m² (%${Number(design.overdesign_pct || 0).toFixed(1)} overdesign)`,

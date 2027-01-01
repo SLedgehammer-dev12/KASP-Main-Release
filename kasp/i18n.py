@@ -11,6 +11,29 @@ from release_metadata import APP_VERSION, RELEASE_TAG
 ALL_LOGS_LABEL = "ALL LOGS"
 
 _EXACT_TRANSLATIONS = {
+    "Yakıt Gazı (mol %):": "Fuel Gas (mol %):",
+    "Boş: proses gazı (örn. METHANE 95; ETHANE 5)": "Blank: process gas (e.g. METHANE 95; ETHANE 5)",
+    "Türbin yakıtı proses gazından farklıysa bileşimini mol % olarak girin.": "If the turbine fuel differs from the process gas, enter its composition in mol %.",
+    "Test Devri [rpm] (Opsiyonel):": "Test Speed [rpm] (Optional):",
+    "Tasarım (Garanti) Devri [rpm] (Opsiyonel):": "Design (Guarantee) Speed [rpm] (Optional):",
+    "Yük ve gücün karara katılması için iki devir de girilmelidir; boşsa karar yalnızca verime dayanır.": "Enter both speeds to judge head and power; if blank, the verdict uses efficiency only.",
+    "Debi (Tek Ünite):": "Flow (One Unit):",
+    "Düzeltilmiş Güç / Isı Oranı:": "Corrected Power / Heat Rate:",
+    "Performans Durumu": "Performance Status",
+    "Performans Durumu:": "Performance Status:",
+    "ψ (Basınç katsayısı, varsayım)": "ψ (Head coefficient, assumed)",
+    "φ (Debi katsayısı, varsayım)": "φ (Flow coefficient, assumed)",
+    "Çark sayısı (tahmin)": "Impeller count (estimate)",
+    "H_çark (kJ/kg)": "H_impeller (kJ/kg)",
+    "Ns (Balje Özgül Hız, ψ ve φ varsayımından)": "Ns (Balje specific speed, from assumed ψ and φ)",
+    "Ds (Balje Özgül Çap, ψ ve φ varsayımından)": "Ds (Balje specific diameter, from assumed ψ and φ)",
+    "UYGUN": "ACCEPTABLE",
+    "DİKKAT": "ATTENTION",
+    "KRİTİK": "CRITICAL",
+    "REFERANS YOK": "NO REFERENCE",
+    "⚠️ Hesaplama Uyarıları": "⚠️ Calculation Warnings",
+    "Tasarım hesaplaması tamamlandı": "Design calculation finished",
+    "uyarı var, sonuç paneline bakın": "warning(s), see the results panel",
     "Son etkin yönetici silinemez, pasife alınamaz veya rolü değiştirilemez.": "The last active administrator cannot be deleted, deactivated or given another role.",
     "Kullanıcı güncellenemedi.": "The user could not be updated.",
     f"KASP v{APP_VERSION} - Termodinamik Analiz": f"KASP v{APP_VERSION} - Thermodynamic Analysis",
@@ -44,6 +67,20 @@ _EXACT_TRANSLATIONS = {
 }
 
 _SUBSTRING_TRANSLATIONS = {
+    "Turbin Gucu": "Turbine Power",
+    "Kompresor Mil Gucu": "Compressor Shaft Power",
+    "puan (k=2)": "points (k=2)",
+    "Fallback Uyarısı:": "Fallback Warning:",
+    "Hiçbir hal denklemi çalışmadığı için ideal gaz yaklaşımı kullanıldı.": "No equation of state worked, so the ideal gas approximation was used.",
+    "İstenen hal denklemi kullanılamadı; hesaplamada kullanılan: ": "The selected equation of state could not be used; the calculation used: ",
+    "Termodinamik kütüphane bazı noktalarda yedek hesap yolu kullandı.": "The thermodynamic library used a backup calculation path at some points.",
+    "Girilen k_ij değerleri": "The entered k_ij values",
+    "hesabında kullanılmadı; yalnızca PR, SRK ve CCP bu değerleri kullanır.": "do not apply to this calculation; only PR, SRK and CCP use them.",
+    "Yüksek CO₂": "High CO₂",
+    "Hidrojen Karışımı": "Hydrogen Mixture",
+    "Zengin Gaz": "Rich Gas",
+    "En düşük Z sapmasını <b>GERG-2008</b> verir.": "<b>GERG-2008</b> gives the lowest Z deviation.",
+    "Tek fazlı gazda en düşük Z sapmasını <b>GERG-2008</b> verir.": "<b>GERG-2008</b> gives the lowest Z deviation for single-phase gas.",
     "Kompresör Analiz ve Seçim Platformu": "Compressor Analysis and Selection Platform",
     "Gelişmiş termodinamik, akışkan dinamiği ve turbomakine hesaplamaları için Python tabanlı platform.": "Python-based platform for advanced thermodynamic, fluid dynamics, and turbomachinery calculations.",
     "V4.6 Yenilikleri: Responsive UI, QScrollArea sol panel, DPI ölçeklendirme.": "V4.6 updates: responsive UI, left-side QScrollArea panel, DPI scaling.",
@@ -146,6 +183,12 @@ _SUBSTRING_TRANSLATIONS = {
     "⚠️ Çok yüksek sıcaklık": "⚠️ Very high temperature",
     "Birim dönüşüm hatası": "Unit conversion error",
     "Debi değeri zorunludur": "Flow rate is required",
+    "Politropik verim yüzde olarak girilmelidir: %1'den büyük, en fazla %100 (örnek: 80, 0.80 değil).": "Enter polytropic efficiency as a percentage: above 1%, at most 100% (example: 80, not 0.80).",
+    "Mekanik verim yüzde olarak girilmelidir: %1'den büyük, en fazla %100 (örnek: 98, 0.98 değil).": "Enter mechanical efficiency as a percentage: above 1%, at most 100% (example: 98, not 0.98).",
+    "Isıl verim yüzde olarak girilmelidir: %1'den büyük, en fazla %100 (örnek: 35, 0.35 değil).": "Enter thermal efficiency as a percentage: above 1%, at most 100% (example: 35, not 0.35).",
+    "Kademe sayısı tam sayı olmalıdır.": "The number of stages must be a whole number.",
+    "Ara soğutucu basınç kaybı %0 ile %50 arasında olmalıdır.": "Intercooler pressure loss must be between 0% and 50%.",
+    "Ara soğutucu sıcaklığı -273.15 °C'den büyük, en fazla 200 °C olmalıdır (birim: °C, K, °F veya °R; boşsa °C).": "Intercooler temperature must be above -273.15 °C and at most 200 °C (unit: °C, K, °F or °R; °C if empty).",
     "Debi sonlu bir sayı olmalıdır": "Flow rate must be a finite number",
     "Debi pozitif olmalıdır": "Flow must be positive",
     "⚠️ Çok yüksek debi": "⚠️ Very high flow rate",
@@ -238,6 +281,15 @@ def apply_window_language(widget: QWidget) -> None:
         _apply(widget)
     except ImportError:
         pass
+
+
+def set_tr_text(label, text: str) -> None:
+    """Show `text` translated and keep it as the source for the next language change."""
+    shown = tr(text)
+    label.setText(shown)
+    if hasattr(label, "setProperty"):
+        label.setProperty("tr_text", text)
+        label.setProperty("tr_shown", shown)
 
 
 def tr(text: str) -> str:

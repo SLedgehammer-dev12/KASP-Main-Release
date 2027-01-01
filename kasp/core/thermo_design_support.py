@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from kasp.core.constants import API_617_DRIVER_MARGIN_PCT
+from kasp.core.settings import EngineSettings
 
 
 ENGINE_VERSION = "1.3.0 (V4.5 — 6-Method Engine)"
@@ -229,6 +230,7 @@ def build_stage_result(
     delta_h_source="enthalpy",
     invalid_stage_power=False,
     liquid_knockout_kg_h=0.0,
+    knockout_method=None,
     mass_flow_kgs=None,
 ):
     return {
@@ -247,6 +249,7 @@ def build_stage_result(
         "energy_balance_ok": bool(energy_balance_ok),
         "invalid_stage_power": bool(invalid_stage_power),
         "liquid_knockout_kg_h": float(liquid_knockout_kg_h or 0.0),
+        "knockout_method": knockout_method,
         "mass_flow_kgs": float(mass_flow_kgs) if mass_flow_kgs is not None else None,
         "power_consistency_check_kw": power_consistency_check_kw,
         "z_avg": z_avg,
@@ -312,6 +315,17 @@ def summarize_method_convergence(staged_results):
             }
         )
     return summaries
+
+
+def fuel_not_combustible_warning(lhv_kj_kg):
+    """Warning for a gas that cannot be used as turbine fuel (screening limit), else None."""
+    if lhv_kj_kg >= EngineSettings.MIN_FUEL_LHV_KJ_KG:
+        return None
+    return (
+        f"Yakıt tüketimi hesaplanmadı: yakıt gazının alt ısıl değeri {lhv_kj_kg:.0f} kJ/kg, ön kontrol "
+        f"sınırının ({EngineSettings.MIN_FUEL_LHV_KJ_KG:.0f} kJ/kg) altında. Türbin için ayrı bir yakıt gazı "
+        "bileşimi girin."
+    )
 
 
 def build_design_results_payload(
@@ -383,8 +397,11 @@ def build_design_results_payload(
         warnings.append("Ağır C6+ hidrokarbonlarda düşük sıcaklık + yüksek PR kombinasyonu faz zarfına yakın - proses şartları gözden geçirilmeli")
     total_knockout = sum(float(s.get("liquid_knockout_kg_h", 0.0) or 0.0) for s in staged_results)
     if total_knockout > 0.01:
+        methods = {"pr_fugacity": "Peng-Robinson fugasite flash", "wilson": "Wilson bağıntısı"}
+        used = sorted({methods[s["knockout_method"]] for s in staged_results if s.get("knockout_method") in methods})
         warnings.append(
             f"Ara soğutucularda toplam {total_knockout:.2f} kg/h sıvı ayrıştırıldı (Knockout Drum aktif)."
+            + (f" Yöntem: {', '.join(used)}." if used else "")
         )
     return {
         "t_out": final_t_out_k - 273.15,
@@ -408,7 +425,7 @@ def build_design_results_payload(
         "power_motor_total_kw": motor_kw * num_units,
         "power_unit_total_kw": unit_kw * num_units,
         "mech_loss_total_kw": mech_loss_kw * num_units,
-        "fuel_total_kgh": fuel_kgh * num_units,
+        "fuel_total_kgh": None if fuel_kgh is None else fuel_kgh * num_units,
         "mass_flow_total_kgs": total_mass_flow_kgs,
         "heat_rate": heat_rate,
         "driver_thermal_efficiency_pct": (
@@ -440,16 +457,6 @@ def build_design_results_payload(
         "fallback_states": [],
         "fallback_stage_numbers": [],
         "engine_version": ENGINE_VERSION,
-    }
-
-
-def build_uncertainty_measurements(inputs):
-    inp = inputs if isinstance(inputs, dict) else {}
-    return {
-        "p_in": _coerce_float(inp.get("p_in"), 101325.0),
-        "p_out": _coerce_float(inp.get("p_out"), 300000.0),
-        "t_in": _coerce_float(inp.get("t_in"), 300.0),
-        "flow": _coerce_float(inp.get("flow"), 10.0),
     }
 
 

@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from dataclasses import dataclass, field, fields, is_dataclass, asdict
 
+from kasp.core.properties import ThermodynamicSolver
+
 from air_cooler_neqsim import (
     has_neqsim,
     start_jvm as neqsim_start_jvm,
@@ -505,6 +507,9 @@ class AirFinnedGasCooler:
         self.saturation_note = ""
         self._cache = {}
         self._cache_max = 4096
+        self._saturation = {}  # by pressure
+        self._profiles = {}  # by (P, T in, T out)
+        self._gas_path = None  # (P, coldest T, state): a full flash found gas here, so every warmer point is gas
         self.kompozisyon_raw = akiskan_kompozisyon.copy()
         raw_total = sum(v["yuzde"] for v in self.kompozisyon_raw.values()) if self.kompozisyon_raw else 0.0
         self.mol_kompozisyon_coolprop = self._kutlesel_mol_cevir(self.kompozisyon_raw)
@@ -616,7 +621,7 @@ class AirFinnedGasCooler:
                 T_ref = Q_(60, "degF").to("kelvin").m
 
             state = self._init_abstract_state()
-            state.update(CP.PT_INPUTS, P_ref, T_ref)
+            self._flash_pt(state, P_ref, T_ref)
             d_std = state.rhomass()
 
             if "sm3/h" in unit:
@@ -629,7 +634,7 @@ class AirFinnedGasCooler:
 
         if "am3/h" in unit:
             state = self._init_abstract_state()
-            state.update(CP.PT_INPUTS, P_giris_SI, T_giris_SI)
+            self._flash_pt(state, P_giris_SI, T_giris_SI)
             d_act = state.rhomass()
             return Q_(m_dot_val, "m**3/h").to("m**3/s").m * d_act
 
@@ -668,6 +673,16 @@ class AirFinnedGasCooler:
         return faz_isim
 
     def _get_saturation_properties(self, P_Pa):
+        if P_Pa not in self._saturation:
+            self._saturation[P_Pa] = self._solve_saturation_properties(P_Pa)
+        sat = self._saturation[P_Pa]
+        if sat:
+            self.saturation_backend = sat["backend"]
+            self.saturation_fallback_applied = sat["fallback_applied"]
+            self.saturation_note = sat["note"]
+        return sat
+
+    def _solve_saturation_properties(self, P_Pa):
         first = "GERG-2008" if self.engine == "neqsim" else self.eos
         resolved_keys = [resolve_fluid_name(k) for k in self.bilesen_keys]
         try:
@@ -734,7 +749,13 @@ class AirFinnedGasCooler:
             return None
         return sigma_sum / frac_sum
 
-    def _build_cooling_profile(self, P_Pa, T_in_SI, T_out_SI, n_leg=25):
+    def _build_cooling_profile(self, P_Pa, T_in_SI, T_out_SI):
+        key = (P_Pa, T_in_SI, T_out_SI)
+        if key not in self._profiles:
+            self._profiles[key] = self._solve_cooling_profile(*key)
+        return self._profiles[key]
+
+    def _solve_cooling_profile(self, P_Pa, T_in_SI, T_out_SI, n_leg=25):
         """Dense (T, H) points along the cooling path, sorted by H ascending."""
         points = []
         sat = self._get_saturation_properties(P_Pa)
@@ -817,7 +838,7 @@ class AirFinnedGasCooler:
         R_wall = (tube_od * np.log(tube_od / D_i) / (2.0 * geom_params['tube_k'])) * AC.A_increase
         R_in_fouling = geom_params['fouling_in'] * (tube_od * AC.A_increase / D_i)
         R_out_fouling = geom_params['fouling_out']
-        R_out = 1.0 / (eta_o * h_o_actual)
+        R_out = 1.0 / h_o_actual  # h_Briggs_Young already contains the fin efficiency
 
         L_seg = geom_params['tube_length'] * geom_params['tube_passes'] / N
         roughness = 4.5e-5
@@ -956,6 +977,25 @@ class AirFinnedGasCooler:
             "segments": seg_list,
         }
 
+    def _flash_pt(self, state, P_Pa, T_K):
+        """PT flash; where it fails (common with H2 blends), the clearly-gas rule of the core imposes the gas phase."""
+        try:
+            state.update(CP.PT_INPUTS, P_Pa, T_K)
+        except ValueError:
+            if not self._is_clearly_gas(P_Pa, T_K):
+                raise
+            state.specify_phase(CP.iphase_gas)
+            try:
+                state.update(CP.PT_INPUTS, P_Pa, T_K)
+            finally:
+                state.unspecify_phase()
+
+    def _is_clearly_gas(self, P_Pa, T_K):
+        key = ("G", P_Pa, T_K)
+        if key not in self._cache:
+            self._cache[key] = ThermodynamicSolver()._is_clearly_gas(self._coolprop_karisim_str_olustur(), P_Pa, T_K)
+        return self._cache[key]
+
     def _update_state_at_pt(self, state, P_Pa, T_K):
         sat = self._get_saturation_properties(P_Pa)
         if sat and sat["T_bubble"] + SATURATION_TOLERANCE_K < T_K < sat["T_dew"] - SATURATION_TOLERANCE_K:
@@ -967,7 +1007,7 @@ class AirFinnedGasCooler:
 
         for dT in (0.0, 0.05, -0.05, 0.25, -0.25, 0.5, -0.5):
             try:
-                state.update(CP.PT_INPUTS, P_Pa, T_K + dT)
+                self._flash_pt(state, P_Pa, T_K + dT)
                 return
             except Exception:
                 continue
@@ -989,12 +1029,49 @@ class AirFinnedGasCooler:
                     pass
             raise
 
+    def _start_gas_path(self, P_Pa, T_coldest_K):
+        """Confirm single-phase gas at the cold end; the slow stability test of a mixture flash is then not repeated.
+
+        At constant pressure the two-phase region is one temperature interval, so nothing condenses above a gas point.
+        """
+        if self.engine != "CoolProp" or self.eos != "HEOS" or len(self.bilesen_keys) < 2:
+            return
+        if self._gas_path and self._gas_path[0] == P_Pa and self._gas_path[1] <= T_coldest_K:
+            return
+        self._gas_path = None
+        try:
+            if self._get_saturation_properties(P_Pa) or self._phase_at_pt(P_Pa, T_coldest_K) not in (
+                "Gaz", "Süperkritik Gaz"
+            ):
+                return
+            state = self._init_abstract_state()
+            state.specify_phase(CP.iphase_gas)
+        except Exception:
+            return
+        self._gas_path = (P_Pa, T_coldest_K, state)
+
+    def _gas_path_state(self, P_Pa, T_K):
+        """State on the confirmed gas path (valid until the next call), or None: use a full flash."""
+        if not self._gas_path or self._gas_path[0] != P_Pa or T_K < self._gas_path[1]:
+            return None
+        try:
+            self._gas_path[2].update(CP.PT_INPUTS, P_Pa, T_K)
+            return self._gas_path[2]
+        except Exception:
+            return None
+
+    def _phase_at_pt(self, P_Pa, T_K):
+        key = ("F", P_Pa, T_K)
+        if key not in self._cache:
+            self._cache[key] = self._gercek_faz_belirle(self._build_state_from_pt(P_Pa, T_K))
+        return self._cache[key]
+
     def _h_at_pt(self, P_Pa, T_K):
         key = (round(P_Pa, 0), round(T_K, 3))
         cached = self._cache.get(("H", key))
         if cached is not None:
             return cached
-        val = self._build_state_from_pt(P_Pa, T_K).hmass()
+        val = (self._gas_path_state(P_Pa, T_K) or self._build_state_from_pt(P_Pa, T_K)).hmass()
         if len(self._cache) >= self._cache_max:
             self._cache.clear()
         self._cache[("H", key)] = val
@@ -1241,13 +1318,16 @@ class AirFinnedGasCooler:
         mw_list = []
         visc_list = []
         cond_list = []
-        state = self._init_abstract_state()
         is_liquid = False
         try:
-            state.update(CP.PT_INPUTS, P_Pa, T_K)
+            state = self._gas_path_state(P_Pa, T_K)
+            if state is None:
+                state = self._init_abstract_state()
+                self._flash_pt(state, P_Pa, T_K)
             rho = state.rhomass()
             cp = state.cpmass()
-            is_liquid = (state.phase() == CP.iphase_liquid) or (rho > 350.0)
+            # A HEOS mixture flash also reports "liquid" for gas; same density limit as _gercek_faz_belirle
+            is_liquid = (state.phase() == CP.iphase_liquid and rho >= 300.0) or (rho > 350.0)
         except Exception:
             rho, cp = self._two_phase_density_cp_fallback(P_Pa, T_K)
             is_liquid = (rho > 350.0)
@@ -1368,7 +1448,8 @@ class AirFinnedGasCooler:
         T_out_Q,
         air_in_Q,
         air_out_Q,
-        geom_params
+        geom_params,
+        p_atm_pa=DEFAULT_ATM_PRESSURE_PA,
     ):
         P_in_SI, T_in_SI = self._birim_cevir_P_T(P_in_Q, T_in_Q)
         P_out_SI, _ = self._birim_cevir_P_T(P_out_Q, T_in_Q)
@@ -1381,9 +1462,8 @@ class AirFinnedGasCooler:
         T_avg_SI = (T_in_SI + T_out_SI) / 2.0
         P_avg_SI = (P_in_SI + P_out_SI) / 2.0
         
-        props_in = self.get_mixture_transport_properties(P_in_SI, T_in_SI)
-        props_out = self.get_mixture_transport_properties(P_out_SI, T_out_SI)
-        
+        self._start_gas_path(P_avg_SI, T_out_SI)
+
         H_in = self._h_at_pt(P_in_SI, T_in_SI)
         H_out = self._h_at_pt(P_out_SI, T_out_SI)
         Q_total_W = m_dot_SI * (H_in - H_out)
@@ -1418,13 +1498,13 @@ class AirFinnedGasCooler:
                 "conductivity": x_avg * props_vap["conductivity"] + (1 - x_avg) * k_l,
                 "density": rho_tp,
                 "cp": x_avg * props_vap["cp"] + (1 - x_avg) * cp_l,
-                "mw": props_in["mw"]
+                "mw": props_vap["mw"]
             }
         else:
             props_avg = self.get_mixture_transport_properties(P_avg_SI, T_avg_SI)
         
         T_air_avg = (air_in_SI + air_out_SI) / 2.0
-        rho_air = 101325.0 / (287.05 * T_air_avg)
+        rho_air = p_atm_pa / (287.05 * T_air_avg)
         Cp_air = 1007.0
         mu_air = 1.85e-5
         k_air = 0.0263
@@ -1492,7 +1572,7 @@ class AirFinnedGasCooler:
         R_in = (geom_params['tube_od'] * AC.A_increase / (D_i * h_inside))
         R_in_fouling = geom_params['fouling_in'] * (geom_params['tube_od'] * AC.A_increase / D_i)
         R_out_fouling = geom_params['fouling_out']
-        R_out = 1.0 / (eta_o * h_o_actual)
+        R_out = 1.0 / h_o_actual  # h_Briggs_Young already contains the fin efficiency
         
         U_outside = 1.0 / (R_in + R_in_fouling + R_wall + R_out_fouling + R_out)
         
@@ -1550,7 +1630,7 @@ class AirFinnedGasCooler:
         draft_type = geom_params.get('draft_type', 'Forced')
         is_induced = str(draft_type).lower().startswith('induced') or 'indü' in str(draft_type).lower()
         T_air_fan = air_out_SI if is_induced else air_in_SI
-        rho_air_fan = 101325.0 / (287.05 * T_air_fan)
+        rho_air_fan = p_atm_pa / (287.05 * T_air_fan)
         V_air_fan_m3_s = m_dot_air / rho_air_fan
         
         fan_diameter = geom_params.get('fan_diameter', 2.44)
@@ -1618,8 +1698,8 @@ class AirFinnedGasCooler:
             "gas_dP_bar": dP_process_total_Pa / 1e5,
             "gas_dP_friction_bar": dP_process_friction / 1e5,
             "gas_dP_minor_bar": dP_process_minor / 1e5,
-            "gas_in_phase": self._gercek_faz_belirle(self._build_state_from_pt(P_in_SI, T_in_SI)),
-            "gas_out_phase": self._gercek_faz_belirle(self._build_state_from_pt(P_out_SI, T_out_SI)),
+            "gas_in_phase": self._phase_at_pt(P_in_SI, T_in_SI),
+            "gas_out_phase": self._phase_at_pt(P_out_SI, T_out_SI),
             "condensation_applied": is_condensing,
             "dP_dynamic_Pa": dP_dynamic,
             "dP_plenum_Pa": dP_plenum,
@@ -1648,7 +1728,8 @@ class AirFinnedGasCooler:
         T_in_Q,
         air_in_Q,
         V_air_m3_h,
-        geom_params
+        geom_params,
+        p_atm_pa=DEFAULT_ATM_PRESSURE_PA,
     ):
         P_in_SI, T_in_SI = self._birim_cevir_P_T(P_in_Q, T_in_Q)
         P_out_SI, _ = self._birim_cevir_P_T(P_out_Q, T_in_Q)
@@ -1656,7 +1737,7 @@ class AirFinnedGasCooler:
         m_dot_SI = self._birim_cevir_m_dot(m_dot_val, m_dot_unit, P_in_SI, T_in_SI)
         air_in_SI = air_in_Q.to("kelvin").m
 
-        rho_air_in = 101325.0 / (287.05 * air_in_SI)
+        rho_air_in = p_atm_pa / (287.05 * air_in_SI)
         Cp_air = 1007.0
         mu_air = 1.85e-5
         k_air = 0.0263
@@ -1792,7 +1873,7 @@ class AirFinnedGasCooler:
                     Ft = 1.0
 
             T_air_avg = (air_in_SI + T_air_out_c) / 2.0
-            rho_air_avg = 101325.0 / (287.05 * T_air_avg)
+            rho_air_avg = p_atm_pa / (287.05 * T_air_avg)
             h_o_bare = ht.air_cooler.h_Briggs_Young(
                 m=m_dot_air,
                 A=AC.A,
@@ -1840,7 +1921,7 @@ class AirFinnedGasCooler:
             R_in = (geom_params['tube_od'] * AC.A_increase / (D_i * h_in_val)) if (h_in_val > 0 and D_i > 0) else 1e-4
             R_in_fouling = geom_params['fouling_in'] * (geom_params['tube_od'] * AC.A_increase / D_i)
             R_out_fouling = geom_params['fouling_out']
-            R_out = 1.0 / (eta_outside * h_o_act) if (eta_outside * h_o_act > 0) else 1e-4
+            R_out = 1.0 / h_o_act if h_o_act > 0 else 1e-4
 
             U_val = 1.0 / (R_in + R_in_fouling + R_wall + R_out_fouling + R_out)
             Q_transfer_val = U_val * A_actual * (Ft * lmtd)
@@ -1886,7 +1967,7 @@ class AirFinnedGasCooler:
 
         # Air-side ESDU dP
         T_air_avg = (air_in_SI + T_air_out_SI) / 2.0
-        rho_air_avg = 101325.0 / (287.05 * T_air_avg)
+        rho_air_avg = p_atm_pa / (287.05 * T_air_avg)
         dP_air = ht.air_cooler.dP_ESDU_high_fin(
             m=m_dot_air,
             A_min=AC.A_min,

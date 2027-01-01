@@ -9,6 +9,7 @@ import { icon } from "../../vendor/icons.js";
 import { projectStore, updateInput, escapeHtml } from "../store/projectStore.js";
 import { uiStore, showToast } from "../store/uiStore.js";
 import { api } from "../api/client.js";
+import { t } from "../i18n/locales.js";
 
 const AVAILABLE_EOS = [
   { id: "coolprop", name: "CoolProp (HEOS Referans)", core: true },
@@ -60,17 +61,18 @@ function rankClientSide(rows) {
   const successful = cloned.filter(
     (r) => r.status === "success" && Number.isFinite(Number(r.power_kw)) && Number(r.power_kw) > 0
   );
+  const converged = successful.filter((r) => r.method_converged !== false);
 
   let ref =
-    successful.find(
+    converged.find(
       (r) =>
         r.eos === "coolprop" &&
         !r.fallback_used &&
         (String(r.method).includes("Metot 6") || String(r.method).includes("Metot 5"))
     ) ||
-    successful.find((r) => r.eos === "coolprop" && !r.fallback_used) ||
-    successful.find((r) => !r.fallback_used) ||
-    successful[0] ||
+    converged.find((r) => r.eos === "coolprop" && !r.fallback_used) ||
+    converged.find((r) => !r.fallback_used) ||
+    converged[0] ||
     null;
 
   const refPower = ref ? Number(ref.power_kw) : 0;
@@ -121,7 +123,7 @@ function rankClientSide(rows) {
 
   cloned.forEach((r, idx) => {
     r.rank = idx + 1;
-    r.is_best = idx === 0 && r.status === "success";
+    r.is_best = idx === 0 && r.status === "success" && Boolean(ref);
   });
 
   const best = cloned.find((r) => r.is_best) || null;
@@ -248,7 +250,7 @@ export function renderShootoutTab(container) {
           ${
             isSuccess
               ? `<div style="display: inline-flex; align-items: center; gap: 6px;">
-                   <span class="badge ${hasFallback ? "badge-warning" : "badge-success"}">${hasFallback ? "Yedek EOS" : "Doğrulandı"}</span>
+                   <span class="badge ${hasFallback ? "badge-warning" : "badge-success"}">${hasFallback ? "Yedek EOS" : escapeHtml(t("eos_no_fallback", uiStore.getState().lang))}</span>
                    <button type="button" class="btn btn-sm shootout-apply-btn" data-eos="${escapeHtml(effEos || reqEos)}" data-method="${escapeHtml(r.method)}" aria-label="${escapeHtml(reqEos.toUpperCase())} ve ${escapeHtml(shortMethodLabel(r.method))} kombinasyonunu tasarıma uygula" style="height: 22px; padding: 0 7px; font-size: 10px;">
                      Uygula
                    </button>
@@ -390,7 +392,7 @@ export function renderShootoutTab(container) {
 
           <p style="font-size: 12px; color: var(--color-text-secondary); margin: 0 0 12px 0;">
             Aktif gaz karışımı ve proses şartları için durum denklemlerini (EOS) ve politropik sıkıştırma yolu metotlarını paralel çalıştırır,
-            ASME PTC-10 / API 617 referans bazına göre sapmaları hesaplar ve en tutarlı kombinasyonu <b>#1 En İyi</b> olarak sıralar.
+            seçilen referans satırına göre sapmaları hesaplar ve en tutarlı kombinasyonu <b>#1 En İyi</b> olarak sıralar.
           </p>
 
           <!-- Quick Matrix Presets -->
