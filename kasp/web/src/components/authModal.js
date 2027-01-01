@@ -8,16 +8,7 @@ import { t } from "../i18n/locales.js";
 import { checkSession, loginUser } from "../store/authStore.js";
 import { uiStore, closeModal, showToast } from "../store/uiStore.js";
 import { api } from "../api/client.js";
-
-function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+import { escapeHtml } from "../store/projectStore.js";
 
 export function renderAuthModal(container) {
   const ui = uiStore.getState();

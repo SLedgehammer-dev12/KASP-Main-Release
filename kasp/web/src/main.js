@@ -6,7 +6,7 @@
 import { uiIcon } from "./utils/uiIcons.js";
 import { uiStore, setActiveTab, closeModal } from "./store/uiStore.js";
 import { authStore, checkSession } from "./store/authStore.js";
-import { projectStore, fetchPresets, recalculateGasTotal, recalculateLiveMetrics } from "./store/projectStore.js";
+import { projectStore, fetchPresets, recalculateGasTotal, recalculateLiveMetrics, escapeHtml } from "./store/projectStore.js";
 import { renderHeader } from "./components/header.js";
 import { renderDesignSidebar } from "./components/designSidebar.js";
 import { renderResultsView } from "./components/resultsView.js";
@@ -25,16 +25,6 @@ import { renderUpdateModal } from "./components/updateModal.js";
 import { updateStore, checkWebUpdates } from "./store/updateStore.js";
 import { initGasCatalog } from "./components/gasTable.js";
 import { t } from "./i18n/locales.js";
-
-function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
 
 function getFocusableElements(container) {
   if (!container) return [];

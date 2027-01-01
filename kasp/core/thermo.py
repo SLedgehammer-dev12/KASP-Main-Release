@@ -358,35 +358,6 @@ class ThermoEngine:
     def _calculate_heating_values(self, composition, source='kasp', gas_obj=None, eos_method=None):
         comp_frac = GasMixtureBuilder.validate_and_normalize(composition)
         
-        # 15°C ideal gross / net values in kJ/mol according to ISO 6976:2016
-        ISO6976_VALUES = {
-            'METHANE':        (891.56, 802.62),
-            'ETHANE':         (1562.14, 1429.35),
-            'PROPANE':        (2221.10, 2044.20),
-            'ISOBUTANE':      (2870.58, 2650.88),
-            'BUTANE':         (2880.44, 2660.74),
-            'ISOPENTANE':     (3531.68, 3270.28),
-            'PENTANE':        (3538.60, 3277.20),
-            'HEXANE':         (4197.20, 3894.10),
-            'HEPTANE':        (4855.80, 4511.00),
-            'OCTANE':         (5514.40, 5127.90),
-            'NONANE':         (6173.00, 5744.80),
-            'DECANE':         (6831.60, 6361.70),
-            'HYDROGEN':       (285.83, 241.83),
-            'HYDROGENSULFIDE':(561.43, 517.93),
-            # İnertler yanmaz → 0
-            'NITROGEN':       (0.0, 0.0),
-            'CARBONDIOXIDE':  (0.0, 0.0),
-            'WATER':          (0.0, 0.0),
-            'ARGON':          (0.0, 0.0),
-            'HELIUM':         (0.0, 0.0),
-            'OXYGEN':         (0.0, 0.0),
-            'NEON':           (0.0, 0.0),
-            'KRYPTON':        (0.0, 0.0),
-            'XENON':          (0.0, 0.0),
-            'AIR':            (0.0, 0.0),
-        }
-
         total_lhv_energy_kj_per_mole = 0 
         total_hhv_energy_kj_per_mole = 0
         total_molar_mass_mix = 0

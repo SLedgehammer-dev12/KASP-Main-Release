@@ -7,17 +7,8 @@ import { uiIcon } from "../utils/uiIcons.js";
 import { api } from "../api/client.js";
 import { authStore, hasPermission } from "../store/authStore.js";
 import { uiStore, showToast } from "../store/uiStore.js";
+import { escapeHtml } from "../store/projectStore.js";
 import { t } from "../i18n/locales.js";
-
-function escapeHtml(str) {
-  if (!str) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
 
 export function renderLogsTab(container) {
   let logs = [];

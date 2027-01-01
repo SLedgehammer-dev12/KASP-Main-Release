@@ -5,26 +5,7 @@
 import { icon } from "../../vendor/icons.js";
 import { closeModal, showToast } from "../store/uiStore.js";
 import { api } from "../api/client.js";
-
-function escapeHtml(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
-
-function escapeAttr(str) {
-  if (str === null || str === undefined) return "";
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
+import { escapeHtml } from "../store/projectStore.js";
 
 export async function renderUserModal(container) {
   let users = [];
@@ -87,10 +68,10 @@ export async function renderUserModal(container) {
                       <td style="color: var(--color-text-secondary); font-size: 11px;">${escapeHtml(u.last_login || 'Hiç girmedi')}</td>
                       <td style="text-align: center;">
                         <div style="display: inline-flex; gap: 4px;">
-                          <button class="btn btn-sm btn-reset-pw" data-id="${escapeAttr(u.id)}" data-user="${escapeAttr(u.username)}" title="Şifre Sıfırla">
+                          <button class="btn btn-sm btn-reset-pw" data-id="${escapeHtml(u.id)}" data-user="${escapeHtml(u.username)}" title="Şifre Sıfırla">
                             ${icon("lock", 12)}
                           </button>
-                          <button class="btn btn-sm btn-icon btn-del-user" data-id="${escapeAttr(u.id)}" data-user="${escapeAttr(u.username)}" title="Sil">
+                          <button class="btn btn-sm btn-icon btn-del-user" data-id="${escapeHtml(u.id)}" data-user="${escapeHtml(u.username)}" title="Sil">
                             ${icon("trash", 12)}
                           </button>
                         </div>
