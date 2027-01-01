@@ -349,9 +349,6 @@ def execute_design_calculation(
             all_turbines = []
     except Exception as exc:
         logger.warning("Could not fetch turbines from database: %s", exc)
-        results.setdefault("warnings", []).append(
-            "Türbin kataloğu okunamadı; türbin listesi bu yüzden boş. Ayrıntı sistem kayıtlarında."
-        )
         all_turbines = []
 
     num_units = max(1, int(results.get("num_units", norm_inputs.get("num_units", 1))))
@@ -382,9 +379,6 @@ def execute_design_calculation(
                 selected_units.append(unit_dict)
         except Exception as exc:
             logger.warning("Turbine selection failed: %s", exc)
-            results.setdefault("warnings", []).append(
-                "Türbin seçimi hata verdi; listenin boş olması uygun türbin olmadığı anlamına gelmez. Ayrıntı sistem kayıtlarında."
-            )
             selected_units = []
             results["turbine_selection_failed"] = True
             results.setdefault("warnings", []).append(f"Türbin seçimi yapılamadı: {exc}")
