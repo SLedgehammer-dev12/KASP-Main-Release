@@ -204,9 +204,12 @@ async def delete_project(
     return {"message": "Proje geçmişten silindi."}
 
 
-def _safe_download_filename(name: str, suffix: str, fallback: str = "kasp_project") -> str:
+_TURKISH_TO_ASCII = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+
+
+def safe_download_filename(name: str, suffix: str, fallback: str = "kasp_project") -> str:
     """Strip path separators, quotes and control characters from a download name."""
-    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._")
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip().translate(_TURKISH_TO_ASCII)).strip("._")
     return f"{base or fallback}{suffix}"
 
 
@@ -230,7 +233,7 @@ async def export_kasp(
         "modules": req.modules or {},
         "station_data": req.station_data,
     }
-    filename = _safe_download_filename(req.project_name, ".kasp")
+    filename = safe_download_filename(req.project_name, ".kasp")
     sanitized_data = sanitize_json_payload(project_data)
     json_bytes = json.dumps(sanitized_data, indent=2, ensure_ascii=False).encode("utf-8")
     
@@ -261,7 +264,7 @@ async def export_results_json(
         payload["modules"] = req.modules
     if req.station_data:
         payload["station_data"] = req.station_data
-    filename = _safe_download_filename(req.project_name, "_Sonuclar.json")
+    filename = safe_download_filename(req.project_name, "_Sonuclar.json")
     sanitized_payload = sanitize_json_payload(payload)
     json_bytes = json.dumps(sanitized_payload, indent=4, ensure_ascii=False).encode("utf-8")
     return Response(

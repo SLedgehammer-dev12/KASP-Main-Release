@@ -5,6 +5,7 @@
 
 import { uiIcon } from "../utils/uiIcons.js";
 import { api } from "../api/client.js";
+import { authStore, hasPermission } from "../store/authStore.js";
 import { uiStore, showToast } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -23,15 +24,34 @@ export function renderLogsTab(container) {
   let filterLevel = "ALL";
   let autoScroll = true;
   let eventSource = null;
+  let signedIn = false;
+  let loadError = "";
 
-  async function init() {
+  async function load() {
+    loadError = "";
     try {
       logs = await api.get("/api/v1/logs?limit=300");
-    } catch (_) {
+      startStream();
+    } catch (err) {
       logs = [];
+      loadError = err.message;
     }
     render();
-    startStream();
+  }
+
+  function onAuthChange({ user }) {
+    // Şifre değiştirme zorunluluğu kalkınca da kayıtlar yeniden yüklenir.
+    const next = Boolean(user) && !user.must_change_password;
+    if (next === signedIn) return;
+    signedIn = next;
+    if (signedIn) {
+      load();
+      return;
+    }
+    if (eventSource) eventSource.close();
+    eventSource = null;
+    logs = [];
+    render();
   }
 
   function startStream() {
@@ -100,14 +120,16 @@ export function renderLogsTab(container) {
               <span>${escapeHtml(t("logs_autoscroll", lang))}</span>
             </label>
 
+            ${signedIn && hasPermission("delete") ? `
             <button id="btn-clear-logs" class="btn btn-sm btn-danger" title="${escapeHtml(t("logs_clear", lang))}">
               ${uiIcon("trash", 12)}
               <span>${escapeHtml(t("logs_clear", lang))}</span>
-            </button>
+            </button>` : ""}
           </div>
         </div>
 
         <div id="logs-list" style="flex: 1; overflow-y: auto; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: 8px;">
+          ${signedIn ? escapeHtml(loadError) : escapeHtml(t("logs_login_required", lang))}
           ${filteredLogs.map(entry => {
             let color = "var(--color-text)";
             if (entry.level === "WARNING") color = "var(--color-warning)";
@@ -153,7 +175,9 @@ export function renderLogsTab(container) {
           logs = [];
           render();
           showToast("Log kayıtları temizlendi.");
-        } catch (_) {}
+        } catch (err) {
+          showToast(err.message, "danger");
+        }
       });
     }
 
@@ -171,5 +195,7 @@ export function renderLogsTab(container) {
       render();
     }
   });
-  init();
+  authStore.subscribe(onAuthChange);
+  render();
+  onAuthChange(authStore.getState());
 }
