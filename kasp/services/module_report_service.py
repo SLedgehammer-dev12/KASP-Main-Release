@@ -256,7 +256,7 @@ def build_module_workbook(
             ("Lokasyon", api5l.get("location_type")),
             ("Gerekli Et Kalınlığı (mm)", api5l.get("required_thickness_mm")),
             ("Seçilen Nominal (mm)", api5l.get("selected_nominal_thickness_mm")),
-            ("BOTAŞ Standart (mm)", api5l.get("botas_standard_thickness_mm")),
+            ("BOTAŞ Standart (mm)", api5l.get("botas_standard_thickness_mm") or api5l.get("botas_standard_label")),
             ("Tolerans Kuralı", api5l.get("tolerance_rule")),
             ("Uygunluk", api5l.get("is_sufficient")),
         ])

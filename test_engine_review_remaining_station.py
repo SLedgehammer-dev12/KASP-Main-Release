@@ -169,15 +169,34 @@ def test_botas_table_does_not_bind_a_grade_it_does_not_list(base):
     assert not [w for w in rec["warnings"] if "matris" in w]
 
 
-def test_wall_below_the_botas_table_is_still_reported_for_a_listed_grade():
-    rec = calculate_module("api5l", {"diameter_in": "24", "material_grade": "API 5L X65", "design_pressure_bar": 50.0})
+@pytest.mark.parametrize("grade", ["API 5L X65", "X60"])
+def test_wall_below_the_botas_table_is_still_reported_up_to_the_listed_grade(grade):
+    # The table lists X65 at 24": a weaker steel cannot justify a thinner wall than that
+    rec = calculate_module("api5l", {"diameter_in": "24", "material_grade": grade, "design_pressure_bar": 50.0})
     assert rec["results"]["recommendation"]["is_below_botas_matrix"] is True
     assert any("BOTAŞ matrisi" in w for w in rec["warnings"])
 
 
-@pytest.mark.parametrize("grade, pressure", [("X65", 100.0)])
+def test_botas_table_rounding_is_not_a_thinner_wall():
+    # 15.88 mm is the schedule wall that the table writes as 15.9
+    rec = calculate_module("api5l", {"diameter_in": "34", "material_grade": "X65", "design_pressure_bar": 75.0})
+    assert rec["results"]["recommendation"]["selected_nominal_thickness_mm"] == pytest.approx(15.88)
+    assert rec["results"]["recommendation"]["is_below_botas_matrix"] is False
+
+
+@pytest.mark.parametrize("grade, label", [("X70", "hesapla"), ("GRADE B", "")])
+def test_no_botas_label_where_the_table_has_no_value(grade, label):
+    rec = calculate_module("api5l", {
+        "diameter_in": "2", "material_grade": grade, "design_pressure_bar": 50.0,
+        "location_type": "Line", "design_factor_f": 0.72, "standard_code": "BOTAŞ",
+    })["results"]["recommendation"]
+    assert rec["botas_standard_thickness_mm"] is None
+    assert "Şartnamesi" not in rec["botas_standard_label"] and label in rec["botas_standard_label"]
+
+
+@pytest.mark.parametrize("grade, pressure", [("GRADE B", 75.0), ("X65", 100.0)])
 def test_botas_matrix_value_is_hidden_outside_its_basis(grade, pressure):
-    # 48" X65 at 100 bar needs 27.09 mm (matrix 23.8).
+    # 48" GRADE B at 75 bar needs 37.32 mm (matrix 22.2); 48" X65 at 100 bar needs 27.09 mm (matrix 23.8).
     rec = calculate_module("api5l", {"diameter_in": "48", "material_grade": grade, "design_pressure_bar": pressure})
     assert rec["results"]["recommendation"]["botas_standard_thickness_mm"] is None
     assert any("kapsam" in w for w in rec["warnings"])

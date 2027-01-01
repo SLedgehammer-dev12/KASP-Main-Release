@@ -2061,12 +2061,9 @@ class ThermodynamicSolver:
         except Exception as e:
             logger.warning("NeqSim setMixingRule(2) başarısız; varsayılan mixing rule ile devam: %s", e)
         system.init(0)
-        try:
-            import jpype as _jp
-            ThermodynamicOperations = _jp.JClass("neqsim.thermodynamicoperations.ThermodynamicOperations")
-            ThermodynamicOperations(system).TPflash()
-        except Exception as e:
-            logger.debug("NeqSim TPflash failed, single-phase state used: %s", e)
+        import jpype as _jp
+        # A failed flash is raised: the EOS chain then moves on and reports it
+        _jp.JClass("neqsim.thermodynamicoperations.ThermodynamicOperations")(system).TPflash()
         # Until level 3, NeqSim returns Cp, Cv, H and S without their real-gas part (Cp 6 % low at 40 bar)
         system.init(3)
         try:
@@ -2122,9 +2119,9 @@ class ThermodynamicSolver:
         MW = molar_mass * 1000.0  # g/mol
         k = Cp / Cv if Cv > 0 else 1.4
         try:
-            speed_of_sound = float(phase.getSpeedOfSound())
+            speed_of_sound = float(phase.getSoundSpeed())
         except Exception as e:
-            logger.debug("NeqSim speedOfSound fallback: %s", e)
+            logger.warning("NeqSim speed of sound fallback: %s", e)
             speed_of_sound = self._speed_of_sound(k, P_pa, max(density, 0.1))
         try:
             mu_val = float(phase.getViscosity())

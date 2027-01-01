@@ -20,7 +20,6 @@ from .database import (
     get_pipe_size_by_inch,
     get_smys_info,
     is_stainless_grade,
-    normalize_steel_grade,
 )
 
 
@@ -221,7 +220,7 @@ class WallThicknessEngine:
             
             effective_apply_tolerance = False
             tolerance_percent_used = 0.0
-            tolerance_rule_description = "BOTAŞ Şartnamesi Standart Et Kalınlığı Matrisi (Negatif Tolerans Düşümü Yapılmaz)"
+            tolerance_rule_description = "BOTAŞ Şartnamesi: nominal et kalınlığından negatif tolerans düşülmez"
 
         elif "B31.3" in std_upper:
             # ASME B31.3 Process Piping (Paragraph 304.1.2)
@@ -392,21 +391,24 @@ class WallThicknessEngine:
                         botas_thk_rec = pipe_size['botas_thk'].get('0.50_ist_75bar', pipe_size['botas_thk'].get('0.50_ist1', 0.0))
                     botas_label = "BOTAŞ Şartnamesi (Hat F=0.50)"
 
-        # The matrix is a comparison only where it applies: for the grade it lists at this size and up to its
-        # pressure column. Its note lets every other pipe be calculated, so the calculated wall stands there.
+        # The matrix is a comparison only where it applies: up to the grade it lists at this size and up to
+        # its pressure column. Its note lets other pipe be calculated, so the calculated wall stands for stronger steel.
         below_matrix = None
-        grade_listed = not pipe_size or normalize_steel_grade(material_grade) == normalize_steel_grade(pipe_size["default_material"])
-        if botas_thk_rec and not grade_listed:
+        grade_listed = not pipe_size or smys_mpa <= get_smys_info(pipe_size["default_material"])["yield_min_mpa"]
+        if botas_label and not grade_listed:
             botas_thk_rec = 0.0
             botas_label = f"BOTAŞ tablosunda {material_grade} yok; hesapla belirlendi"
         elif botas_thk_rec:
             over_pressure = is_station and design_pressure_bar > 82.5
-            below_matrix = selected_thk < botas_thk_rec - 0.005
+            below_matrix = selected_thk < botas_thk_rec - 0.05  # the table is rounded to 0.1 mm
             if (over_pressure and not below_matrix) or t_req > botas_thk_rec + 0.005:
                 botas_thk_rec, below_matrix = 0.0, None
                 botas_label = "BOTAŞ matrisi kapsamı dışında (basınç veya malzeme)"
             elif over_pressure:
                 botas_label += f"; tasarım basıncı {design_pressure_bar:.1f} bar daha yüksek"
+
+        else:
+            botas_label = ""
 
         # Standard minimum manufacturing wall thickness per BOTAŞ 5120_R7 or API 5L Table 11
         if "BOTAŞ" in std_upper or "BOTAS" in std_upper:

@@ -185,7 +185,7 @@ class TestNeqSimIntegration:
         neqsim = [solver._solve_neqsim(p, t, GasMixtureBuilder.build_neqsim_input(gas)) for p, t in points]
         srk = [solver.get_properties(p, t, GasMixtureBuilder.build_thermo_data(gas), "srk") for p, t in points]
         for ours, reference in zip(neqsim, srk):
-            for name in ("Z", "Cp", "Cv", "k"):
+            for name in ("Z", "Cp", "Cv", "k", "speed_of_sound"):
                 assert getattr(ours, name) == pytest.approx(getattr(reference, name), rel=0.01), name
         assert neqsim[1].H - neqsim[0].H == pytest.approx(srk[1].H - srk[0].H, rel=0.01)
         assert neqsim[1].S - neqsim[0].S == pytest.approx(srk[1].S - srk[0].S, abs=10)
