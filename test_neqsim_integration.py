@@ -166,6 +166,30 @@ class TestNeqSimIntegration:
         # Entalpi mutlak referansı farklı olabilir, sadece sonlu olduğu kontrol edilir
         assert abs(state_neqsim.H) < 1e7 and abs(state_coolprop.H) < 1e7
 
+    @pytest.mark.skipif(not _has_java_and_jpype(), reason="Java/JVM ve jpype1 gerekli")
+    @pytest.mark.parametrize("gas", [
+        {"METHANE": 1.0},
+        {"METHANE": 0.95, "NITROGEN": 0.05},
+        {"METHANE": 0.90, "ETHANE": 0.10},
+        {"METHANE": 0.90, "CARBONDIOXIDE": 0.10},
+    ])
+    def test_neqsim_caloric_properties_include_the_real_gas_part(self, gas):
+        """SRK-CPA is SRK for gases that do not associate; without init(3) Cp was 6 % low and design power 3 % high."""
+        from kasp.core.properties import ThermodynamicSolver
+        from kasp.core.mixture import GasMixtureBuilder
+
+        solver = ThermodynamicSolver()
+        if not solver._neqsim_available():
+            pytest.skip("NeqSim yüklenemedi")
+        points = ((40e5, 293.15), (80e5, 355.6))
+        neqsim = [solver._solve_neqsim(p, t, GasMixtureBuilder.build_neqsim_input(gas)) for p, t in points]
+        srk = [solver.get_properties(p, t, GasMixtureBuilder.build_thermo_data(gas), "srk") for p, t in points]
+        for ours, reference in zip(neqsim, srk):
+            for name in ("Z", "Cp", "Cv", "k"):
+                assert getattr(ours, name) == pytest.approx(getattr(reference, name), rel=0.01), name
+        assert neqsim[1].H - neqsim[0].H == pytest.approx(srk[1].H - srk[0].H, rel=0.01)
+        assert neqsim[1].S - neqsim[0].S == pytest.approx(srk[1].S - srk[0].S, abs=10)
+
 
 def _has_java_and_jpype() -> bool:
     """Java/JVM ve jpype1 kurulu mu?"""

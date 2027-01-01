@@ -2065,10 +2065,14 @@ class ThermodynamicSolver:
             import jpype as _jp
             ThermodynamicOperations = _jp.JClass("neqsim.thermodynamicoperations.ThermodynamicOperations")
             ThermodynamicOperations(system).TPflash()
+        except Exception as e:
+            logger.debug("NeqSim TPflash failed, single-phase state used: %s", e)
+        # Until level 3, NeqSim returns Cp, Cv, H and S without their real-gas part (Cp 6 % low at 40 bar)
+        system.init(3)
+        try:
             system.initPhysicalProperties()
         except Exception as e:
-            logger.debug("NeqSim TPflash/initPhysicalProperties fallback to init(1): %s", e)
-            system.init(1)
+            logger.debug("NeqSim initPhysicalProperties failed: %s", e)
 
         # Yakınsama kontrolü — yakınsamadıysa sonuç güvenilmez, açıkça uyar
         neqsim_solved = True

@@ -293,6 +293,8 @@ def test_neqsim_not_solved_sets_critical_health(monkeypatch):
     from kasp.core.properties import ThermodynamicSolver
     solver = ThermodynamicSolver()
 
+    init_levels = []
+
     class FakePhase:
         def getPhaseTypeName(self): return "Gas"
         def getMolarMass(self): return 0.016
@@ -308,7 +310,7 @@ def test_neqsim_not_solved_sets_critical_health(monkeypatch):
     class FakeSystem:
         def addComponent(self, name, frac): pass
         def setMixingRule(self, rule): pass
-        def init(self, level): pass
+        def init(self, level): init_levels.append(level)
         def isSolved(self): return False  # Yakınsamadı!
         def getNumberOfPhases(self): return 1
         def getPhase(self, i): return FakePhase()
@@ -319,6 +321,8 @@ def test_neqsim_not_solved_sets_critical_health(monkeypatch):
     state = solver._solve_neqsim(101325.0, 300.0, {"methane": 1.0})
     assert state.raw_props.get("thermo_health") == "CRITICAL"
     assert "neqsim_tp_flash_not_solved" in state.raw_props.get("health_reasons", [])
+    # NeqSim reports Cp, Cv, H and S without their real-gas part until level 3
+    assert init_levels[-1] == 3
 
 
 def test_poly_eff_coercion_and_boundary_safety():
