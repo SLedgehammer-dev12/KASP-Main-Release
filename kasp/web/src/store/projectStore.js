@@ -472,7 +472,7 @@ export function hydrateProjectSnapshot(snapshot) {
 }
 
 export const projectStore = createStore({
-  projectEpoch: 0, // increases when another or a new project is opened
+  projectEpoch: 0, // increases when another project, a new one or a preset is opened
   inputs: { ...DEFAULT_DESIGN_INPUTS },
   results: null,
   warnings: [],
@@ -745,6 +745,7 @@ export function applyPreset(presetId) {
         modules: withoutAirCoolerModule(s.modules),
         isResultsStale: deriveStaleState(nextInputs, s),
         hasUnsavedChanges: true,
+        projectEpoch: s.projectEpoch + 1, // the open station tab reloads its entries
       };
     });
     recalculateGasTotal();

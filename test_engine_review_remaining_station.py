@@ -562,6 +562,30 @@ def test_station_tab_follows_project_switches():
     assert out["sent"][1][0] - out["sent"][0][0] == pytest.approx(10.0)  # the second request belongs to B
 
 
+def test_preset_drops_the_station_entries_of_the_open_tab():
+    # The mounted tab keeps its own copy and wrote the previous case's entries back after a preset.
+    out = run_node(TAB + """
+      const sent = [];
+      globalThis.fetch = async (url, options) => {
+        if (!String(url).endsWith('/calculations/station')) throw new Error('offline');
+        sent.push(JSON.parse(options.body).inputs);
+        throw new Error('no server'); // the request ends, so the next one can start
+      };
+      const { station_inputs, ...plain } = state().inputs;
+      s.hydrateProjectSnapshot({ inputs: { ...plain, station_inputs: { psv_set_pressure_bar: 115, discharge_design_pressure_bar: 130 } }, results: null });
+      s.projectStore.setState({ presets: [{ id: 'x', title: 'x', inputs: { p_out: 65 } }] });
+      renderStationTab(container);
+      await wait(20);
+      s.applyPreset('x');
+      await wait(700);
+      const entries = (i) => [i.psv_set_pressure_bar || null, i.discharge_design_pressure_bar || null];
+      console.log(JSON.stringify({ sent: sent.map(entries), stored: entries(state().inputs.station_inputs ?? {}) }));
+      process.exit(0);
+    """)
+    assert out["sent"][0] == [115, 130] and len(out["sent"]) > 1
+    assert out["sent"][-1] == [None, None] and out["stored"] == [None, None]
+
+
 # --- Fix round 2: a choked line has no pressure loss to show ------------------------------------------
 
 CHOKED = "bu debiyi taşıyamaz (boğulma)"
