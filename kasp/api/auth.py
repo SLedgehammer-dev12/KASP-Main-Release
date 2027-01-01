@@ -182,9 +182,31 @@ async def get_current_user_optional(
     return _session_user(session_id, db)
 
 
+def validate_csrf(request: Request):
+    """Çerezle açılmış oturumda durum değiştiren istekler 'X-CSRF-Token' başlığını taşımalı.
+
+    Başka bir site Authorization veya X-Session-Id başlığı ekleyemez; bu başlıkları
+    taşıyan ve geçerli oturum çerezi olmayan istekler denetlenmez.
+    """
+    if request.method not in ("POST", "PUT", "DELETE", "PATCH"):
+        return
+    if request.headers.get("Authorization") or request.headers.get("X-Session-Id"):
+        return
+    session = session_store.get_session(request.cookies.get("kasp_session", ""))
+    if not session:
+        return
+    provided = request.headers.get("X-CSRF-Token", "").strip()
+    if not hmac.compare_digest(provided.encode(), session["csrf_token"].encode()):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Geçersiz CSRF belirteci. Sayfayı yenileyip yeniden deneyin.",
+        )
+
+
 async def get_current_user(
     session_id: Optional[str] = Depends(get_session_id_from_request),
     db: UnitDatabase = Depends(get_db),
+    _csrf: None = Depends(validate_csrf),
 ) -> dict:
     """Geçerli oturum kullanıcısını döner. Oturum yoksa 401 Unauthorized üretir."""
     if not session_id:
@@ -230,34 +252,3 @@ def require_permission(action: str) -> Callable:
             )
         return user
     return dependency
-
-
-def validate_csrf(
-    request: Request,
-    session_id: Optional[str] = Depends(get_session_id_from_request)
-):
-    """CSRF doğrulama: Durum değiştiren HTTP isteklerinde (POST/PUT/DELETE/PATCH)
-
-    'X-CSRF-Token' başlığı ile oturumdaki csrf_token karşılaştırılır.
-    """
-    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-        if not session_id:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="CSRF doğrulaması için geçerli bir oturum gereklidir."
-            )
-        sess = session_store.get_session(session_id)
-        if not sess:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Geçersiz oturum."
-            )
-
-        expected_csrf = sess.get("csrf_token", "")
-        provided_csrf = request.headers.get("X-CSRF-Token", "").strip()
-
-        if not provided_csrf or not hmac.compare_digest(provided_csrf, expected_csrf):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Geçersiz CSRF belirteci (X-CSRF-Token mismatch)."
-            )

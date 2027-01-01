@@ -32,6 +32,7 @@ class MemoryRingLogHandler(logging.Handler):
         super().__init__()
         self.capacity = capacity
         self.buffer = collections.deque(maxlen=capacity)
+        self.last_seq = 0
         self._lock = threading.Lock()
         self.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(name)s - %(message)s'))
 
@@ -39,7 +40,9 @@ class MemoryRingLogHandler(logging.Handler):
         try:
             msg = self.format(record)
             with self._lock:
+                self.last_seq += 1
                 self.buffer.append({
+                    "seq": self.last_seq,
                     "timestamp": record.created,
                     "asctime": getattr(record, "asctime", ""),
                     "level": record.levelname,

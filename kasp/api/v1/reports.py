@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from kasp.api.auth import get_current_user, get_current_user_optional
 from kasp.api.v1.calculations import get_thermo_engine
+from kasp.api.v1.projects import safe_download_filename
 from kasp.core.thermo import ThermoEngine
 from kasp.utils.reporting import REPORTLAB_LOADED, ReportGenerator
 
@@ -79,9 +80,7 @@ async def generate_pdf_report(
         )
 
         pdf_stream.seek(0)
-        filename = req.filename or "kasp_tasarim_raporu.pdf"
-        if not filename.endswith(".pdf"):
-            filename += ".pdf"
+        filename = safe_download_filename((req.filename or "").removesuffix(".pdf"), ".pdf", "kasp_tasarim_raporu")
 
         return StreamingResponse(
             pdf_stream,
@@ -117,9 +116,7 @@ async def generate_module_excel_report(
             selected_units=req.selected_units,
             warnings=req.warnings,
         )
-        filename = req.filename or "kasp_modul_raporu.xlsx"
-        if not filename.endswith(".xlsx"):
-            filename += ".xlsx"
+        filename = safe_download_filename((req.filename or "").removesuffix(".xlsx"), ".xlsx", "kasp_modul_raporu")
         return StreamingResponse(
             workbook,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -157,9 +154,7 @@ async def generate_performance_pdf_report(
             results=req.results,
         )
         pdf_stream.seek(0)
-        filename = req.filename or "asme_ptc10_performans_raporu.pdf"
-        if not filename.endswith(".pdf"):
-            filename += ".pdf"
+        filename = safe_download_filename((req.filename or "").removesuffix(".pdf"), ".pdf", "asme_ptc10_performans_raporu")
 
         return StreamingResponse(
             pdf_stream,

@@ -392,7 +392,12 @@ def execute_design_calculation(
     p_in_raw = float(norm_inputs.get("p_in", 20.0))
     p_out_raw = float(norm_inputs.get("p_out", 60.0))
     t_in_raw = float(norm_inputs.get("t_in", 25.0))
-    t_out_val = float(results.get("t_out", 65.0))
+    if results.get("t_out") is None:
+        results["t_out"] = 65.0
+        results.setdefault("warnings", []).append(
+            "Çıkış sıcaklığı hesaplanamadı; gösterilen 65 °C ve ona bağlı değerler varsayımdır."
+        )
+    t_out_val = float(results["t_out"])
     ambient_pressure_pa = site_ambient_pressure_pa(norm_inputs)
 
     try:
