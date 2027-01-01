@@ -320,8 +320,9 @@ def test_evaluate_performance_clamps_efficiency_and_warns():
     )
     assert 0.0 <= res["isen_eff"] <= 100.0
     assert 0.0 <= res["turb_eff"] <= 100.0
-    # Inert gas (N2) must not fabricate fuel consumption via 50,000 kJ/kg LHV fallback
-    assert res["fuel_cons_kg_h"] == 0.0
+    # Inert gas (N2) must not fabricate fuel consumption via 50,000 kJ/kg LHV fallback;
+    # engine review finding 34: a missing figure is None, not 0 kg/h.
+    assert res["fuel_cons_kg_h"] is None
     assert res.get("warnings")
 
 

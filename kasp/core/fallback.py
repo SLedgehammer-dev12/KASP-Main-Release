@@ -1,6 +1,6 @@
 """Akilli Fallback Mekanizmasi — EOS, Solver ve Metot katmanlarinda zincirleme fallback.
 
-EosChain:      Kullanici EOS'u → thermopack → pr → srk → aga8 → ideal gaz
+EosChain:      Kullanici EOS'u → gerg2008 → thermopack → pr → srk → aga8 → ideal gaz
 SolverChain:   CoolProp flash → fd_nr → aj_nr → brent → k-tabanli formul
 """
 
@@ -15,7 +15,7 @@ from kasp.core.thermo_support import isentropic_exponent
 
 logger = logging.getLogger(__name__)
 
-FALLBACK_EOS_ORDER = ["thermopack", "neqsim", "pr", "srk", "aga8"]
+FALLBACK_EOS_ORDER = ["gerg2008", "thermopack", "neqsim", "pr", "srk", "aga8"]
 FALLBACK_SOLVER_ORDER = ["fd_nr", "aj_nr", "brent"]
 
 # Izentropik sicaklik kok cozuculeri icin entropi artigi toleransi (J/kg/K)
@@ -135,7 +135,7 @@ class EosChainBrokenError(Exception):
 class EosChain:
     """Akilli EOS fallback zinciri.
 
-    Zincir: preferred_eos → thermopack / neqsim → pr → srk → aga8 → ideal_gaz
+    Zincir: preferred_eos → gerg2008 → thermopack / neqsim → pr → srk → aga8 → ideal_gaz
     - Kirik EOS'lar atlanir (1 kez basarisiz = run boyunca isaretli)
     - Ilk calisan EOS kullanilir, sonrakiler denenmez
     - Stage lock-in: ilk basarili EOS kilitlenir, stage boyunca degismez
@@ -158,6 +158,7 @@ class EosChain:
         self._comp_fractions: dict[str, float] | None = None
         self._locked_eos: str | None = None
         self._locked_fallback = False
+        self._kept_nonconverged = tracker.solver_nonconverged_info()
 
     def update_composition(self, new_composition: dict[str, float]):
         """Ara-soğutucu VLE ayrışması sonrası aktif gaz kompozisyonunu günceller."""
@@ -180,9 +181,9 @@ class EosChain:
 
         is_polar = (water > 0.0005 or h2s > 0.005 or co2 > 0.05)
         if is_polar:
-            base_order = ["neqsim", "thermopack", "pr", "srk", "aga8"]
+            base_order = ["neqsim", "gerg2008", "thermopack", "pr", "srk", "aga8"]
         else:
-            base_order = ["thermopack", "neqsim", "pr", "srk", "aga8"]
+            base_order = FALLBACK_EOS_ORDER
 
         chain = [preferred_eos]
         for eos in base_order:
@@ -207,10 +208,20 @@ class EosChain:
         self._gas_obj_cache[eos] = go
         return go
 
+    def lock_broken(self) -> bool:
+        """Kilitli EOS bu run içinde kırıldıysa o ana kadarki durumlar yeniden hesaplanmalıdır."""
+        return self._locked_eos is not None and self._tracker.is_eos_broken(self._locked_eos)
+
     def reset_lock(self):
         """Yeni stage baslangicinda EOS kilitini kaldir."""
         self._locked_eos = None
         self._locked_fallback = False
+        self._kept_nonconverged = self._tracker.solver_nonconverged_info()
+
+    def restart(self):
+        """Kilitli EOS kirildi: denemeyi ve onun yakinsamama kayitlarini at, siradaki EOS ile bastan basla."""
+        self._tracker._nonconverged_solvers = self._kept_nonconverged
+        self.reset_lock()
 
     def get_properties(self, P_pa: float, T_k: float, preferred_eos: str):
         # Stage lock-in: kilitli EOS varsa direkt onu kullan
@@ -289,7 +300,8 @@ class EosChain:
             "🔶 [EOS fallback] Tum EOS'lar basarisiz. Son care: Ideal Gaz."
         )
         gas_obj = self._build_gas_obj(preferred_eos)
-        state = self._solver._solve_fallback(P_pa, T_k, gas_obj, preferred_eos)
+        # Kirik EOS'lar burada calissa da denenmez: entalpi sifirlari farkli, durumlar karisirdi.
+        state = self._solver._solve_fallback(P_pa, T_k, gas_obj, preferred_eos, retry_eos=False)
         state.raw_props["fallback"] = True
         state.raw_props["fallback_layer"] = "eos"
         state.raw_props["fallback_from"] = preferred_eos
@@ -351,6 +363,9 @@ class SolverChain:
                             method,
                         )
                     return T
+            except EosChainBrokenError:
+                # The EOS failed, not the solver: the caller restarts with the next EOS.
+                raise
             except Exception as exc:
                 first_error = exc
                 self._tracker.mark_solver_broken(method)

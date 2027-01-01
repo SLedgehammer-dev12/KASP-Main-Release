@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from kasp.core.selection import TurbineSelector
 from kasp.data.database import (
     UnitDatabase,
@@ -74,7 +72,7 @@ def test_oem_turbine_corrections_and_obsolete_pruned():
         assert removed not in by_key
 
 
-def test_turbine_selector_returns_real_oem_surge_and_envelope_bounds():
+def test_turbine_selector_returns_pressure_ratio_but_no_surge_margin():
     turbines, _ = validate_sample_data(
         str(REPO_ROOT / "kasp/data/turbines.json"), _validate_turbine_record
     )
@@ -85,17 +83,12 @@ def test_turbine_selector_returns_real_oem_surge_and_envelope_bounds():
         limit=10,
     )
     assert len(recs) > 0
-    assert any(
-        r.surge_margin_percent is not None
-        and r.stonewall_margin_percent is not None
-        and r.surge_flow_kgs is not None
-        and r.stonewall_flow_kgs is not None
-        and r.max_pressure_ratio is not None
-        for r in recs
-    )
+    # Review finding 40: turbine catalogue flows are not compressor map limits
+    assert any(r.max_pressure_ratio is not None for r in recs)
+    assert not any(hasattr(r, "surge_margin_percent") for r in recs)
 
 
-def test_operating_envelope_calibrates_to_selected_unit():
+def test_operating_envelope_does_not_depend_on_turbine_flows():
     unit_a = {
         "manufacturer": "Solar Turbines",
         "model": "Titan 250",
@@ -122,13 +115,12 @@ def test_operating_envelope_calibrates_to_selected_unit():
     env_a = build_operating_envelope_data({}, results, [unit_a, unit_b], selected_unit=unit_a)
     env_b = build_operating_envelope_data({}, results, [unit_a, unit_b], selected_unit=unit_b)
 
-    assert env_a["operating_point"]["basis"] == "oem"
-    assert env_b["operating_point"]["basis"] == "oem"
+    # Review finding 40
+    assert env_a["data"][0] == env_b["data"][0]
     assert env_a["operating_point"]["turbine_model"] == "Titan 250"
     assert env_b["operating_point"]["turbine_model"] == "LM2500+G4"
-    assert env_b["operating_point"]["surge_margin_pct"] == pytest.approx(100.0, abs=0.2)
-    assert env_a["operating_point"]["surge_margin_pct"] == pytest.approx(233.3, abs=0.3)
-    assert env_a["operating_point"]["surge_flow_acmh"] != env_b["operating_point"]["surge_flow_acmh"]
+    assert env_a["operating_point"]["surge_margin_pct"] is None
+    assert env_b["operating_point"]["surge_margin_pct"] is None
 
 
 def test_web_ui_unit_selectable_envelope_wiring():

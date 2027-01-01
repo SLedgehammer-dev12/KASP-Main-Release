@@ -17,11 +17,14 @@ import {
   convertTemperatureUnit,
   altitudeToAmbientPressureKpa,
   resolveAmbientBarA,
+  siteAmbientPressureKpa,
   computeGasMixtureMW,
   recalculateLiveMetrics,
   scheduleRecommendationsRefresh,
   fetchRecommendations,
   invalidateAirCoolerCache,
+  parseFuelGas,
+  formatFuelGas,
   escapeHtml,
 } from "../store/projectStore.js";
 import { renderGasTable } from "./gasTable.js";
@@ -225,12 +228,11 @@ export function renderDesignSidebar(container) {
 
       const siteLabel = container.querySelector("#sidebar-site-summary");
       if (siteLabel) {
-        const pAtmKpa = Number(inp.ambient_pressure ?? 101.325);
-        siteLabel.textContent = `${inp.ambient_temp ?? 15}°C • ${(Number.isFinite(pAtmKpa) ? pAtmKpa : 101.325).toFixed(1)} kPa • ${inp.altitude ?? 0} m`;
+        siteLabel.textContent = `${inp.ambient_temp ?? 15}°C • ${siteAmbientPressureKpa(inp).toFixed(1)} kPa • ${inp.altitude ?? 0} m`;
       }
       const pAtmHint = container.querySelector("#sidebar-ambient-pressure-hint");
       if (pAtmHint) {
-        pAtmHint.textContent = `= ${resolveAmbientBarA(inp.ambient_pressure ?? 101.325).toFixed(4)} bar(a) (ESD & PSV P_atm)`;
+        pAtmHint.textContent = `= ${resolveAmbientBarA(siteAmbientPressureKpa(inp)).toFixed(4)} bar(a) (ESD & PSV P_atm)`;
       }
 
       // 3. Calculate button, validation alert & stale state
@@ -263,6 +265,11 @@ export function renderDesignSidebar(container) {
 
       applyValidity();
 
+      const fuelInput = container.querySelector("#inp-fuel-gas");
+      if (fuelInput && document.activeElement !== fuelInput) {
+        fuelInput.value = formatFuelGas(inp.fuel_gas_comp);
+      }
+
       // 4. Update inputs without stealing focus
       container.querySelectorAll(".inp-field").forEach(el => {
         if (document.activeElement !== el) {
@@ -284,7 +291,7 @@ export function renderDesignSidebar(container) {
         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0;">
           <span style="font-size: 11px; font-weight: 600; color: var(--color-text-secondary); white-space: nowrap;">${escapeHtml(t("presets_label", ui.lang))}</span>
           <button type="button" class="btn btn-sm btn-preset" data-preset="natural_gas" title="Doğalgaz Boru Hattı">${uiIcon("flame", 12)} <span>${escapeHtml(t("preset_natural_gas", ui.lang))}</span></button>
-          <button type="button" class="btn btn-sm btn-preset" data-preset="lng_boiloff" title="LNG Boil-Off Kriyojenik">${uiIcon("snowflake", 12)} <span>${escapeHtml(t("preset_lng_boiloff", ui.lang))}</span></button>
+          <button type="button" class="btn btn-sm btn-preset" data-preset="lng_boiloff" title="LNG Boil-Off Kriyojenik, tek kademe">${uiIcon("snowflake", 12)} <span>${escapeHtml(t("preset_lng_boiloff", ui.lang))}</span></button>
           <button type="button" class="btn btn-sm btn-preset" data-preset="co2_injection" title="CO2 Enjeksiyon">${uiIcon("leaf", 12)} <span>${escapeHtml(t("preset_co2_injection", ui.lang))}</span></button>
           <button type="button" class="btn btn-sm btn-preset" data-preset="hydrogen_blend" title="Hidrojen Karışımı">${uiIcon("zap", 12)} <span>${escapeHtml(t("preset_hydrogen_blend", ui.lang))}</span></button>
         </div>
@@ -529,6 +536,11 @@ export function renderDesignSidebar(container) {
                       ${escapeHtml(formatEquivalentHeatRate(inp.therm_eff ?? 35))}
                     </div>
                   </div>
+                  <div class="form-group" style="grid-column: span 2;">
+                    <label class="form-label" for="inp-fuel-gas">${escapeHtml(t("label_fuel_gas", ui.lang))}</label>
+                    <input id="inp-fuel-gas" type="text" class="form-input" placeholder="METHANE 95; ETHANE 5" aria-describedby="sidebar-fuel-gas-hint" value="${escapeHtml(formatFuelGas(inp.fuel_gas_comp))}" />
+                    <div id="sidebar-fuel-gas-hint" style="font-size: 10px; color: var(--color-text-secondary); margin-top: 4px;">${escapeHtml(t("fuel_gas_hint", ui.lang))}</div>
+                  </div>
                 </div>
               </div>
             `
@@ -544,7 +556,7 @@ export function renderDesignSidebar(container) {
               <span class="step-badge">5</span>
               <span>${t("step_site", ui.lang)}</span>
             </div>
-            <span id="sidebar-site-summary" style="font-size: 11px; color: var(--color-text-secondary);">${inp.ambient_temp ?? 15}°C • ${Number(inp.ambient_pressure ?? 101.325).toFixed(1)} kPa • ${inp.altitude ?? 0} m</span>
+            <span id="sidebar-site-summary" style="font-size: 11px; color: var(--color-text-secondary);">${inp.ambient_temp ?? 15}°C • ${siteAmbientPressureKpa(inp).toFixed(1)} kPa • ${inp.altitude ?? 0} m</span>
           </button>
           ${
             openSteps[5]
@@ -579,7 +591,7 @@ export function renderDesignSidebar(container) {
                       value="${inp.ambient_pressure ?? 101.325}"
                     />
                     <div id="sidebar-ambient-pressure-hint" style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px; font-family: var(--font-mono);">
-                      = ${resolveAmbientBarA(inp.ambient_pressure ?? 101.325).toFixed(4)} bar(a) (ESD &amp; PSV P_atm)
+                      = ${resolveAmbientBarA(siteAmbientPressureKpa(inp)).toFixed(4)} bar(a) (ESD &amp; PSV P_atm)
                     </div>
                   </div>
                   <div class="form-group">
@@ -690,6 +702,14 @@ export function renderDesignSidebar(container) {
       bindModelRecApply();
     }
 
+    container.querySelector("#inp-fuel-gas")?.addEventListener("change", (e) => {
+      const fuel = parseFuelGas(e.target.value);
+      if (fuel) updateInput("fuel_gas_comp", fuel);
+      else showToast(t("fuel_gas_invalid", uiStore.getState().lang), "danger");
+      // Always show the composition that the calculation uses.
+      e.target.value = formatFuelGas(projectStore.getState().inputs.fuel_gas_comp);
+    });
+
     // Bind inputs with intelligent unit conversion (real MW & EOS-aware)
     container.querySelectorAll(".inp-field").forEach(inpElem => {
       inpElem.addEventListener("change", (e) => {
@@ -716,7 +736,7 @@ export function renderDesignSidebar(container) {
           const oldUnit = currentInputs.p_in_unit || "bar(a)";
           const newUnit = v;
           const oldP = parseFloat(currentInputs.p_in) || 20.0;
-          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, currentInputs.ambient_pressure);
+          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, siteAmbientPressureKpa(currentInputs));
           const pEl = container.querySelector('[data-field="p_in"]');
           if (pEl) pEl.value = nextP;
           invalidateAirCoolerCache();
@@ -732,7 +752,7 @@ export function renderDesignSidebar(container) {
           const oldUnit = currentInputs.p_out_unit || "bar(a)";
           const newUnit = v;
           const oldP = parseFloat(currentInputs.p_out) || 60.0;
-          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, currentInputs.ambient_pressure);
+          const nextP = convertPressureUnit(oldP, oldUnit, newUnit, siteAmbientPressureKpa(currentInputs));
           const pEl = container.querySelector('[data-field="p_out"]');
           if (pEl) pEl.value = nextP;
           invalidateAirCoolerCache();

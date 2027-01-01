@@ -14,7 +14,7 @@ import {
   setSelectedTurbineUnit,
   getActiveTurbineUnit,
 } from "../store/projectStore.js";
-import { getTurbineUnitKey, buildUnitOperatingEnvelope } from "../utils/envelopeBuilder.js";
+import { getTurbineUnitKey, buildUnitOperatingEnvelope, currentDerateChart, noTurbineText } from "../utils/envelopeBuilder.js";
 import { uiStore, setActiveTab, setActiveSubTab, showToast } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 
@@ -135,7 +135,7 @@ export function dimensionlessTabHtml(res, lang) {
   const cell = (value, digits) => (Number(value) > 0 ? Number(value).toFixed(digits) : MISSING);
   return `
     <table class="kasp-table">
-      <thead><tr><th>Boyutsuz Katsayı</th><th>Formül / Sembol</th><th>Değer</th><th>Önerilen API 617 Aralığı</th></tr></thead>
+      <thead><tr><th>Boyutsuz Katsayı</th><th>Formül / Sembol</th><th>Değer</th><th>${escapeHtml(t("typical_range", lang))}</th></tr></thead>
       <tbody>
         <tr><td>Akış Katsayısı (Flow Coeff)</td><td>φ (phi)</td><td>${cell(res.flow_coefficient, 4)}</td><td>0.015 - 0.090</td></tr>
         <tr><td>Yük Katsayısı (Head Coeff)</td><td>ψ (psi)</td><td>${cell(res.head_coefficient, 3)}</td><td>0.450 - 0.650</td></tr>
@@ -147,17 +147,33 @@ export function dimensionlessTabHtml(res, lang) {
   `;
 }
 
-export function uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead }, lang) {
+/** The engine's recommendation_level: same words as desktop, colour by level. */
+const TURBINE_LEVELS = {
+  "Çok Önerilen": ["badge-success", "rec_very_good"],
+  "Önerilen": ["badge-success", "rec_good"],
+  "Kabul Edilebilir": ["badge-info", "rec_acceptable"],
+  "Sınırda": ["badge-warning", "rec_marginal"],
+  "Önerilmez": ["badge-danger", "rec_poor"],
+};
+
+export function turbineLevelBadge(level, lang) {
+  const [cls, key] = TURBINE_LEVELS[level] || ["badge-neutral", null];
+  return { cls, text: key ? t(key, lang) : level || MISSING };
+}
+
+export function uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, uncertainty, reason }, lang) {
+  const expanded = uncertainty?.polytropic_efficiency?.expanded_uncertainty;
+  const known = Number.isFinite(expanded);
   return `
     <table class="kasp-table">
-      <thead><tr><th>Ölçülen / Hesaplanan Büyüklük</th><th>Nominal Değer</th><th>Belirsizlik (%U)</th></tr></thead>
+      <thead><tr><th>Ölçülen / Hesaplanan Büyüklük</th><th>Nominal Değer</th><th>Belirsizlik (U95)</th></tr></thead>
       <tbody>
-        <tr><td>Toplam Politropik Verim</td><td>%${polyEff.toFixed(2)}</td><td>${MISSING}</td></tr>
+        <tr><td>Toplam Politropik Verim</td><td>%${polyEff.toFixed(2)}</td><td>${known ? `±${(expanded * 100).toFixed(2)} ${escapeHtml(t("uncertainty_points", lang))}` : MISSING}</td></tr>
         <tr><td>Toplam Şaft Gücü</td><td>${powerShaftTotalKw.toFixed(1)} kW</td><td>${MISSING}</td></tr>
         <tr><td>Politropik Yük</td><td>${totalHead.toFixed(2)} kJ/kg</td><td>${MISSING}</td></tr>
       </tbody>
     </table>
-    <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 8px;">${escapeHtml(t("note_uncertainty_missing", lang))}</div>
+    <div style="font-size: 11px; color: var(--color-text-secondary); margin-top: 8px;">${escapeHtml(known ? t("note_uncertainty_basis", lang) : reason ? `${t("uncertainty_missing_reason", lang)}: ${reason}` : t("note_uncertainty_missing", lang))}</div>
   `;
 }
 
@@ -218,13 +234,13 @@ export function renderResultsView(container) {
       return;
     }
 
-    const activeGasComp = proj.inputs?.gas_comp;
+    const fuelGasComp = Object.keys(proj.inputs?.fuel_gas_comp || {}).length ? proj.inputs.fuel_gas_comp : proj.inputs?.gas_comp;
     const fuelKghToSm3h = (kgh) => {
       const val = Number(kgh) || 0;
       if (val <= 0) return 0;
       const eosStdRho = Number(res.fuel_standard_density_kg_sm3 || res.fuel_gas_properties?.standard_density_kg_sm3 || 0);
       if (eosStdRho > 0) return val / eosStdRho;
-      return convertFlowWithMW(val, "kg/h", "Sm³/h", activeGasComp);
+      return convertFlowWithMW(val, "kg/h", "Sm³/h", fuelGasComp);
     };
     const designWarnings = collectDesignWarnings(proj, res);
     const isInvalidScope = res.analysis_scope === "INVALID" || res.energy_balance_ok === false;
@@ -262,8 +278,10 @@ export function renderResultsView(container) {
     // Fuel Consumption & Properties
     const fuelUnitKgH = Number(res.fuel_unit_kgh || (res.fuel_total_kgh ? res.fuel_total_kgh / numUnits : (res.fuel_gas_flow_kg_h || (res.fuel && res.fuel.mass_flow_kg_h) || 0)));
     const fuelTotalKgH = Number(res.fuel_total_kgh || (fuelUnitKgH * numUnits));
-    const lhv = Number(res.lhv || (res.fuel && res.fuel.lhv_kj_kg) || 47000);
-    const hhv = Number(res.hhv || (res.fuel && res.fuel.hhv_kj_kg) || 52000);
+    const lhv = Number(res.lhv || (res.fuel && res.fuel.lhv_kj_kg) || 0);
+    const hhv = Number(res.hhv || (res.fuel && res.fuel.hhv_kj_kg) || 0);
+    const hasFuel = fuelTotalKgH > 0; // null: the gas is not a fuel, so no consumption or cost figure
+    const fuelText = (text) => (hasFuel ? text : "-");
     const heatRate = Number(
       res.heat_rate ||
         (res.fuel && res.fuel.heat_rate) ||
@@ -356,7 +374,6 @@ export function renderResultsView(container) {
               ${uiIcon("thermometer", 13, "text-primary")}
               <span>Termodinamik Değerlendirme & Giriş / Çıkış Durum Matrisi (State 1 → State 2)</span>
             </div>
-            <span class="badge badge-info" style="font-size: 10px;">ASME PTC-10 & API 617 Doğrulanmış Termodinamik</span>
           </div>
           <table class="kasp-table">
             <thead>
@@ -579,52 +596,52 @@ export function renderResultsView(container) {
             <tbody>
               <tr>
                 <td><b>Ünite Başına Yakıt Tüketimi (Kütlesel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">${fuelUnitKgH.toFixed(2)}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #10b981;">${fuelText(fuelUnitKgH.toFixed(2))}</td>
                 <td>kg/h</td>
               </tr>
               <tr>
                 <td><b>Ünite Başına Yakıt Tüketimi (Hacimsel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${fuelUnitSm3H.toFixed(1)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText(fuelUnitSm3H.toFixed(1))}</td>
                 <td>Sm³/h</td>
               </tr>
               <tr>
                 <td><b>İstasyon Toplam Yakıt Tüketimi (Kütlesel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #10b981;">${fuelTotalKgH.toFixed(2)}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: #10b981;">${fuelText(fuelTotalKgH.toFixed(2))}</td>
                 <td>kg/h</td>
               </tr>
               <tr>
                 <td><b>İstasyon Toplam Yakıt Tüketimi (Hacimsel)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${fuelTotalSm3H.toFixed(1)}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${fuelText(fuelTotalSm3H.toFixed(1))}</td>
                 <td>Sm³/h</td>
               </tr>
               <tr>
                 <td><b>Günlük Doğal Gaz Yakıt Tüketimi</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${((fuelTotalKgH * 24) / 1000).toFixed(2)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText(((fuelTotalKgH * 24) / 1000).toFixed(2))}</td>
                 <td>ton / gün</td>
               </tr>
               <tr>
                 <td><b>Doğal Gaz Alt Isıl Değeri (LHV)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${Math.round(lhv).toLocaleString()}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600;">${lhv > 0 ? Math.round(lhv).toLocaleString() : "-"}</td>
                 <td>kJ/kg</td>
               </tr>
               <tr>
                 <td><b>Doğal Gaz Üst Isıl Değeri (HHV)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${Math.round(hhv).toLocaleString()}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${hhv > 0 ? Math.round(hhv).toLocaleString() : "-"}</td>
                 <td>kJ/kg</td>
               </tr>
               <tr>
                 <td><b>Isı Tüketim Oranı (Heat Rate)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;">${heatRate > 0 ? Math.round(heatRate).toLocaleString() : '10,285'}</td>
+                <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;">${heatRate > 0 ? Math.round(heatRate).toLocaleString() : '-'}</td>
                 <td>kJ/kWh</td>
               </tr>
               <tr>
                 <td><b>Tahmini CO₂ Emisyonu (Saatlik)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${(fuelTotalKgH * 2.75).toFixed(1)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText((fuelTotalKgH * 2.75).toFixed(1))}</td>
                 <td>kg CO₂/h</td>
               </tr>
               <tr>
                 <td><b>Tahmini CO₂ Emisyonu (Yıllık @ 8000 saat)</b></td>
-                <td style="text-align: right; font-family: var(--font-mono);">${annualCo2TotalTon.toFixed(0)}</td>
+                <td style="text-align: right; font-family: var(--font-mono);">${fuelText(annualCo2TotalTon.toFixed(0))}</td>
                 <td>ton CO₂ / yıl</td>
               </tr>
               <tr>
@@ -643,26 +660,26 @@ export function renderResultsView(container) {
           <div class="summary-kpi-grid">
             <div class="summary-kpi-card is-info">
               <div class="summary-kpi-title">Tek Ünite Yıllık Yakıt Masrafı</div>
-              <div class="summary-kpi-value">$${(annualFuelCostUnitUsd / 1e6).toFixed(2)}M / yıl</div>
-              <div class="summary-kpi-sub">${(annualFuelUnitSm3 / 1e6).toFixed(2)} M Sm³ yakıt gazı ($0.35/Sm³)</div>
+              <div class="summary-kpi-value">${fuelText(`$${(annualFuelCostUnitUsd / 1e6).toFixed(2)}M / yıl`)}</div>
+              <div class="summary-kpi-sub">${fuelText((annualFuelUnitSm3 / 1e6).toFixed(2))} M Sm³ yakıt gazı ($0.35/Sm³)</div>
             </div>
 
             <div class="summary-kpi-card is-success">
               <div class="summary-kpi-title">İstasyon Yıllık Toplam Yakıt</div>
-              <div class="summary-kpi-value">$${(annualFuelCostTotalUsd / 1e6).toFixed(2)}M / yıl</div>
-              <div class="summary-kpi-sub">${numUnits} Aktif Tren (${(annualFuelTotalSm3 / 1e6).toFixed(2)} M Sm³/yıl)</div>
+              <div class="summary-kpi-value">${fuelText(`$${(annualFuelCostTotalUsd / 1e6).toFixed(2)}M / yıl`)}</div>
+              <div class="summary-kpi-sub">${numUnits} Aktif Tren (${fuelText((annualFuelTotalSm3 / 1e6).toFixed(2))} M Sm³/yıl)</div>
             </div>
 
             <div class="summary-kpi-card is-warning">
               <div class="summary-kpi-title">İstasyon Karbon Vergisi / Bedeli</div>
-              <div class="summary-kpi-value">$${(annualCo2CostTotalUsd / 1e3).toFixed(0)}k / yıl</div>
-              <div class="summary-kpi-sub">${Math.round(annualCo2TotalTon).toLocaleString()} ton CO₂ ($50/ton)</div>
+              <div class="summary-kpi-value">${fuelText(`$${(annualCo2CostTotalUsd / 1e3).toFixed(0)}k / yıl`)}</div>
+              <div class="summary-kpi-sub">${fuelText(Math.round(annualCo2TotalTon).toLocaleString())} ton CO₂ ($50/ton)</div>
             </div>
 
             <div class="summary-kpi-card">
               <div class="summary-kpi-title">10 Yıllık Kümülatif OPEX</div>
-              <div class="summary-kpi-value text-primary">$${(tenYearOpexUsd / 1e6).toFixed(1)}M</div>
-              <div class="summary-kpi-sub">Yakıt + Emisyon Toplamı (${(annualTotalOpexUsd / 1e6).toFixed(2)}M $/yıl)</div>
+              <div class="summary-kpi-value text-primary">${fuelText(`$${(tenYearOpexUsd / 1e6).toFixed(1)}M`)}</div>
+              <div class="summary-kpi-sub">Yakıt + Emisyon Toplamı (${fuelText((annualTotalOpexUsd / 1e6).toFixed(2))}M $/yıl)</div>
             </div>
           </div>
 
@@ -705,79 +722,9 @@ export function renderResultsView(container) {
       case "envelope": {
         const activeUnit = getActiveTurbineUnit(proj);
         const activeUnitKey = getTurbineUnitKey(activeUnit);
-        const activeEnvelope = buildUnitOperatingEnvelope(proj.charts?.operating_envelope, activeUnit, res);
+        const activeEnvelope = buildUnitOperatingEnvelope(proj.charts?.operating_envelope, activeUnit, res, ui.lang);
         const env = activeEnvelope?.operating_point || {};
         const qAcmh = env.q_acmh || (res.inlet_vol_flow_acmh_per_unit || (res.mass_flow_per_unit_kgs ? (res.mass_flow_per_unit_kgs / (rhoIn || 35.0) * 3600) : 25000));
-
-        const hasOemSurge = activeUnit && activeUnit.surge_margin_pct !== null && activeUnit.surge_margin_pct !== undefined;
-        const hasOemChoke = activeUnit && activeUnit.stonewall_margin_pct !== null && activeUnit.stonewall_margin_pct !== undefined;
-
-        const surgeMarginVal = hasOemSurge
-          ? Number(activeUnit.surge_margin_pct)
-          : (env.surge_margin_pct !== undefined && env.surge_margin_pct !== null ? Number(env.surge_margin_pct) : null);
-        const chokeMarginVal = hasOemChoke
-          ? Number(activeUnit.stonewall_margin_pct)
-          : (env.choke_margin_pct !== undefined && env.choke_margin_pct !== null ? Number(env.choke_margin_pct) : null);
-
-        const sllTriggerFlow = env.basis === "oem" && env.surge_flow_acmh > 0
-          ? Math.round(env.surge_flow_acmh)
-          : (surgeMarginVal !== null && surgeMarginVal > -95
-            ? Math.round(qAcmh / (1.0 + (surgeMarginVal / 100.0)))
-            : Math.round(qAcmh * 0.68));
-        const asclTriggerFlow = env.basis === "oem" && env.ascl_flow_acmh > 0
-          ? Math.round(env.ascl_flow_acmh)
-          : Math.round(sllTriggerFlow * 1.10);
-
-        let surgeBadgeClass = "badge-info";
-        let surgeBadgeText = "Parametrik Zarf (OEM Eğrisi Yok)";
-        if (surgeMarginVal !== null) {
-          if (surgeMarginVal < 10.0 || activeUnit?.meets_api617_surge === false) {
-            surgeBadgeClass = "badge-danger";
-            surgeBadgeText = `Surge Riski! (+%${surgeMarginVal.toFixed(1)} < %10 API 617)`;
-          } else if (surgeMarginVal < 15.0) {
-            surgeBadgeClass = "badge-warning";
-            surgeBadgeText = `Sınırda Koruma (+%${surgeMarginVal.toFixed(1)})`;
-          } else if (hasOemSurge) {
-            surgeBadgeClass = "badge-success";
-            surgeBadgeText = `API 617 Uyumlu (+%${surgeMarginVal.toFixed(1)} OEM Doğrulanmış)`;
-          } else {
-            surgeBadgeClass = "badge-info";
-            surgeBadgeText = `Parametrik Zarf (+%${surgeMarginVal.toFixed(1)} • OEM Sınır Verisi Yok)`;
-          }
-        }
-
-        let chokeBadgeClass = "badge-info";
-        let chokeBadgeText = "Parametrik Zarf (OEM Eğrisi Yok)";
-        if (chokeMarginVal !== null) {
-          if (chokeMarginVal < 5.0) {
-            chokeBadgeClass = "badge-danger";
-            chokeBadgeText = `Boğulma (Stonewall) Riski! (+%${chokeMarginVal.toFixed(1)})`;
-          } else if (chokeMarginVal < 15.0) {
-            chokeBadgeClass = "badge-warning";
-            chokeBadgeText = `Choke Sınırına Yakın (+%${chokeMarginVal.toFixed(1)})`;
-          } else if (hasOemChoke) {
-            chokeBadgeClass = "badge-success";
-            chokeBadgeText = `Stonewall Güvenli (+%${chokeMarginVal.toFixed(1)} OEM Doğrulanmış)`;
-          } else {
-            chokeBadgeClass = "badge-info";
-            chokeBadgeText = `Parametrik Zarf (+%${chokeMarginVal.toFixed(1)} • OEM Sınır Verisi Yok)`;
-          }
-        }
-
-        const headerEnvBadgeClass = (surgeBadgeClass === "badge-danger" || chokeBadgeClass === "badge-danger")
-          ? "badge-danger"
-          : (hasOemSurge && hasOemChoke ? "badge-success" : "badge-info");
-        const activeUnitLabel = activeUnit
-          ? `${activeUnit.manufacturer || ""} ${activeUnit.model || activeUnit.name || "Türbin"}`.trim()
-          : "Standart Sürücü";
-        const headerEnvBadgeText = (surgeBadgeClass === "badge-danger" || chokeBadgeClass === "badge-danger")
-          ? `API 617 / PTC 10 Zarf Sınır İhlali (${activeUnitLabel})`
-          : (hasOemSurge && hasOemChoke
-            ? `OEM Haritası Doğrulanmış: ${activeUnitLabel} (API 617)`
-            : `Tipik Boyutsuz Kompresör Haritası (${activeUnitLabel})`);
-
-        const surgeDisplayStr = surgeMarginVal !== null ? `${surgeMarginVal >= 0 ? "+" : ""}${surgeMarginVal.toFixed(1)}%` : "Veri Yok";
-        const chokeDisplayStr = chokeMarginVal !== null ? `${chokeMarginVal >= 0 ? "+" : ""}${chokeMarginVal.toFixed(1)}%` : "Veri Yok";
 
         subTabContentHtml = `
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; margin-bottom: 12px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm);">
@@ -791,46 +738,19 @@ export function renderResultsView(container) {
                         const uMfr = u.manufacturer || "Genel";
                         const uModel = u.model || u.name || "Türbin";
                         const uPwr = Number(u.site_power_kw || u.available_power_kw || u.iso_power_kw || 0);
-                        const uSurge = u.surge_margin_pct != null ? ` · Surge ${Number(u.surge_margin_pct) >= 0 ? "+" : ""}%${Number(u.surge_margin_pct).toFixed(1)}` : "";
-                        return `<option value="${escapeHtml(uKey)}" ${uKey === activeUnitKey ? "selected" : ""}>${escapeHtml(`${uMfr} ${uModel} (${Math.round(uPwr).toLocaleString("tr-TR")} kW${uSurge})`)}</option>`;
+                        return `<option value="${escapeHtml(uKey)}" ${uKey === activeUnitKey ? "selected" : ""}>${escapeHtml(`${uMfr} ${uModel} (${Math.round(uPwr).toLocaleString("tr-TR")} kW)`)}</option>`;
                       }).join("")}
                     </select>`
-                  : `<span style="font-size: 11.5px; color: var(--color-text);">Standart Sürücü (Parametrik)</span>`
+                  : `<span style="font-size: 11.5px; color: var(--color-text);">${escapeHtml(noTurbineText(proj.results, ui.lang))}</span>`
               }
             </div>
-            ${
-              activeUnit && activeUnit.surge_flow_kgs != null && activeUnit.stonewall_flow_kgs != null
-                ? `<span style="font-size: 10.5px; color: var(--color-text-secondary); font-family: var(--font-mono);">
-                    OEM Sınır: ${Number(activeUnit.surge_flow_kgs).toFixed(1)}–${Number(activeUnit.stonewall_flow_kgs).toFixed(1)} kg/s
-                    ${activeUnit.surge_flow_acmh != null ? ` (${Math.round(activeUnit.surge_flow_acmh).toLocaleString("tr-TR")}–${Math.round(activeUnit.stonewall_flow_acmh).toLocaleString("tr-TR")} ACMH)` : ""}
-                  </span>`
-                : ""
-            }
           </div>
 
           <div class="summary-kpi-grid">
-            <div class="summary-kpi-card ${surgeBadgeClass === 'badge-danger' ? 'is-danger' : 'is-success'}">
-              <div class="summary-kpi-title">Surge Emniyet Marjı (SLL)</div>
-              <div class="summary-kpi-value">${surgeDisplayStr}</div>
-              <div class="summary-kpi-sub">${hasOemSurge ? 'API 617 Min: ≥ %10 (OEM Haritası)' : 'Parametrik Zarf (OEM Eğrisi Yok)'}</div>
-            </div>
-
-            <div class="summary-kpi-card is-warning">
-              <div class="summary-kpi-title">Anti-Surge Vana Tetikleme (ASCL)</div>
-              <div class="summary-kpi-value">${asclTriggerFlow.toLocaleString('tr-TR')} ACMH</div>
-              <div class="summary-kpi-sub">SLL + %10 Emniyet Çizgisi</div>
-            </div>
-
             <div class="summary-kpi-card is-info">
               <div class="summary-kpi-title">Mevcut Çalışma Noktası Debisi</div>
               <div class="summary-kpi-value">${Math.round(qAcmh).toLocaleString('tr-TR')} ACMH</div>
               <div class="summary-kpi-sub">Tek Ünite Giriş Hacmi (${numUnits} Tren)</div>
-            </div>
-
-            <div class="summary-kpi-card ${chokeBadgeClass === 'badge-danger' ? 'is-danger' : ''}">
-              <div class="summary-kpi-title">Boğulma / Choke Marjı</div>
-              <div class="summary-kpi-value ${chokeBadgeClass === 'badge-danger' ? 'text-danger' : 'text-primary'}">${chokeDisplayStr}</div>
-              <div class="summary-kpi-sub">${hasOemChoke ? 'OEM Stonewall Sınırına Mesafe' : 'Parametrik Stonewall Tahmini'}</div>
             </div>
           </div>
 
@@ -838,54 +758,12 @@ export function renderResultsView(container) {
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
               <div style="font-weight: 700; font-size: 12px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
                 ${uiIcon("gauge", 14)}
-                <span>Etkileşimli Çalışma Zarfı ve Hız Eğrileri (%70 - %105 MCS Devri)</span>
+                <span>${escapeHtml(t("envelope_example_title", ui.lang))}</span>
               </div>
-              <span class="badge ${headerEnvBadgeClass}">${escapeHtml(headerEnvBadgeText)}</span>
+              <span class="badge badge-info">${escapeHtml(t("envelope_no_map", ui.lang))}</span>
             </div>
             <div id="subtab-chart-envelope" style="width: 100%; height: 350px;"></div>
           </div>
-
-          <table class="kasp-table">
-            <thead>
-              <tr>
-                <th>Aerodinamik & Anti-Surge Kriteri</th>
-                <th>Standart Referansı</th>
-                <th>Tasarım Değeri</th>
-                <th>Sınır Şartı</th>
-                <th>Uyum Değerlendirmesi</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>Surge Kontrol Marjı (ASCL ΔQ)</b></td>
-                <td>API 617 Kısım 2 / PTC 10</td>
-                <td style="font-family: var(--font-mono); font-weight: 600;">${surgeDisplayStr}</td>
-                <td>Min. +%10.0 marj</td>
-                <td><span class="badge ${surgeBadgeClass}">${escapeHtml(surgeBadgeText)}</span></td>
-              </tr>
-              <tr>
-                <td><b>Anti-Surge Geri Dönüş Hattı (ASV)</b></td>
-                <td>API 614 / API 617</td>
-                <td style="font-family: var(--font-mono);">${asclTriggerFlow.toLocaleString('tr-TR')} ACMH</td>
-                <td>Hızlı açma modülasyonu (&lt;1.5 sn)</td>
-                <td><span class="badge badge-success">Aktif Kontrol Algoritması</span></td>
-              </tr>
-              <tr>
-                <td><b>Stonewall (Choke) Marjı</b></td>
-                <td>ASME PTC 10</td>
-                <td style="font-family: var(--font-mono);">${chokeDisplayStr}</td>
-                <td>Min. +%15.0 marj</td>
-                <td><span class="badge ${chokeBadgeClass}">${escapeHtml(chokeBadgeText)}</span></td>
-              </tr>
-              <tr>
-                <td><b>Maksimum Sürekli Hız (MCS)</b></td>
-                <td>API 617 Kısım 1</td>
-                <td style="font-family: var(--font-mono);">%105 N_des</td>
-                <td>Tasarım devrinin %105'i</td>
-                <td><span class="badge badge-info">Aşırı Hız Korumalı</span></td>
-              </tr>
-            </tbody>
-          </table>
         `;
         break;
       }
@@ -895,7 +773,7 @@ export function renderResultsView(container) {
         break;
 
       case "asme_ptc10":
-        subTabContentHtml = uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead }, ui.lang);
+        subTabContentHtml = uncertaintyTabHtml({ polyEff, powerShaftTotalKw, totalHead, uncertainty: res.uncertainty, reason: res.uncertainty_unavailable_reason }, ui.lang);
         break;
 
       case "fallback":
@@ -945,29 +823,16 @@ export function renderResultsView(container) {
         u.site_thermal_efficiency_pct || (heatRateVal > 0 ? 360000.0 / heatRateVal : 0)
       );
       const score = Number(u.selection_score || 85.0);
-      const lhvVal = lhv > 0 ? lhv : 47000;
       const hrForOpex = heatRateVal > 0 ? heatRateVal : 10500;
       const couplingKw = powerMotorPerUnitKw > 0 ? powerMotorPerUnitKw : powerUnitKw;
-      const unitFuelKgH = (couplingKw * hrForOpex) / lhvVal;
+      const unitFuelKgH = hasFuel && lhv > 0 ? (couplingKw * hrForOpex) / lhv : 0;
       const annualFuelCost = fuelKghToSm3h(unitFuelKgH) * 8000 * 0.35;
       const annualCo2Cost = ((unitFuelKgH * 2.75 * 8000) / 1000) * 50.0;
       const unitAnnualOpex = annualFuelCost + annualCo2Cost;
-      const unitSurge = u.surge_margin_pct != null ? Number(u.surge_margin_pct) : null;
-      const unitChoke = u.stonewall_margin_pct != null ? Number(u.stonewall_margin_pct) : null;
-      const surgeRisk = u.meets_api617_surge === false || (unitSurge !== null && unitSurge < 10);
-      const chokeRisk = unitChoke !== null && unitChoke < 5;
-      const statusBadgeClass = (surgeRisk || chokeRisk)
-        ? "badge-danger"
-        : ((unitSurge !== null && unitSurge < 15) ? "badge-warning" : "badge-success");
-      const statusBadgeText = surgeRisk
-        ? `Surge Riski (${score.toFixed(0)})`
-        : (chokeRisk ? `Choke Riski (${score.toFixed(0)})` : `Uygun (${score.toFixed(0)})`);
-      const marginSubline = unitSurge !== null
-        ? `<div style="font-size: 9px; color: var(--color-text-secondary); margin-top: 2px;">Surge +%${unitSurge.toFixed(1)}${unitChoke !== null ? ` • Choke +%${unitChoke.toFixed(1)}` : ""}</div>`
-        : "";
       const modelDisplay = u.model || u.name || "Türbin";
       const unitKey = getTurbineUnitKey(u);
       const isSelectedUnit = unitKey === activeUnitKey;
+      const level = turbineLevelBadge(u.recommendation_level, ui.lang);
 
       return `
         <tr class="${isSelectedUnit ? "is-selected-unit" : ""}">
@@ -1010,14 +875,13 @@ export function renderResultsView(container) {
                 : ""
             }
           </td>
-          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;" title="Yakıt: $${(annualFuelCost / 1e6).toFixed(2)}M • Karbon: $${(annualCo2Cost / 1e3).toFixed(0)}k">
-            $${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl
+          <td style="text-align: right; font-family: var(--font-mono); font-weight: 600; color: #f59e0b;" title="${fuelText(`Yakıt: $${(annualFuelCost / 1e6).toFixed(2)}M • Karbon: $${(annualCo2Cost / 1e3).toFixed(0)}k`)}">
+            ${fuelText(`$${(unitAnnualOpex / 1e6).toFixed(2)}M / yıl`)}
           </td>
           <td style="text-align: center;">
-            <span class="badge ${statusBadgeClass}" title="Seçim Skoru: ${score.toFixed(1)}/100">
-              ${statusBadgeText}
+            <span class="badge ${level.cls}" title="Seçim Skoru: ${score.toFixed(1)}/100">
+              ${escapeHtml(level.text)} (${score.toFixed(0)})
             </span>
-            ${marginSubline}
             <div>
               <button
                 type="button"
@@ -1118,7 +982,7 @@ export function renderResultsView(container) {
             <span class="metric-unit">kJ/kWh</span>
           </div>
           <div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 2px;">
-            LHV: <strong>${Math.round(lhv)} kJ/kg</strong> • HHV: ${Math.round(hhv)}
+            LHV: <strong>${lhv > 0 ? Math.round(lhv) : "-"} kJ/kg</strong> • HHV: ${hhv > 0 ? Math.round(hhv) : "-"}
           </div>
         </div>
 
@@ -1228,7 +1092,7 @@ export function renderResultsView(container) {
             <span>${t("turbines_title", ui.lang)} (<span id="turbine-count-label">${units.length}</span> Uygun Model)</span>
           </div>
           <div style="font-size: 11px; color: var(--color-text-secondary);">
-            ISO 2314 Saha Düzeltmeli & API 617 %4 Güç Marjı Dahil
+            Saha Düzeltmeli (KASP genel faktörleri) & API 617 %4 Güç Marjı Dahil
           </div>
         </div>
 
@@ -1304,23 +1168,24 @@ export function renderResultsView(container) {
                 const visibleUnits = turbineShowAll ? ordered : ordered.slice(0, 20);
                 return visibleUnits.length > 0
                   ? visibleUnits.map((u) => renderTurbineRowHtml(u)).join("")
-                  : `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">Kriterlere uyan türbin bulunamadı.</td></tr>`;
+                  : `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">${escapeHtml(units.length ? "Kriterlere uyan türbin bulunamadı." : noTurbineText(proj.results, ui.lang))}</td></tr>`;
               })()}
             </tbody>
           </table>
         </div>
 
-        <!-- ISO 2314 Ambient Derating Chart Mount -->
+        <!-- Ambient Derating Chart Mount -->
         <div style="border-top: 1px solid var(--color-border); padding: 14px 16px; margin-top: 14px; background: var(--color-surface); border-radius: var(--radius-sm);">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
             <div style="font-weight: 700; font-size: 13px; color: var(--color-primary); display: inline-flex; align-items: center; gap: 6px;">
               ${uiIcon("thermometer", 14)}
-              <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (ISO 2314: -20°C ila +50°C)</span>
+              <span>Gaz Türbini Ortam Sıcaklığı Güç Düşümü & Derate Eğrileri (KASP genel faktörleri: -20°C ila +50°C)</span>
             </div>
             <span class="badge badge-info">
               Tasarım Ortam Sıcaklığı: ${proj.inputs?.ambient_temp ?? proj.inputs?.t_amb ?? 19}°C • Rakım: ${proj.inputs?.altitude ?? 0} m
             </span>
           </div>
+          ${units.length > 0 ? "" : `<div class="status-banner status-banner-warning" role="note">${escapeHtml(noTurbineText(proj.results, ui.lang))}</div>`}
           <div id="results-chart-derate" style="width: 100%; height: 320px;"></div>
         </div>
       </div>
@@ -1384,7 +1249,7 @@ export function renderResultsView(container) {
         clearBtn.style.display = turbineQuery || turbineOem !== "ALL" ? "inline-flex" : "none";
       }
       if (visible.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">Kriterlere uyan türbin bulunamadı.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--color-text-secondary); padding: 16px;">${escapeHtml(units.length ? "Kriterlere uyan türbin bulunamadı." : noTurbineText(proj.results, ui.lang))}</td></tr>`;
         return;
       }
       tbody.innerHTML = visible.map((u) => renderTurbineRowHtml(u)).join("");
@@ -1501,7 +1366,7 @@ export function renderResultsView(container) {
       requestAnimationFrame(() => {
         const subElem = container.querySelector("#subtab-chart-envelope");
         if (subElem) {
-          const p = buildUnitOperatingEnvelope(proj.charts.operating_envelope, getActiveTurbineUnit(proj), res);
+          const p = buildUnitOperatingEnvelope(proj.charts.operating_envelope, getActiveTurbineUnit(proj), res, ui.lang);
           window.Plotly.newPlot(subElem, p.data || [], buildResultsPlotlyLayout(p.layout, 48), {
             responsive: true,
             displayModeBar: false,
@@ -1510,12 +1375,12 @@ export function renderResultsView(container) {
       });
     }
 
-    // Render Turbine ISO 2314 Derate chart
+    // Render Turbine Derate chart
     if (window.Plotly && proj.charts?.turbine_derate) {
       requestAnimationFrame(() => {
         const derateElem = container.querySelector("#results-chart-derate");
         if (derateElem) {
-          const p = proj.charts.turbine_derate;
+          const p = currentDerateChart(proj.charts.turbine_derate, units);
           window.Plotly.newPlot(derateElem, p.data || [], buildResultsPlotlyLayout(p.layout, 54), {
             responsive: true,
             displayModeBar: false,

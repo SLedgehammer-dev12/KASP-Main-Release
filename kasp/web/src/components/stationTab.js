@@ -24,8 +24,18 @@ import {
   convertPressureUnit,
   convertTempToC,
   resolveAmbientBarA,
+  siteAmbientPressureKpa,
+  invalidateAirCoolerCache,
   escapeHtml,
 } from "../store/projectStore.js";
+import {
+  STATION_FLOW_UNITS,
+  STATION_PRESSURE_UNITS,
+  restoreStationInputs,
+  saveStationInputs,
+  stationProcessSignature,
+  stationProcessValues,
+} from "../store/stationInputs.js";
 import { showToast, uiStore } from "../store/uiStore.js";
 import { t } from "../i18n/locales.js";
 import { api } from "../api/client.js";
@@ -37,10 +47,6 @@ import { openEquipmentTeardown } from "./equipmentTeardown.js";
 export { renderStationSvg };
 
 const TEARDOWN_EQUIP_KEYS = new Set(["air_coolers", "cyclones", "cartridge_filters", "turbo_compressors", "anti_surge", "safety_relief"]);
-
-// Same unit menus as the design sidebar so station inputs stay familiar.
-const STATION_FLOW_UNITS = ["kg/s", "Sm³/h", "Nm³/h", "kg/h", "MMSCFD", "MMSCMD"];
-const STATION_PRESSURE_UNITS = ["bar(a)", "bar(g)", "kPa", "psi"];
 
 function stationFlowDisplay(kgs, unit, gasComp) {
   const value = Number(kgs);
@@ -60,13 +66,13 @@ function stationFlowToKgs(displayValue, unit, gasComp) {
 function stationPressureDisplay(barA, unit) {
   const value = Number(barA);
   if (!Number.isFinite(value)) return 0;
-  return convertPressureUnit(value, "bar(a)", unit || "bar(a)");
+  return convertPressureUnit(value, "bar(a)", unit || "bar(a)", siteAmbientPressureKpa(projectStore.getState().inputs));
 }
 
 function stationPressureToBarA(displayValue, unit) {
   const value = Number(displayValue);
   if (!Number.isFinite(value) || value <= 0) return NaN;
-  return convertPressureToBarA(value, unit || "bar(a)");
+  return convertPressureToBarA(value, unit || "bar(a)", siteAmbientPressureKpa(projectStore.getState().inputs));
 }
 
 function roundDisplay(value) {
@@ -328,24 +334,6 @@ function bindStation2dControls(container, lang, data) {
   }, true);
 }
 
-function stationProcessSignature(inputs) {
-  return JSON.stringify({
-    flow: inputs?.flow ?? inputs?.mass_flow,
-    flow_unit: inputs?.flow_unit,
-    p_in: inputs?.p_in,
-    p_in_unit: inputs?.p_in_unit,
-    p_out: inputs?.p_out,
-    p_out_unit: inputs?.p_out_unit,
-    t_in: inputs?.t_in,
-    t_in_unit: inputs?.t_in_unit,
-    num_units: inputs?.num_units,
-    gas_comp: inputs?.gas_comp,
-    ambient_temp: inputs?.ambient_temp,
-    ambient_pressure: inputs?.ambient_pressure,
-    altitude: inputs?.altitude,
-  });
-}
-
 function normalizeWarningItem(w, prefix = "") {
   let msg = "";
   if (typeof w === "string") msg = w.trim();
@@ -428,6 +416,7 @@ export function renderStationTab(container) {
   }
 
   let stationData = null;
+  let fetchError = "";
   let isLoading = false;
   let selectedEquip = null;
   let isPfdModalOpen = false;
@@ -440,71 +429,7 @@ export function renderStationTab(container) {
   let debounceTimer = null;
 
   const projState = projectStore.getState();
-
-  function toKgs(value, unit, gasComp) {
-    const raw = Number(value) || 0;
-    if (raw <= 0) return 0;
-    return convertFlowWithMW(raw, unit || "kg/s", "kg/s", gasComp || projectStore.getState().inputs?.gas_comp);
-  }
-
-  const initFlow = toKgs(
-    projState?.inputs?.flow ?? projState?.inputs?.mass_flow ?? 120.0,
-    projState?.inputs?.flow_unit || "kg/s",
-    projState?.inputs?.gas_comp
-  );
-  const initPin = convertPressureToBarA(projState?.inputs?.p_in ?? 45.0, projState?.inputs?.p_in_unit || "bar(a)") || 45.0;
-  const initPout = convertPressureToBarA(projState?.inputs?.p_out ?? 75.0, projState?.inputs?.p_out_unit || "bar(a)") || 75.0;
-  const initTin = convertTempToC(projState?.inputs?.t_in ?? 25.0, projState?.inputs?.t_in_unit || "°C");
-
-  const projectFlowUnit = String(projState?.inputs?.flow_unit || "kg/s");
-  const projectPinUnit = String(projState?.inputs?.p_in_unit || "bar(a)");
-  const projectPoutUnit = String(projState?.inputs?.p_out_unit || "bar(a)");
-  // Station panel shows discharge pressure in bar(g) by default (design keeps bar(a)).
-  const initialPoutUnit =
-    STATION_PRESSURE_UNITS.includes(projectPoutUnit) && projectPoutUnit !== "bar(a)"
-      ? projectPoutUnit
-      : "bar(g)";
-  let stationInputs = {
-    mass_flow: Math.round(Number(initFlow) * 1e6) / 1e6,
-    mass_flow_unit: STATION_FLOW_UNITS.includes(projectFlowUnit) ? projectFlowUnit : "kg/s",
-    p_in: Math.round(Number(initPin) * 10000) / 10000,
-    p_in_unit: STATION_PRESSURE_UNITS.includes(projectPinUnit) ? projectPinUnit : "bar(a)",
-    p_out: Math.round(Number(initPout) * 10000) / 10000,
-    p_out_unit: initialPoutUnit,
-    t_in: Math.round(Number(initTin) * 10) / 10,
-    comp_op_count: Number(projState?.inputs?.num_units || 0),
-    cyclone_op_count: 0,
-    filter_op_count: 0,
-    cooler_bays_count: 0,
-    pipe_material: "API 5L X70",
-    design_factor_F: 0.50,
-    pipe_standard: "BOTAŞ",
-    psl_level: "PSL2",
-    max_velocity_ms: 20.0,
-    suction_equiv_length_m: 120.0,
-    discharge_equiv_length_m: 150.0,
-    common_header_pipe_size: "",
-    cyclone_inlet_pipe_size: "",
-    cyclone_outlet_pipe_size: "",
-    filter_inlet_pipe_size: "",
-    filter_outlet_pipe_size: "",
-    cooler_air_temp_c: "",
-    cooler_max_outlet_temp_c: 45.0,
-    // Safety valve sizing overrides; empty strings let the engine derive values from Design Tab.
-    psv_set_pressure_bar: "",
-    psv_overpressure_pct: 10,
-    psv_back_pressure_bar: "",
-    psv_valve_type: "conventional",
-    psv_count: 2,
-    psv_duty_count: 1,
-    esd_count: 2,
-    esd_duty_count: 1,
-    esd_allowable_dp_bar: 0.5,
-    esd_valve_type: "full_bore_ball",
-    bdv_depressurization_time_min: 15,
-    esd_hp_volume_m3: 50.0,
-    esd_lp_volume_m3: 40.0,
-  };
+  let stationInputs = restoreStationInputs(projState.inputs);
 
   let last3dState = null;
   function abort2dControls() {
@@ -535,13 +460,15 @@ export function renderStationTab(container) {
 
   async function fetchStationData() {
     isLoading = true;
+    saveStationInputs(stationInputs);
     if (!stationData) {
       render();
     } else {
       setStationBusyState(true);
     }
     const proj = projectStore.getState();
-    let didUpdateData = false;
+    const projectChanged = () => projectStore.getState().projectEpoch !== proj.projectEpoch;
+    fetchError = "";
     try {
       const mergedInputs = {
         ...proj.inputs,
@@ -571,8 +498,6 @@ export function renderStationTab(container) {
         psv_duty_count: stationInputs.psv_duty_count,
         esd_count: stationInputs.esd_count,
         esd_duty_count: stationInputs.esd_duty_count,
-        esd_allowable_dp_bar: stationInputs.esd_allowable_dp_bar,
-        esd_valve_type: stationInputs.esd_valve_type,
         bdv_depressurization_time_min: stationInputs.bdv_depressurization_time_min,
         esd_hp_volume_m3: Number(stationInputs.esd_hp_volume_m3) > 0 ? Number(stationInputs.esd_hp_volume_m3) : 50.0,
         esd_lp_volume_m3: Number(stationInputs.esd_lp_volume_m3) > 0 ? Number(stationInputs.esd_lp_volume_m3) : 40.0,
@@ -580,6 +505,7 @@ export function renderStationTab(container) {
         ambient_pressure: proj.inputs?.ambient_pressure ?? 101.325,
         altitude: proj.inputs?.altitude ?? 0,
       };
+      delete mergedInputs.station_inputs;
       if (stationInputs.cooler_air_temp_c !== "" && stationInputs.cooler_air_temp_c != null && Number.isFinite(Number(stationInputs.cooler_air_temp_c))) {
         mergedInputs.cooler_air_temp_c = Number(stationInputs.cooler_air_temp_c);
       } else {
@@ -590,8 +516,9 @@ export function renderStationTab(container) {
       } else {
         delete mergedInputs.psv_back_pressure_bar;
       }
-      if (stationInputs.psv_set_pressure_bar !== "" && stationInputs.psv_set_pressure_bar != null) {
-        mergedInputs.psv_set_pressure_bar = Number(stationInputs.psv_set_pressure_bar);
+      for (const key of ["psv_set_pressure_bar", "suction_design_pressure_bar", "discharge_design_pressure_bar"]) {
+        if (stationInputs[key] !== "" && stationInputs[key] != null) mergedInputs[key] = Number(stationInputs[key]);
+        else delete mergedInputs[key];
       }
       if (stationInputs.comp_op_count > 0) mergedInputs.comp_op_count = stationInputs.comp_op_count;
       else delete mergedInputs.comp_op_count;
@@ -620,29 +547,37 @@ export function renderStationTab(container) {
       if (stationInputs.filter_outlet_pipe_size) mergedInputs.filter_outlet_pipe_size = stationInputs.filter_outlet_pipe_size;
       else delete mergedInputs.filter_outlet_pipe_size;
 
-      stationData = await api.post("/api/v1/calculations/station", {
-        inputs: mergedInputs,
-        design_results: proj.results,
-      });
+      // The station uses this detailed result (gas ΔP, outlet) only if it was calculated for the same cooler.
       const cachedAirCooler = projectStore.getState().modules?.air_cooler?.results;
-      if (cachedAirCooler && stationData?.equipment_sizing?.air_coolers) {
-        stationData.equipment_sizing.air_coolers.detailed_design = cachedAirCooler;
+      if (cachedAirCooler) mergedInputs.air_cooler_design = cachedAirCooler;
+
+      const calculated = await api.post("/api/v1/calculations/station", {
+        inputs: mergedInputs,
+        design_results: proj.isResultsStale ? null : proj.results,
+      });
+      if (projectChanged()) return; // belongs to the project that was open before
+      stationData = calculated;
+      if (cachedAirCooler && !stationData?.equipment_sizing?.air_coolers?.detailed_design) {
+        invalidateAirCoolerCache(); // sized for another cooler, must not reach reports either
       }
       setStationData(stationData);
-      didUpdateData = true;
     } catch (err) {
+      if (projectChanged()) return;
       console.error("Station data fetch error:", err);
+      fetchError = err.message || "-";
+      // Reports and saved projects must not carry a station calculated from other inputs.
+      setStationData(null);
       showToast(t("toast_station_fetch_err", uiStore.getState().lang) + err.message, "danger");
     } finally {
       isLoading = false;
       setStationBusyState(false);
-      if (didUpdateData || !stationData) {
-        render();
-      }
+      render();
+      if (projectChanged()) triggerLiveUpdateDebounced();
     }
   }
 
   function triggerLiveUpdateDebounced() {
+    saveStationInputs(stationInputs);
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       fetchStationData();
@@ -657,23 +592,33 @@ export function renderStationTab(container) {
     poly_eff: projState?.inputs?.poly_eff,
   });
   let lastProcessSig = stationProcessSignature(projState?.inputs || {});
-  let lastDesignFlowUnit = projectFlowUnit;
-  let lastDesignPinUnit = projectPinUnit;
-  let lastDesignPoutUnit = projectPoutUnit;
+  let lastDesignFlowUnit = String(projState.inputs.flow_unit || "kg/s");
+  let lastDesignPinUnit = String(projState.inputs.p_in_unit || "bar(a)");
+  let lastDesignPoutUnit = String(projState.inputs.p_out_unit || "bar(a)");
+  let lastEpoch = projState.projectEpoch;
+
+  function openProjectInputs(state) {
+    const inp = state.inputs;
+    lastEpoch = state.projectEpoch;
+    stationInputs = restoreStationInputs(inp);
+    lastProcessSig = stationProcessSignature(inp);
+    lastDesignFlowUnit = String(inp.flow_unit || "kg/s");
+    lastDesignPinUnit = String(inp.p_in_unit || "bar(a)");
+    lastDesignPoutUnit = String(inp.p_out_unit || "bar(a)");
+    stationData = state.stationData || null;
+    fetchError = "";
+    selectedEquip = null;
+    render();
+  }
 
   function syncStationInputsFromDesign(sourceInputs = projectStore.getState()?.inputs) {
     const inp = sourceInputs || {};
     lastProcessSig = stationProcessSignature(inp);
-    const rawF = Number(inp.flow ?? inp.mass_flow ?? 0);
-    const fKgs = Math.round(toKgs(rawF, inp.flow_unit || "kg/s", inp.gas_comp) * 1e6) / 1e6;
-    const pin = Math.round(convertPressureToBarA(inp.p_in || 0, inp.p_in_unit || "bar(a)") * 10000) / 10000;
-    const pout = Math.round(convertPressureToBarA(inp.p_out || 0, inp.p_out_unit || "bar(a)") * 10000) / 10000;
-    const tin = Math.round(convertTempToC(inp.t_in ?? 25.0, inp.t_in_unit || "°C") * 10) / 10;
-
-    if (fKgs > 0) stationInputs.mass_flow = fKgs;
-    if (pin > 0) stationInputs.p_in = pin;
-    if (pout > 0) stationInputs.p_out = pout;
-    if (Number.isFinite(tin)) stationInputs.t_in = tin;
+    const { mass_flow, p_in, p_out, t_in } = stationProcessValues(inp);
+    if (mass_flow > 0) stationInputs.mass_flow = mass_flow;
+    if (Number(inp.p_in) > 0) stationInputs.p_in = p_in;
+    if (Number(inp.p_out) > 0) stationInputs.p_out = p_out;
+    if (Number.isFinite(t_in)) stationInputs.t_in = t_in;
 
     // Follow design unit changes, but do not overwrite a local unit choice
     // when only design values change.
@@ -701,6 +646,11 @@ export function renderStationTab(container) {
 
   const unsubscribeStore = projectStore.subscribe(() => {
     const s = projectStore.getState();
+    if (s.projectEpoch !== lastEpoch) {
+      openProjectInputs(s);
+      if (!isLoading) triggerLiveUpdateDebounced(); // a running request starts the new one when it ends
+      return;
+    }
     if (s?.inputs && !isLoading) {
       let changed = false;
 
@@ -773,46 +723,25 @@ export function renderStationTab(container) {
     });
     inspMount.querySelector("#btn-detailed-air-cooler")?.addEventListener("click", async (event) => {
       const btn = event.currentTarget;
-      const detail = inspMount.querySelector("#air-cooler-detail");
+      let detail = inspMount.querySelector("#air-cooler-detail");
       const originalText = btn.textContent;
       btn.disabled = true;
       btn.textContent = t("btn_calculating", uiStore.getState().lang);
       if (detail) detail.innerHTML = `<div style="font-size:11px;color:var(--color-text-secondary);">API 661 detaylı tasarım çalışıyor...</div>`;
       try {
-        const inputs = projectStore.getState().inputs;
-        const dischargeNode = (stationData.nodes || []).find(n => n.id === "N05_COMPRESSOR_DISCHARGE") || stationData.nodes?.[4] || {};
-        const eosLower = String(inputs.eos_model || "pr").toLowerCase();
-        const acEos = eosLower === "srk" ? "SRK" : (eosLower === "coolprop" || eosLower === "gerg2008" ? "HEOS" : "PR");
-        const acObj = stationData.equipment_sizing?.air_coolers || {};
-        const airInC = Number.isFinite(Number(acObj.air_inlet_temp_c))
-          ? Number(acObj.air_inlet_temp_c)
-          : Number(inputs.ambient_temp ?? 15.0);
-        const airOutC = Number.isFinite(Number(acObj.air_outlet_temp_c))
-          ? Number(acObj.air_outlet_temp_c)
-          : airInC + 15.0;
-        const payload = {
-          composition: inputs.gas_comp,
-          eos: acEos,
-          mass_flow_kgs: stationInputs.mass_flow,
-          p_in_bar: stationInputs.p_out,
-          p_out_bar: Math.max(1.0, stationInputs.p_out - (acObj.pressure_drop_bar || 0.4)),
-          t_in_c: acObj.inlet_temp_c ?? dischargeNode.temp_c ?? 80.0,
-          t_out_c: acObj.outlet_temp_c ?? 45.0,
-          air_in_c: airInC,
-          air_out_c: airOutC,
-          auto_size: true,
-        };
+        // The same case and geometry as the station estimate, so both show the same cooler.
+        const payload = stationData.equipment_sizing?.air_coolers?.design_payload;
+        if (!payload) throw new Error(t("cooler_no_payload", uiStore.getState().lang));
         const res = await api.post("/api/v1/modules/air_cooler/calculate", { payload });
         setModuleResult("air_cooler", res);
-        if (stationData?.equipment_sizing?.air_coolers) {
-          stationData.equipment_sizing.air_coolers.detailed_design = res.results || null;
-          setStationData(stationData);
-          mount3dView();
-        }
+        // Its gas ΔP and outlet now govern the station; the refresh also redraws this drawer.
+        await fetchStationData();
+        detail = container.querySelector("#air-cooler-detail");
         const r = res.results || {};
         if (detail) {
           detail.innerHTML = `
             <table class="kasp-table" style="font-size:10px;">
+              <tr><td>Durum</td><td style="color:${r.design_ok ? "#10b981" : "#ef4444"};"><b>${escapeHtml(t(r.design_ok ? "cooler_design_ok" : "cooler_design_failed", uiStore.getState().lang))}</b> (${escapeHtml(r.bay_count)} bay)</td></tr>
               <tr><td>Isıl Yük</td><td>${Number(r.heat_duty_kw || 0).toFixed(0)} kW</td></tr>
               <tr><td>Gerekli / Gerçek Alan</td><td>${Number(r.required_area_m2 || 0).toFixed(1)} / ${Number(r.actual_area_m2 || 0).toFixed(1)} m²</td></tr>
               <tr><td>Overdesign</td><td>%${Number(r.overdesign_pct || 0).toFixed(1)}</td></tr>
@@ -1093,6 +1022,13 @@ export function renderStationTab(container) {
       stationInputs.psv_set_pressure_bar = raw === "" ? "" : Number(raw);
       triggerLiveUpdateDebounced();
     });
+    for (const [id, key] of [["suct", "suction_design_pressure_bar"], ["disch", "discharge_design_pressure_bar"]]) {
+      container.querySelector(`#input-param-${id}-design-p`)?.addEventListener("change", (e) => {
+        const raw = e.target.value.trim();
+        stationInputs[key] = raw === "" ? "" : Number(raw);
+        triggerLiveUpdateDebounced();
+      });
+    }
     container.querySelector("#input-param-psv-overpressure")?.addEventListener("change", (e) => {
       stationInputs.psv_overpressure_pct = Number(e.target.value);
       triggerLiveUpdateDebounced();
@@ -1120,14 +1056,6 @@ export function renderStationTab(container) {
     });
     container.querySelector("#select-param-esd-duty")?.addEventListener("change", (e) => {
       stationInputs.esd_duty_count = parseInt(e.target.value, 10);
-      triggerLiveUpdateDebounced();
-    });
-    container.querySelector("#input-param-esd-dp")?.addEventListener("change", (e) => {
-      stationInputs.esd_allowable_dp_bar = Number(e.target.value);
-      triggerLiveUpdateDebounced();
-    });
-    container.querySelector("#select-param-esd-type")?.addEventListener("change", (e) => {
-      stationInputs.esd_valve_type = e.target.value;
       triggerLiveUpdateDebounced();
     });
     container.querySelector("#input-param-esd-bdv-time")?.addEventListener("change", (e) => {
@@ -1178,6 +1106,8 @@ export function renderStationTab(container) {
         cooler_air_temp_c: "",
         cooler_max_outlet_temp_c: 45.0,
         psv_set_pressure_bar: "",
+        suction_design_pressure_bar: "",
+        discharge_design_pressure_bar: "",
         psv_overpressure_pct: 10,
         psv_back_pressure_bar: "",
         psv_valve_type: "conventional",
@@ -1185,8 +1115,6 @@ export function renderStationTab(container) {
         psv_duty_count: 1,
         esd_count: 2,
         esd_duty_count: 1,
-        esd_allowable_dp_bar: 0.5,
-        esd_valve_type: "full_bore_ball",
         bdv_depressurization_time_min: 15,
         esd_hp_volume_m3: 50.0,
         esd_lp_volume_m3: 40.0,
@@ -1306,9 +1234,16 @@ export function renderStationTab(container) {
       return;
     }
 
+    const errorBanner = fetchError
+      ? `<div id="station-error-banner" role="alert" class="status-banner status-banner-danger" style="margin-bottom: 0; font-size: 12px; font-weight: 600;">
+          ${escapeHtml(t(stationData ? "station_error_old_data" : "station_error_no_data", lang))} ${escapeHtml(fetchError)}
+        </div>`
+      : "";
+
     if (!stationData) {
       container.innerHTML = `
         <div style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 400px;">
+          ${errorBanner}
           <p style="color: var(--color-text-secondary);">${escapeHtml(t("station_loading_init", lang))}</p>
           <button id="btn-refresh-station" class="btn btn-primary">
             ${icon("play", 14)}
@@ -1328,6 +1263,7 @@ export function renderStationTab(container) {
 
     container.innerHTML = `
       <div style="flex: 1; padding: 12px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
+        ${errorBanner}
         ${
           isStationStale
             ? `<div id="station-stale-banner" role="status" class="status-banner status-banner-warning" style="margin-bottom: 0; font-size: 12px; font-weight: 600;">
@@ -1375,6 +1311,9 @@ export function renderStationTab(container) {
             <div style="font-size: 10.5px; color: var(--color-text-secondary); margin-top: 1px;">
               ${(sm.total_power_kw * 1.34102 / 1000).toFixed(1)}k HP • ${escapeHtml(eq.turbo_compressors.configuration)}
             </div>
+            ${sm.compressor_inlet_pressure_bar != null ? `<div style="font-size: 10px; color: var(--color-text-secondary); margin-top: 1px;" title="${escapeHtml(sm.power_basis || "")}">
+              ${escapeHtml(t("station_power_basis", lang))} (${escapeHtml(sm.compressor_inlet_pressure_bar)} bar(a))${sm.design_basis_power_kw != null ? ` • ${escapeHtml(t("station_power_design_tab", lang))}: ${(sm.design_basis_power_kw / 1000).toFixed(2)} MW` : ""}
+            </div>` : ""}
           </div>
 
           <div class="card" style="padding: 8px 12px;">
@@ -1672,7 +1611,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
         <p><b>İşlev:</b> Ana iletim hattından gelen pig araçlarını yakalar; Gas-over-Oil istasyon yan vanaları (0.5–4.0 barg ΔP kilidi), Loading hattı (§5.12) ve Non-Slam Check Bypass (§5.13) ile entegredir.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
-          <tr><td>Kovan Ölçüsü</td><td>${escapeHtml(pig.receiver || 'PIG-R-56"x48" (ANSI Class 600)')}</td></tr>
+          <tr><td>Kovan Ölçüsü</td><td>${escapeHtml(pig.receiver || "-")}</td></tr>
           <tr><td>İşletme Basıncı</td><td>${sm.suction_pressure_bar} bar(a)</td></tr>
           <tr><td>Yan Vana &amp; ΔP Kilidi</td><td>${escapeHtml(pig.side_valves || "Gas-over-Oil Fail-Closed")} • ${escapeHtml(pig.dp_interlock_barg || "0.5–4.0 barg")}</td></tr>
           <tr><td>Loading &amp; Station Bypass</td><td>${escapeHtml(pig.loading_line || "4500 §5.12 Loading")} • ${escapeHtml(pig.station_bypass_check || "4500 §5.13 Check Bypass")}</td></tr>
@@ -1690,7 +1629,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Çalışma Modeli</td><td>${escapeHtml(cyc.configuration || `${cyc.operating_count} Çalışan + 1 Yedek`)} (%${cyc.unit_capacity_pct ?? 50} birim kapasite)</td></tr>
           <tr><td>Ünite Debisi & İç Tüp</td><td>${cyc.flow_per_unit_kgs} kg/s (${cyc.internal_cyclone_elements ?? "-"} adet siklon tüpü)</td></tr>
-          <tr><td>Basınç Kaybı (ΔP)</td><td>${cyc.pressure_drop_bar} bar (${cyc.clean_dp_mbar ?? Math.round((cyc.pressure_drop_bar || 0) * 1000)} mbar · Temiz ≤ 400 mbar / Kirli 700 mbar)</td></tr>
+          <tr><td>Basınç Kaybı (ΔP)</td><td>${cyc.pressure_drop_bar} bar${cyc.pressure_drop_assumed ? ` ${escapeHtml(t("assumed_tag", lang))}` : ""} (${cyc.clean_dp_mbar ?? Math.round((cyc.pressure_drop_bar || 0) * 1000)} mbar · Temiz ≤ 400 mbar / Kirli 700 mbar)</td></tr>
           <tr><td>Mekanik (ASME VIII)</td><td>Ø${cyc.vessel_diameter_mm} mm · ${escapeHtml(cyc.head_type || "Spherical Fixed")} · ${cyc.corrosion_allowance_mm ?? 1.6} mm CA · SS İç Cıvata · Manway</td></tr>
           <tr><td>Blow-Flask & Seviye</td><td>Yatay Ø${bf.diameter_mm ?? 600}×${bf.length_mm ?? 1800} mm (${bf.dump_volume_m3 ?? "-"} m³ dump) · 2 ayrı seviye şişesi (online izolasyonlu)</td></tr>
           <tr><td>Heat Tracing & Drenaj</td><td>İzolasyon + ≥ 2 °C elektrik ısıtma${ht.freeze_risk_active ? " ⚠️ Donma riski (< 2 °C)" : ""} · Atmosferik siklon + Flame Arrestor</td></tr>
@@ -1739,7 +1678,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Tren Başına Şaft Gücü</td><td>${tc.power_per_unit_kw.toLocaleString()} kW (${tc.power_per_unit_hp.toLocaleString()} HP)</td></tr>
           <tr><td>Tren Başına Gaz Debisi</td><td>${tc.flow_per_unit_kgs} kg/s · Politropik Verim %${tc.polytropic_efficiency_pct ?? "-"}</td></tr>
-          <tr><td>ISO 6976 Yakıt Tüketimi / Tren</td><td>${unitFuelKgh.toFixed(1)} kg/h (~${unitFuelSm3h.toFixed(0)} Sm³/h · %120 Tasarım: ${Number(fg.design_fuel_per_unit_kgh || 0).toFixed(1)} kg/h)</td></tr>
+          <tr><td>ISO 6976 Yakıt Tüketimi / Tren</td><td>${unitFuelKgh > 0 ? `${unitFuelKgh.toFixed(1)} kg/h (~${unitFuelSm3h.toFixed(0)} Sm³/h · %120 Tasarım: ${Number(fg.design_fuel_per_unit_kgh || 0).toFixed(1)} kg/h)` : "-"}</td></tr>
           <tr><td>Isı Oranı & ISO 6976 LHV</td><td>${fg.heat_rate_kj_kwh || "-"} kJ/kWh (%${fg.thermal_efficiency_pct || 35} Verim) · LHV ${fg.lhv_kj_kg || "-"} kJ/kg</td></tr>
           <tr><td>Emiş / Basma Nozulu</td><td>${escapeHtml(tc.suction_nozzle_size_in)} / ${escapeHtml(tc.discharge_nozzle_size_in)}</td></tr>
           <tr><td>Ünite Vanaları & Geçici Strainer</td><td>2×MOV (≤${uv.motor_actuator_stroke_max_s || 30}s Fail-Close) + Seri Manuel + Geçici Konik Strainer + Non-Slam Çek</td></tr>
@@ -1761,7 +1700,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <p><b>Çekiş Konumu (Özel §4.8.5):</b> ${escapeHtml(fg.takeoff_location || "CFS Çıkışı Sonrası / Gaz Soğutucu Girişi Öncesi")}</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>ISO 6976:2016 LHV / HHV</td><td>${fg.lhv_kj_kg || "-"} / ${fg.hhv_kj_kg || "-"} kJ/kg (Wobbe ${fg.wobbe_index_mj_sm3 || "-"} MJ/Sm³)</td></tr>
-          <tr><td>Toplam Yakıt (%100 / %120 Tasarım)</td><td>${fg.total_fuel_kgh || 0} kg/h (~${fg.total_fuel_sm3h || 0} Sm³/h) · Tasarım: ${fg.design_total_fuel_kgh || 0} kg/h</td></tr>
+          <tr><td>Toplam Yakıt (%100 / %120 Tasarım)</td><td>${fg.total_fuel_kgh || "-"} kg/h (~${fg.total_fuel_sm3h || "-"} Sm³/h) · Tasarım: ${fg.design_total_fuel_kgh || "-"} kg/h</td></tr>
           <tr><td>Yakıt Seperatörü</td><td>${fg.separator_filtration_um || 1} µm (%${fg.separator_efficiency_pct || 99.8}) Yatay Sock + ≥${fg.separator_heat_tracing_min_c || 2} °C Blow-Flask</td></tr>
           <tr><td>Isıtma & Basınç Düşürme</td><td>${escapeHtml(fg.heat_exchanger_redundancy || "1+1 Eşanjör")} (${escapeHtml(fg.heat_exchanger_outlet_c || "20 ± 5 °C")}) · ${escapeHtml(fg.regulator_config || "2×100% Regülatör")}</td></tr>
           <tr><td>Malzeme & Yedek</td><td>${escapeHtml(fg.pipe_material || "316 SS")} · ${escapeHtml(fg.spare_sets_required || "2 set yedek")}</td></tr>
@@ -1780,7 +1719,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Vana Çapı</td><td>ASV ${escapeHtml(eq.turbo_compressors.anti_surge_valve_size_in)}" Hızlı Açılan Küresel/Kafesli Vana</td></tr>
           <tr><td>Stroking Süresi</td><td>&lt; ${eq.turbo_compressors.anti_surge_stroke_time_s} saniye (Tam Açılma)</td></tr>
-          <tr><td>Surge Kontrol Sınırı</td><td>${eq.turbo_compressors.surge_limit_flow_kgs} kg/s</td></tr>
+          <tr><td>Varsayılan Surge Debisi (%68)</td><td>${eq.turbo_compressors.surge_limit_flow_kgs} kg/s</td></tr>
           <tr><td>Akustik İyileştirme</td><td>Gürültü ve titreşim önleyici kademeli difüzör trim</td></tr>
           ${eq.turbo_compressors.anti_surge_valve_sizing ? `<tr><td>IEC 60534 Kapasite</td><td>${escapeHtml(eq.turbo_compressors.anti_surge_valve_sizing.valve_inch)} • Cv ${Number(eq.turbo_compressors.anti_surge_valve_sizing.required_cv).toFixed(1)} • Gürültü ${Number(eq.turbo_compressors.anti_surge_valve_sizing.noise_db || 0).toFixed(1)} dB • EOS: ${escapeHtml((eq.turbo_compressors.anti_surge_valve_sizing.eos_model || "pr").toUpperCase())}</td></tr>` : ''}
         </table>
@@ -1862,14 +1801,14 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
     title = `Hava Soğutucuları (${eq.air_coolers.bay_count} Fin-Fan Bay)`;
     content = `
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
-        <p><b>İşlev:</b> Kompresörden çıkan sıcak doğal gazı (${eq.air_coolers.inlet_temp_c}°C) kullanıcı maks. çıkış sınırına (${eq.air_coolers.outlet_temp_c}°C) soğutur.</p>
+        <p><b>İşlev:</b> Kompresörden çıkan sıcak doğal gazı (${eq.air_coolers.inlet_temp_c}°C) ${eq.air_coolers.outlet_temp_c}°C'ye soğutur${eq.air_coolers.capacity_limited ? ` (bay kapasitesi ${eq.air_coolers.requested_max_outlet_temp_c}°C sınırı için yetersiz)` : ""}.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
           <tr><td>Toplam Isıl Yük &amp; LMTD</td><td>${eq.air_coolers.total_heat_duty_mw} MWth • LMTD: ${eq.air_coolers.lmtd_c ?? "-"} °C</td></tr>
-          <tr><td>Gaz Giriş (= Kompresör Çıkış)</td><td><b>${eq.air_coolers.inlet_temp_c}°C</b> (${eq.air_coolers.compressor_outlet_coupled ? "✓ Doğrulandı" : "-"})</td></tr>
+          <tr><td>Gaz Giriş (= Kompresör Çıkış)</td><td><b>${eq.air_coolers.inlet_temp_c}°C</b></td></tr>
           <tr><td>Maks. Gaz Çıkış Sınırı / Gerçek Çıkış</td><td>${eq.air_coolers.requested_max_outlet_temp_c ?? eq.air_coolers.outlet_temp_c}°C → <b>${eq.air_coolers.outlet_temp_c}°C</b></td></tr>
           <tr><td>Soğutma Havası Giriş / Çıkış</td><td>${eq.air_coolers.air_inlet_temp_c ?? 15}°C → ${eq.air_coolers.air_outlet_temp_c ?? 30}°C</td></tr>
           <tr><td>Fan Modülü &amp; Tahrik</td><td>${eq.air_coolers.total_fans} Adet Forced-Draft VFD (IEEE 519 · ≥%95 Verim · ≤${eq.air_coolers.max_fan_tip_speed_ms ?? 50} m/s · ≤${eq.air_coolers.fan_motor_max_kw ?? 29.8} kW)</td></tr>
-          <tr><td>Dinamik Tüp Demeti ΔP</td><td><b>${eq.air_coolers.pressure_drop_bar} bar</b> (İzin ≤${eq.air_coolers.tube_bundle?.allowable_dp_bar ?? 0.50} bar · v=${eq.air_coolers.tube_bundle?.tube_velocity_ms ?? "-"} m/s · 12 BWG)</td></tr>
+          <tr><td>Dinamik Tüp Demeti ΔP (${escapeHtml(t(eq.air_coolers.detailed_design ? "cooler_dp_detailed" : "cooler_dp_screening", lang))})</td><td><b>${eq.air_coolers.pressure_drop_bar} bar</b> (İzin ≤${eq.air_coolers.tube_bundle?.allowable_dp_bar ?? 0.50} bar · v=${eq.air_coolers.tube_bundle?.tube_velocity_ms ?? "-"} m/s · ${eq.air_coolers.tube_bundle?.tube_rows ?? 4} sıra × ${eq.air_coolers.tube_bundle?.tubes_per_row ?? "-"} tüp · 12 BWG)</td></tr>
           <tr><td>Güvenlik &amp; Güneşlik</td><td>Murphy Titreşim Stop · 2.0 mm Ekstrüde Alüminyum Panjur · Kilitli Manuel İzolasyon + 1" Vent/Drenaj</td></tr>
           ${eq.air_coolers.cooler_bypass_valve_sizing ? `<tr><td>TCV Boyut</td><td>${escapeHtml(eq.air_coolers.cooler_bypass_valve_sizing.valve_inch)} • Cv ${Number(eq.air_coolers.cooler_bypass_valve_sizing.required_cv).toFixed(1)}</td></tr>` : ''}
         </table>
@@ -1897,7 +1836,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           ${psvSizing ? `
           <tr><td>Gerekli Alan (Toplam / Vana Başına)</td><td>${Number(psvSizing.required_area_total_sqin || psvSizing.required_area_sqin).toFixed(3)} in² / ${Number(psvSizing.required_area_sqin).toFixed(3)} in² (Ø${Number(psvSizing.required_diameter_in || 0).toFixed(2)}")</td></tr>
           <tr><td>Seçilen API 526 Orifis &amp; Flanş</td><td>${escapeHtml(psvSizing.selected_orifice || '-')} (${Number(psvSizing.selected_orifice_area_sqin || 0).toFixed(3)} in² • ${escapeHtml(psvSizing.inlet_flange_in || '8"')} × ${escapeHtml(psvSizing.outlet_flange_in || '10"')})</td></tr>
-          <tr><td>Atmosferik Vent Çıkış Hızı</td><td>${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s @ ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³</td></tr>
+          <tr><td>Atmosferik Vent Çıkış Hızı</td><td>${Number(psvSizing.vent_exit_velocity_ms || 0).toFixed(1)} m/s${psvSizing.vent_exit_choked ? ` (${escapeHtml(t("station_vent_choked", lang))} ${Number(psvSizing.vent_outlet_pressure_bar).toFixed(1)} bar(a))` : ""} @ ρ_atm=${Number(psvSizing.atm_gas_density_kgm3 || 0).toFixed(3)} kg/m³</td></tr>
           <tr><td>Önerilen Min. PSV Sayısı</td><td>${psvSizing.recommended_duty_count || 1} Duty (Toplam ${psvSizing.recommended_total_count || 2})</td></tr>
           ` : ''}
         </table>
@@ -1920,7 +1859,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           <tr><td>YB ESD/BDV Hesaplanan / Hat Çapı</td><td><b>${escapeHtml(disch.calculated_size_in || '-')}"</b> (DN${escapeHtml(disch.calculated_dn_mm || '-')}) / Hat: ${escapeHtml(disch.selected_size_in || '-')}" • Cv ${Number(disch.required_cv || 0).toFixed(1)}</td></tr>
           <tr><td>DB ESD/BDV Hesaplanan / Hat Çapı</td><td><b>${escapeHtml(suct.calculated_size_in || '-')}"</b> (DN${escapeHtml(suct.calculated_dn_mm || '-')}) / Hat: ${escapeHtml(suct.selected_size_in || '-')}" • Cv ${Number(suct.required_cv || 0).toFixed(1)}</td></tr>
           <tr><td>Kurulu / Önerilen Aktif Sayı</td><td>${esd.esd_count || 2} Kurulu (${esd.esd_duty_count || 1} Aktif • Önerilen: ${disch.recommended_duty_count || 1})</td></tr>
-          <tr><td>Spec 4500 §5.11 ESD Şartı</td><td>Binalara ≥35 m · 1 barg ≤60 s (${eq.station_utilities?.safety_and_bypass?.bdv_4500?.esd_60s_compliant ? "✓ UYGUN" : `Mevcut ${esd.depressurization_time_min ?? 15} dk`}) · Yağlamalı Plug · Gas-over-Oil Fail-Open</td></tr>
+          <tr><td>Spec 4500 §5.11 ESD Şartı</td><td>Binalara ≥35 m · 1 barg ≤60 s (Girilen hedef süre: ${esd.depressurization_time_min ?? "-"} dk) · Yağlamalı Plug · Gas-over-Oil Fail-Open</td></tr>
         </table>
         ${renderDrawerWarnings(esdWarn, lang)}
       </div>
@@ -1945,7 +1884,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
       <div style="font-size: 11px; line-height: 1.5; color: var(--color-text);">
         <p><b>İşlev:</b> Basınçlandırılmış ve soğutulmuş gaz iletim hattına akıllı pig araçlarını fırlatır.</p>
         <table class="kasp-table" style="font-size: 10px; margin: 8px 0;">
-          <tr><td>Kovan Ölçüsü</td><td>PIG-L-56"x48" (ANSI Class 900)</td></tr>
+          <tr><td>Kovan Ölçüsü</td><td>${escapeHtml(eq.pigging?.launcher || "-")}</td></tr>
           <tr><td>İşletme Basıncı</td><td>${sm.discharge_pressure_bar} bar(a)</td></tr>
           <tr><td>Sinyal Verici</td><td>Manyetik Pinger & Geçiş Dedektörü</td></tr>
         </table>
@@ -2047,7 +1986,7 @@ function renderInspectorDrawer(key, eq, sm, gasComp, viewMode = "2d", lang = "tr
           <tr><td>Basınçlı Hava &amp; Kompresör</td><td>${ca.demand_nm3h ?? "-"} Nm³/h • ${escapeHtml(ca.compressor_configuration || "1+1 %100 VFD Eş-Yaşlandırma")}</td></tr>
           <tr><td>Kurutucu &amp; ASME/CE Tank</td><td>${escapeHtml(ca.dryers || "-")} • Tank: <b>${ca.receiver_volume_m3 ?? 25} m³</b> (≥${ca.holdup_time_min ?? 10} dk) • ≥304 SS</td></tr>
           <tr><td>Kullanım Gazı Skidi</td><td>Çekiş: ${escapeHtml(ug.takeoff_location || "Gas Cooler Girişi")} • <b>${ug.calculated_demand_sm3h ?? 1485} Sm³/h</b> (Min 1485) • Harici MCC Isıtıcı + Odorizer + PE</td></tr>
-          <tr><td>Power Gas &amp; Metanol</td><td>${pg.design_pressure_bar ?? "-"} bar(g) (%110 MAOP) • Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C • 1" Drop / 1/2" SS</td></tr>
+          <tr><td>Power Gas &amp; Metanol</td><td>${pg.design_pressure_bar ?? "-"} bar(g) (${escapeHtml(pg.design_pressure_basis || "%110 MAOP")}) • Hammerschmidt ΔT=${pg.methanol_dehydrator?.hammerschmidt_depression_c ?? "-"} °C • 1" Drop / 1/2" SS</td></tr>
           <tr><td>Glikol Isıtma &amp; Bypass</td><td>${hg.heat_load_kw ?? "-"} kWth (${escapeHtml(hg.medium || "90/70 °C %50 Glikol")}) • ${escapeHtml(sb.station_bypass_check || "4500 §5.13 Check Bypass")}</td></tr>
         </table>
       </div>
@@ -2151,7 +2090,7 @@ function renderBotasPfdModal(lang = "tr") {
         <!-- Modal Footer -->
         <div class="kasp-modal-footer" style="padding: 10px 20px; border-top: 1px solid var(--color-border); display: flex; justify-content: space-between; align-items: center; background: var(--color-surface); font-size: 11px; color: var(--color-text-secondary);">
           <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
-            <span style="font-weight: 600; color: var(--color-primary);">Doğrulanan Sistemler:</span>
+            <span style="font-weight: 600; color: var(--color-primary);">${escapeHtml(t("pfd_contents", lang))}</span>
             <span>48" Ana Hat &amp; Pig Kovanları</span>
             <span>•</span>
             <span>MFS Çoklu Siklon</span>
@@ -2185,12 +2124,13 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
   const flowDisplay = roundDisplay(stationFlowDisplay(inputs.mass_flow, flowUnit, gasComp));
   const pinDisplay = stationPressureDisplay(inputs.p_in, pinUnit);
   const poutDisplay = stationPressureDisplay(inputs.p_out, poutUnit);
-  const designPatmBar = resolveAmbientBarA(designInputs?.ambient_pressure ?? 101.325);
+  const designPatmBar = resolveAmbientBarA(siteAmbientPressureKpa(designInputs));
   const designTatmC = Number(designInputs?.ambient_temp ?? 15.0);
   const eq = stationData?.equipment_sizing || {};
   const piping = stationData?.station_piping || {};
   const pLines = piping?.lines || {};
   const headerRule = piping?.header_sizing_rule || {};
+  const designPressures = piping?.design_pressures || {};
   const commonHeaderNps = headerRule?.common_nominal_size_in || pLines?.suction_header?.nominal_size_in || "-";
   const autoHeaderNps = headerRule?.auto_nominal_size_in || commonHeaderNps;
   const autoHeaderKey = headerRule?.auto_nominal_key || pLines?.suction_header?.nominal_key || "";
@@ -2378,10 +2318,10 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
             <div class="station-param-field">
               <label for="select-param-material">Boru Çelik Sınıfı</label>
               <select id="select-param-material">
-                <option value="API 5L X70" ${inputs.pipe_material === "API 5L X70" ? "selected" : ""}>API 5L X70 (485 MPa)</option>
-                <option value="API 5L X65" ${inputs.pipe_material === "API 5L X65" ? "selected" : ""}>API 5L X65 (450 MPa)</option>
-                <option value="API 5L X52" ${inputs.pipe_material === "API 5L X52" ? "selected" : ""}>API 5L X52 (360 MPa)</option>
-                <option value="API 5L Gr. B" ${inputs.pipe_material === "API 5L Gr. B" ? "selected" : ""}>API 5L Gr. B (245 MPa)</option>
+                <option value="API 5L X70" ${inputs.pipe_material === "API 5L X70" ? "selected" : ""}>API 5L X70 (483 MPa)</option>
+                <option value="API 5L X65" ${inputs.pipe_material === "API 5L X65" ? "selected" : ""}>API 5L X65 (448 MPa)</option>
+                <option value="API 5L X52" ${inputs.pipe_material === "API 5L X52" ? "selected" : ""}>API 5L X52 (359 MPa)</option>
+                <option value="API 5L Gr. B" ${inputs.pipe_material === "API 5L Gr. B" ? "selected" : ""}>API 5L Gr. B (241 MPa)</option>
               </select>
             </div>
 
@@ -2447,6 +2387,14 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                   <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
                     ${escapeHtml(t("station_param_disch_len", lang))}
                     <input type="number" id="input-param-disch-len" step="10" min="1" max="50000" value="${inputs.discharge_equiv_length_m ?? 150.0}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_suct_design_p", lang))}
+                    <input type="number" id="input-param-suct-design-p" step="0.1" value="${inputs.suction_design_pressure_bar ?? ""}" placeholder="${designPressures.suction && designPressures.suction.source !== "user" ? `${escapeHtml(t("station_auto", lang))}: ${roundDisplay(designPressures.suction.value_bar_a - designPatmBar)}` : escapeHtml(t("station_auto", lang))}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
+                  </label>
+                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
+                    ${escapeHtml(t("station_param_disch_design_p", lang))}
+                    <input type="number" id="input-param-disch-design-p" step="0.1" value="${inputs.discharge_design_pressure_bar ?? ""}" placeholder="${designPressures.discharge && designPressures.discharge.source !== "user" ? `${escapeHtml(t("station_auto", lang))}: ${roundDisplay(designPressures.discharge.value_bar_a - designPatmBar)}` : escapeHtml(t("station_auto", lang))}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
                   </label>
                 </div>
                 <div style="margin-top: 6px; font-size: 9.5px; color: var(--color-text-secondary); line-height: 1.4; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;">
@@ -2562,19 +2510,6 @@ function renderLiveParamsBar(inputs, isExpanded, gasComp, lang = "tr", stationDa
                       </select>
                     </div>
                   </label>
-                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                    ΔP (bar)
-                    <input type="number" id="input-param-esd-dp" step="0.05" min="0.05" value="${inputs.esd_allowable_dp_bar}" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text); font-family: var(--font-mono);" />
-                  </label>
-                  <label style="font-size: 10px; color: var(--color-text-secondary); display: flex; flex-direction: column; gap: 2px;">
-                    Vana Tipi
-                    <select id="select-param-esd-type" style="font-size: 11px; padding: 2px 4px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 4px; color: var(--color-text);">
-                      <option value="full_bore_ball" ${inputs.esd_valve_type === "full_bore_ball" ? "selected" : ""}>Full-Bore Ball</option>
-                      <option value="ball" ${inputs.esd_valve_type === "ball" ? "selected" : ""}>Ball</option>
-                      <option value="butterfly" ${inputs.esd_valve_type === "butterfly" ? "selected" : ""}>Butterfly</option>
-                      <option value="gate" ${inputs.esd_valve_type === "gate" ? "selected" : ""}>Gate</option>
-                    </select>
-                  </label>
                 </div>
               </div>
             </div>
@@ -2629,6 +2564,8 @@ function renderPipeSizingTable(piping) {
     const vChk = spec4500.velocity_check || {};
     const stress = spec4500.stress_b313_b318 || {};
     const ac = spec4500.acoustic_pulsation || {};
+    const aiv = spec4500.aiv_screening;
+    const aivOk = !!aiv?.compliant;
     const overallOk = !!spec4500.overall_compliant;
     const empS = sPipe.empirical_dp_bar || {};
     const empDHot = dPipe.empirical_hot_dp_bar || {};
@@ -2638,6 +2575,11 @@ function renderPipeSizingTable(piping) {
     const badgeColor = (ok) => (ok ? "var(--color-success-text)" : "var(--color-danger-text)");
     const badgeBg = (ok) => (ok ? "var(--color-success-bg)" : "var(--color-danger-bg)");
     const statusLabel = (ok) => ok ? "UYGUN" : "SINIR AŞIMI";
+    // A choked line has no pressure loss to show
+    const dpStatus = (pipe) => pipe.choked ? escapeHtml(t("station_choked_status", lang)) : statusLabel(pipe.compliant);
+    const dpText = (pipe, limit) => pipe.choked
+      ? escapeHtml(t("station_line_choked", lang))
+      : `${Number(pipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(pipe.limit_bar ?? limit).toFixed(1)} bar</span>`;
     return `
       <div id="spec-4500-compliance-panel" style="margin-bottom: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--color-surface-hover); border: 1px solid ${overallOk ? "var(--color-success-border)" : "var(--color-danger-border)"};">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
@@ -2655,25 +2597,25 @@ function renderPipeSizingTable(piping) {
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(sPipe.compliant)}; border: 1px solid ${badgeBorder(sPipe.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Emiş ΔP (Scrubber Hariç)</span>
-              <span style="color: ${badgeColor(sPipe.compliant)};">${statusLabel(sPipe.compliant)}</span>
+              <span style="color: ${badgeColor(sPipe.compliant)};">${dpStatus(sPipe)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
-              ${Number(sPipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(sPipe.limit_bar ?? 1.0).toFixed(1)} bar</span>
+              ${dpText(sPipe, 1.0)}
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              L_eq=${Number(sPipe.equiv_length_m ?? 120).toFixed(0)} m (${escapeHtml(sPipe.header_nps || "-")}) • Weymouth: ${Number(empS.weymouth ?? 0).toFixed(3)} bar • Hariç (MFS+CFS): ${Number(sPipe.dp_excluded_scrubber_bar ?? 0).toFixed(2)} bar
+              L_eq=${Number(sPipe.equiv_length_m ?? 120).toFixed(0)} m (${escapeHtml(sPipe.header_nps || "-")}) •${sPipe.choked ? "" : ` Weymouth: ${Number(empS.weymouth ?? 0).toFixed(3)} bar •`} Hariç (MFS+CFS): ${Number(sPipe.dp_excluded_scrubber_bar ?? 0).toFixed(2)} bar
             </div>
           </div>
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(dPipe.compliant)}; border: 1px solid ${badgeBorder(dPipe.compliant)};">
             <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
               <span>Basma ΔP (Soğutucu Hariç)</span>
-              <span style="color: ${badgeColor(dPipe.compliant)};">${statusLabel(dPipe.compliant)}</span>
+              <span style="color: ${badgeColor(dPipe.compliant)};">${dpStatus(dPipe)}</span>
             </div>
             <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
-              ${Number(dPipe.dp_piping_bar ?? 0).toFixed(3)} bar <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ ${Number(dPipe.limit_bar ?? 0.5).toFixed(1)} bar</span>
+              ${dpText(dPipe, 0.5)}
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              L_eq=${Number(dPipe.equiv_length_m ?? 150).toFixed(0)} m • Weymouth: ${empDischWey.toFixed(3)} bar • Hariç (E-101): ${Number(dPipe.dp_excluded_cooler_bar ?? 0).toFixed(2)} bar
+              L_eq=${Number(dPipe.equiv_length_m ?? 150).toFixed(0)} m •${dPipe.choked ? "" : ` Weymouth: ${empDischWey.toFixed(3)} bar •`} Hariç (E-101): ${Number(dPipe.dp_excluded_cooler_bar ?? 0).toFixed(2)} bar
             </div>
           </div>
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(vChk.compliant)}; border: 1px solid ${badgeBorder(vChk.compliant)};">
@@ -2697,7 +2639,7 @@ function renderPipeSizingTable(piping) {
               %${Number(stress.b318_max_hoop_pct_smys ?? 0).toFixed(1)} SMYS <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ ≤ %${Number(stress.b318_allowable_pct_smys ?? 50).toFixed(0)}</span>
             </div>
             <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
-              B31.3 S_L=${Number(stress.b313_max_sustained_mpa ?? 0).toFixed(1)}/${Number(stress.b313_allowable_stress_mpa ?? 0).toFixed(1)} MPa • S_E=${Number(stress.b313_max_thermal_mpa ?? 0).toFixed(1)} MPa • Span≤${Number(stress.recommended_support_span_m ?? 7).toFixed(1)} m
+              B31.3 S_L=${Number(stress.b313_max_sustained_mpa ?? 0).toFixed(1)}/${Number(stress.b313_allowable_stress_mpa ?? 0).toFixed(1)} MPa • S_E=${Number(stress.b313_max_thermal_mpa ?? 0).toFixed(1)} MPa (${escapeHtml(t("station_thermal_screening", lang))}) • Span≤${Number(stress.recommended_support_span_m ?? 7).toFixed(1)} m
             </div>
           </div>
           <div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(ac.compliant)}; border: 1px solid ${badgeBorder(ac.compliant)};">
@@ -2712,6 +2654,18 @@ function renderPipeSizingTable(piping) {
               ρ·v²=${Number(ac.max_momentum_flux_pa ?? 0).toFixed(0)} Pa • f_n/f_v=${Number(ac.min_freq_separation_ratio ?? 0).toFixed(1)}x (${escapeHtml(ac.governing_tag || "-")})
             </div>
           </div>
+          ${aiv ? `<div style="padding: 8px 10px; border-radius: var(--radius-md); background: ${badgeBg(aivOk)}; border: 1px solid ${badgeBorder(aivOk)};">
+            <div style="display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px;">
+              <span>${escapeHtml(t("station_aiv_title", lang))}</span>
+              <span style="color: ${badgeColor(aivOk)};">${escapeHtml(aiv.risk_level || "-")}</span>
+            </div>
+            <div style="font-family: var(--font-mono); font-size: 12px; font-weight: 700;">
+              ${Number(aiv.max_pwl_db ?? 0).toFixed(1)} dB <span style="font-size: 10px; font-weight: 400; color: var(--color-text-secondary);">/ &lt; ${Number(aiv.limit_db ?? 165)} dB</span>
+            </div>
+            <div style="color: var(--color-text-secondary); margin-top: 2px; line-height: 1.35;">
+              ${(aiv.cases || []).map((c) => `${escapeHtml(c.tag)}: ${Number(c.mass_flow_kgs).toFixed(1)} kg/s, ${Number(c.pwl_db).toFixed(1)} dB`).join(" • ")}<br/>${escapeHtml(t("station_aiv_recycle_note", lang))}${aivOk ? "" : ` ${escapeHtml(t("station_aiv_remedy", lang))}`}
+            </div>
+          </div>` : ""}
         </div>
       </div>
     `;
@@ -2905,6 +2859,7 @@ function renderPipeSizingTable(piping) {
                     <span class="badge ${stdOk ? 'badge-success' : 'badge-warning'}" title="${escapeHtml(std.tolerance_rule || "")}">
                       ${escapeHtml(std.standard || "BOTAŞ")} ${escapeHtml(std.psl_level || "PSL2")}
                     </span>
+                    ${std.standard === "BOTAŞ" && std.is_below_botas_matrix != null ? `<div style="font-size: 9.5px; margin-top: 2px; color: ${std.is_below_botas_matrix ? "var(--color-warning-text)" : "var(--color-text-secondary)"};" title="${escapeHtml(std.botas_standard_label || "")}">${escapeHtml(t(std.is_below_botas_matrix ? "pipe_botas_below" : "pipe_botas_met", lang))}: ${Number(std.botas_standard_thickness_mm).toFixed(1)} mm</div>` : ""}
                   </td>
                   <td style="text-align: right; font-family: var(--font-mono); font-weight: 700; color: ${vColor};">
                     ${v.toFixed(2)} m/s
@@ -2937,11 +2892,15 @@ function renderPipeSizingTable(piping) {
 
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 10px; color: var(--color-text-secondary); flex-wrap: wrap; gap: 6px;">
         <div>
-          <span>Boru Malzemesi: <b>${escapeHtml(piping.pipe_material || "API 5L X70")} (SMYS = 485 MPa)</b></span>
+          <span>Boru Malzemesi: <b>${escapeHtml(piping.pipe_material || "API 5L X70")} (SMYS = ${escapeHtml(String(piping.smys_mpa ?? "-"))} MPa)</b></span>
           <span style="margin: 0 6px;">•</span>
           <span>İstasyon Emniyet Tasarım Faktörü: <b>F = ${piping.design_factor_F ? piping.design_factor_F.toFixed(2) : "0.50"} (ASME B31.8 Sınıf 1 Bölüm 2 Kompresör Sahası)</b></span>
           <span style="margin: 0 6px;">•</span>
           <span>Boru Standardı: <b>${escapeHtml(piping.pipe_standard || "BOTAŞ")} ${escapeHtml(piping.psl_level || "PSL2")}</b></span>
+          ${piping.design_pressures ? `<div style="margin-top: 3px;">${[["suction", "pipe_design_p_suct"], ["discharge", "pipe_design_p_disch"]].map(([side, key]) => {
+            const dp = piping.design_pressures[side];
+            return `${escapeHtml(t(key, lang))}: <b>${Number(dp.value_bar_a).toFixed(1)} bar(a)</b> (${escapeHtml(dp.basis)})`;
+          }).join(" • ")}</div>` : ""}
         </div>
         <div>
           <span>Hız Kriteri: v ≤ ${netMaxVel.toFixed(1)} m/s (Kullanıcı Sınırı), v_erozyon = 122 / √ρ</span>
@@ -3074,24 +3033,17 @@ function renderParameterProvenancePanel(paramSources, filterSource = "all", sear
         </div>
       </div>
 
-      <!-- Dynamic Coupling Verification Banner -->
+      <!-- Results of the two real checks; the other panels only repeated values set from each other -->
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-bottom: 12px;">
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.10); border: 1px solid rgba(16, 185, 129, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #34d399;">✓ Kompresör Çıkış = Gas Cooler Giriş</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">N05 Basma &amp; E-101 Giriş Sıcaklığı birebir kenetli (${couplingChecks.compressor_outlet_equals_cooler_inlet ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(56, 189, 248, 0.10); border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #38bdf8;">✓ 4 Ana/Ünite Header Ortak Çap Kuralı</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">Station/Unit Suction &amp; Discharge en büyük header çapına eşit (${couplingChecks.headers_equalized_to_max_non_equipment_header ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #fbbf24;">✓ ESD &amp; PSV Atmosfer Şartları</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">P_atm &amp; T_atm Tasarım Sekmesinden dinamik alınır (${couplingChecks.esd_and_psv_coupled_to_design_ambient ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
-        <div style="padding: 7px 10px; border-radius: 6px; background: rgba(168, 85, 247, 0.10); border: 1px solid rgba(168, 85, 247, 0.35); font-size: 10.5px;">
-          <div style="font-weight: 700; color: #c084fc;">✓ ESD Basınç &amp; Hacim Eşleşmesi</div>
-          <div style="color: var(--color-text-secondary); margin-top: 2px;">YB = P_out, DB = P_in + kullanıcı boşaltma hacimleri (${couplingChecks.esd_hp_uses_compressor_p_out_and_lp_uses_p_in ? "Doğrulandı" : "Kontrol Et"})</div>
-        </div>
+        ${[
+          ["header_common_size", couplingChecks.headers_equalized_to_max_nps],
+          ["spec_4500_dp_limits", couplingChecks.spec_4500_piping_compliance],
+        ].filter(([, check]) => check).map(([key, check]) => `
+          <div style="padding: 7px 10px; border-radius: 6px; background: ${check.verified ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.10)"}; border: 1px solid ${check.verified ? "rgba(16, 185, 129, 0.35)" : "rgba(245, 158, 11, 0.35)"}; font-size: 10.5px;">
+            <div style="font-weight: 700; color: ${check.verified ? "#34d399" : "#fbbf24"};">${escapeHtml(t(key, lang))}: ${escapeHtml(t(check.verified ? "check_passed" : "check_failed", lang))}</div>
+            <div style="color: var(--color-text-secondary); margin-top: 2px;">${escapeHtml(check.summary_tr || "")}</div>
+          </div>
+        `).join("")}
       </div>
 
       <div style="display: grid; grid-template-columns: 1fr; gap: 12px;">

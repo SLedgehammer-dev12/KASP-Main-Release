@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import copy
 import datetime
+import math
 from typing import Any, Mapping
+
+from kasp.core.exceptions import UnitConversionError
+from kasp.core.units import UnitSystem
 
 
 DESIGN_INPUT_DEFAULTS = {
@@ -132,6 +136,50 @@ def normalize_design_inputs(inputs: Mapping[str, Any] | None) -> dict[str, Any]:
     gas_comp = normalized.get("gas_comp") or {}
     normalized["gas_comp"] = dict(gas_comp)
     return normalized
+
+
+_EFFICIENCY_FIELDS = {
+    "poly_eff": "Politropik verim yüzde olarak girilmelidir: %1'den büyük, en fazla %100 (örnek: 80, 0.80 değil).",
+    "mech_eff": "Mekanik verim yüzde olarak girilmelidir: %1'den büyük, en fazla %100 (örnek: 98, 0.98 değil).",
+    "therm_eff": "Isıl verim yüzde olarak girilmelidir: %1'den büyük, en fazla %100 (örnek: 35, 0.35 değil).",
+}
+
+
+def design_range_errors(inputs: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Return field errors for percentages and intercooler data outside their valid range."""
+
+    def _number(key):
+        try:
+            return float(inputs[key])
+        except (TypeError, ValueError):
+            return math.nan
+
+    def _entered(key):
+        return inputs.get(key) not in (None, "")
+
+    errors = [
+        {"field": key, "message": message}
+        for key, message in _EFFICIENCY_FIELDS.items()
+        if _entered(key) and not 1.0 < _number(key) <= 100.0
+    ]
+    if _entered("intercooler_dp_pct") and not 0.0 <= _number("intercooler_dp_pct") <= 50.0:
+        errors.append({
+            "field": "intercooler_dp_pct",
+            "message": "Ara soğutucu basınç kaybı %0 ile %50 arasında olmalıdır.",
+        })
+    if _entered("intercooler_t") or _entered("intercooler_t_unit"):
+        value = inputs["intercooler_t"] if _entered("intercooler_t") else 40.0
+        try:
+            celsius = UnitSystem.convert_temperature(value, inputs.get("intercooler_t_unit") or "°C", "°C")
+        except UnitConversionError:
+            celsius = math.nan
+        if not -273.15 < celsius <= 200.0:
+            errors.append({
+                "field": "intercooler_t",
+                "message": "Ara soğutucu sıcaklığı -273.15 °C'den büyük, en fazla 200 °C olmalıdır "
+                           "(birim: °C, K, °F veya °R; boşsa °C).",
+            })
+    return errors
 
 
 def build_project_payload(

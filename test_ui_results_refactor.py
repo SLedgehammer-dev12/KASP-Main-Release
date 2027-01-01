@@ -2,6 +2,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from kasp.ui.main_window import KaspMainWindow
@@ -126,3 +127,67 @@ def test_matplotlib_qt_backend_is_available_for_graphs():
 
     assert graphs.MATPLOTLIB_LOADED is True
     assert graphs.FigureCanvas.__name__ == "FigureCanvasQTAgg"
+
+
+def test_design_warnings_are_shown_when_the_calculation_finishes(app, monkeypatch):
+    from kasp.ui.i18n_qt import apply_window_language
+    from kasp.utils.workers import CalculationWorker
+    from test_engine_review_turbine_field import CATALOG, DESIGN
+
+    window = KaspMainWindow()
+    try:
+        logs = []
+        monkeypatch.setattr(window.window_actions, "append_log", logs.append)
+        monkeypatch.setattr(window.design_results_presenter, "_start_graph_generation", lambda *args: None)
+        controller = window.design_calculation_workflow
+
+        def calculate(ambient_temp):
+            logs.clear()
+            inputs = {
+                **DESIGN, "p_in": 20.0, "flow": 40.0, "ambient_temp": ambient_temp,
+                "eos_method": "pr", "method": DESIGN["calc_method"],
+            }
+            outcome = []
+            worker = CalculationWorker(window.engine, inputs, CATALOG)
+            worker.finished.connect(lambda *args: outcome.append(args))
+            worker.error.connect(pytest.fail)
+            worker.run()
+            controller.active_inputs = inputs
+            controller.calculation_finished(*outcome[0])
+            return outcome[0][0]["warnings"]
+
+        warnings = calculate(-20.0)
+        assert any("aralığı dışında" in w for w in warnings)
+        assert not window.warnings_info_group.isHidden()
+        panel = window.design_splitter.widget(1)
+        assert panel.horizontalScrollBarPolicy() != Qt.ScrollBarAlwaysOff  # the panel can be wider than its view
+        assert all(w in window.warnings_info_label.text() for w in warnings)
+        assert [m for m in logs if m.startswith("[WARNING]")] == [f"[WARNING] {w}" for w in warnings]
+        assert f"{len(warnings)} uyarı" in window.statusBar().currentMessage()
+        apply_window_language(window)  # a language refresh must not blank the panel
+        assert "aralığı dışında" in window.warnings_info_label.text()
+
+        window.clear_results_ui()
+        assert window.warnings_info_group.isHidden()
+
+        calculate(-20.0)
+        assert calculate(15.0) == []
+        assert window.warnings_info_group.isHidden()
+        assert not any(m.startswith("[WARNING]") for m in logs)
+        assert "uyarı" not in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_performance_panel_shows_the_verdict(app):
+    from test_engine_review_turbine_field import _raw
+
+    window = KaspMainWindow()
+    try:
+        controller = window.performance_workflow
+        controller._on_perf_results(_raw(window.engine, 75.0, 74.0), {}, "kg/s")
+        assert window.perf_res_status.text() == "REFERANS YOK"
+        controller.results_presenter.clear()
+        assert window.perf_res_status.text() == "—"
+    finally:
+        window.close()

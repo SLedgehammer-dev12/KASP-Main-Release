@@ -5,6 +5,7 @@ import sys
 import io
 import math
 from html import escape
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from release_metadata import APP_VERSION
 
 try:
@@ -21,6 +22,13 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _used_ambient_pressure_kpa(inputs):
+    """The pressure the calculation uses: at altitude the sea-level default is not it."""
+    entered = _safe_float(inputs.get('ambient_pressure', inputs.get('ambient_press')), 101.325)
+    altitude = _safe_float(inputs.get('altitude'), 0.0)
+    return site_ambient_pressure_pa({'ambient_pressure': entered, 'altitude': altitude}) / 1000.0
 
 
 def _safe_float(value, default=0.0):
@@ -198,8 +206,8 @@ class ReportGenerator:
                 or '—'
             )
             amb_temp_val = _safe_float(inputs.get('ambient_temp', inputs.get('t_amb')), 15.0)
-            amb_p_val = _safe_float(inputs.get('ambient_pressure', inputs.get('ambient_press')), 101.325)
-            amb_p_unit = 'kPa' if amb_p_val <= 200.0 else 'mbar'
+            amb_p_val = _used_ambient_pressure_kpa(inputs)
+            amb_p_unit = 'kPa'
 
             project_data = [
                 [_L("Parametre", "Parameter"), _L("Değer", "Value"), _L("Birim", "Unit")],
@@ -391,17 +399,21 @@ class ReportGenerator:
                 results.get('hhv', 0.0), 'kJ/kg', report_units['hhv'], 'heating_value',
                 fuel_gas_obj, eos_for_fuel
             )
-            fuel_unit_val = self.engine.convert_result_value(
-                results.get('fuel_unit_kgh', 0.0), 'kg/h', report_units['fuel_unit'], 'fuel_flow',
-                fuel_gas_obj, eos_for_fuel
-            )
-            
+            fuel_unit_text = fuel_total_text = _L('Hesaplanamadı', 'Not calculated')
+            if results.get('fuel_unit_kgh') is not None:
+                fuel_unit_val = self.engine.convert_result_value(
+                    results['fuel_unit_kgh'], 'kg/h', report_units['fuel_unit'], 'fuel_flow',
+                    fuel_gas_obj, eos_for_fuel
+                )
+                fuel_unit_text = f"{fuel_unit_val:.1f}"
+                fuel_total_text = f"{results.get('fuel_total_kgh') or 0.0:.1f}"
+
             fuel_data = [
                 [_L('Parametre', 'Parameter'), _L('Değer', 'Value'), _L('Birim', 'Unit')],
                 [_L('LHV (Alt Isıl Değer)', 'LHV (Lower Heating Value)'), f"{lhv_val:.0f}", report_units['lhv']],
                 [_L('HHV (Üst Isıl Değer)', 'HHV (Higher Heating Value)'), f"{hhv_val:.0f}", report_units['hhv']],
-                [_L('Ünite Yakıt Tüketimi', 'Unit Fuel Consumption'), f"{fuel_unit_val:.1f}", report_units['fuel_unit']],
-                [_L('Toplam Yakıt Tüketimi', 'Total Fuel Consumption'), f"{results.get('fuel_total_kgh', 0.0):.1f}", 'kg/h'],
+                [_L('Ünite Yakıt Tüketimi', 'Unit Fuel Consumption'), fuel_unit_text, report_units['fuel_unit']],
+                [_L('Toplam Yakıt Tüketimi', 'Total Fuel Consumption'), fuel_total_text, 'kg/h'],
                 [_L('Isıl Verim', 'Thermal Efficiency'), f"{_safe_float(inputs.get('therm_eff'), 35.0):.1f}", '%']
             ]
             
@@ -593,13 +605,18 @@ class ReportGenerator:
         story.append(Spacer(1, 20))
         story.append(Paragraph("10. STANDART UYUMLULUK", styles['Heading2']))
         
-        compliance_text = """
+        uncertainty_scope = (
+            "Belirsizlik analizi yalnızca Tip-B enstrüman katkısını içerir (Tip-A ve model belirsizliği hariç) — KISMİ"
+            if (results.get('uncertainty') or {}).get('polytropic_efficiency')
+            else "Belirsizlik analizi bu hesapta yapılmamıştır — UYGULANMADI"
+        )
+        compliance_text = f"""
         <b>Endüstri Standardı Uyumluluk Durumu (referans-temelli, sertifikalı değil):</b><br/>
         • Head/verim hesap metodları ASME PTC-10 §4 yaklaşımlarına dayanır — KISMİ<br/>
-        • Saha düzeltmeleri ISO 2314/ASME PTC-22 referans-koşul tarzındadır; OEM eğrisi değildir — KISMİ<br/>
+        • Saha düzeltmeleri KASP genel faktörleridir; ISO 2314/ASME PTC-22 hesabı veya OEM eğrisi değildir — KISMİ<br/>
         • Türbin seçimi API 616/API 617 marj yaklaşımlarına dayanır; tam uyum doğrulaması yapılmamıştır — KISMİ<br/>
         • Rotordinamik (lateral/torsional) analiz için gerçek FEA yapılmamıştır — UYGULANMADI<br/>
-        • Belirsizlik analizi yalnızca Tip-B enstrüman katkısını içerir (Tip-A ve model belirsizliği hariç) — KISMİ<br/>
+        • {uncertainty_scope}<br/>
         • Bu rapor bir performans kabul/sertifikasyon belgesi DEĞİLDİR.<br/><br/>
 
         <b>Referans Standartlar:</b><br/>
@@ -615,7 +632,13 @@ class ReportGenerator:
         story.append(compliance_para)
         
         # Task 5 Phase 3: ASME PTC 10 Uncertainty Analysis Section
-        if self.uncertainty_analyzer is not None and hasattr(self, 'uncertainty_analyzer'):
+        poly_unc = (results.get('uncertainty') or {}).get('polytropic_efficiency')
+        if not poly_unc:
+            reason = results.get('uncertainty_unavailable_reason') or 'sonuçta belirsizlik değeri yok'
+            story.append(Spacer(1, 20))
+            story.append(Paragraph("11. ÖLÇÜM BELİRSİZLİĞİ", styles['Heading2']))
+            story.append(Paragraph(f"Belirsizlik hesaplanmadı: {escape(str(reason))}.", styles['Normal']))
+        else:
             try:
                 story.append(Spacer(1, 20))
                 story.append(Paragraph("11. ASME PTC 10 MEASUREMENT UNCERTAINTY ANALYSIS", styles['Heading2']))
@@ -624,7 +647,7 @@ class ReportGenerator:
                 uncertainty_intro = """
                 <b>Ölçüm Belirsizliği Analizi (ASME PTC 10 Appendix B — kısmi):</b><br/>
                 Birleşik belirsizlik yalnızca Tip-B enstrüman katkısıyla RSS (Root-Sum-Square) yöntemiyle
-                hesaplanmıştır. Tip-A (tekrarlanabilirlik), akışkan-model (EOS) belirsizliği ve Welch-Satterthwaite
+                hesaplanır; doğruluk sınırları standart belirsizliğe √3 ile bölünerek çevrilir. Tip-A (tekrarlanabilirlik), akışkan-model (EOS) belirsizliği ve Welch-Satterthwaite
                 serbestlik derecesi düzeltmesi DAHİL DEĞİLDİR. Sonuçlar %95 güven aralığı varsayımıyla (k=2) raporlanır.<br/><br/>
                 """
                 story.append(Paragraph(uncertainty_intro, styles['Normal']))
@@ -632,13 +655,11 @@ class ReportGenerator:
                 
                 # Measurement uncertainties table
                 uncertainty_data = [
-                    ['Ölçüm Parametresi', 'Enstrüman Tipi', 'Standart Belirsizlik', 'Birim'],
-                    ['Giriş Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', '%FS (tam ölçek)'],
-                    ['Çıkış Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', '%FS (tam ölçek)'],
+                    ['Ölçüm Parametresi', 'Enstrüman Tipi', 'Doğruluk Sınırı', 'Birim'],
+                    ['Giriş Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', 'okuma (tam ölçek girilmedi)'],
+                    ['Çıkış Basıncı', 'Yüksek Doğruluk Basınç', '±0.25%', 'okuma (tam ölçek girilmedi)'],
                     ['Giriş Sıcaklığı', 'RTD Class A', '±0.15°C', '@ 0°C'],
                     ['Çıkış Sıcaklığı', 'RTD Class A', '±0.15°C', '@ 0°C'],
-                    ['Kütlesel Debi', 'Coriolis Akış Ölçer', '±0.10%', 'of rate'],
-                    ['Güç Ölçümü', 'Dijital Wattmetre', '±0.20%', 'of reading']
                 ]
                 
                 unc_table = Table(uncertainty_data, colWidths=[120, 120, 100, 80])
@@ -661,16 +682,8 @@ class ReportGenerator:
                 
                 perf_unc_data = [
                     ['Performans Parametresi', 'Birleşik Belirsizlik', 'Genişletilmiş (k=2)', 'Güven'],
-                    *(
-                        [
-                            ['Politropik Verim',
-                             f"±{((results.get('uncertainty') or {}).get('polytropic_efficiency') or {}).get('combined_uncertainty', 0):.4f}",
-                             f"±{((results.get('uncertainty') or {}).get('polytropic_efficiency') or {}).get('expanded_uncertainty', 0):.4f}",
-                             ((results.get('uncertainty') or {}).get('polytropic_efficiency') or {}).get('confidence_level', '95%')],
-                        ]
-                        if (results.get('uncertainty') or {}).get('polytropic_efficiency')
-                        else [['Politropik Verim', 'hesaplanmadı', 'hesaplanmadı', '-']]
-                    ),
+                    ['Politropik Verim', f"±{poly_unc['combined_uncertainty']:.4f}",
+                     f"±{poly_unc['expanded_uncertainty']:.4f}", poly_unc.get('confidence_level', '95%')],
                 ]
                 
                 perf_unc_table = Table(perf_unc_data, colWidths=[140, 100, 100, 80])
@@ -721,10 +734,8 @@ class ReportGenerator:
             story.append(Paragraph("12. INDUSTRY BENCHMARKS COMPARISON", styles['Heading2']))
             
             benchmarks_intro = """
-            <b>Endüstri Standartları ile Performans Karşılaştırması:</b><br/>
-            Kompresör performans parametreleri, API 617 ve ISO 2314 endüstri standartlarına göre 
-            değerlendirilmiş ve sınıflandırılmıştır. Aşağıdaki tabloda, tasarım performansınızın 
-            endüstri standartlarına göre konumu gösterilmektedir.<br/><br/>
+            <b>Tipik Değerlerle Ön Karşılaştırma:</b><br/>
+            Aralıklar KASP'ın kullandığı tipik değerlerdir; bir standardın sınırı veya kabul ölçütü değildir.<br/><br/>
             """
             story.append(Paragraph(benchmarks_intro, styles['Normal']))
             story.append(Spacer(1, 10))
@@ -742,16 +753,7 @@ class ReportGenerator:
                     elif value >= 80.0:
                         return 'Fair (Orta)', colors.HexColor('#f39c12')
                     else:
-                        return 'Below Standard (Standart Altı)', colors.HexColor('#e74c3c')
-                elif param_type == 'isentropic_eff':
-                    if value >= 85.0:
-                        return 'Excellent (Mükemmel)', colors.HexColor('#27ae60')
-                    elif value >= 82.0:
-                        return 'Good (İyi)', colors.HexColor('#2ecc71')
-                    elif value >= 78.0:
-                        return 'Fair (Orta)', colors.HexColor('#f39c12')
-                    else:
-                        return 'Below Standard (Standart Altı)', colors.HexColor('#e74c3c')
+                        return 'Below Typical (Tipik Altı)', colors.HexColor('#e74c3c')
                 elif param_type == 'mechanical_eff':
                     if value >= 99.0:
                         return 'Excellent (Mükemmel)', colors.HexColor('#27ae60')
@@ -760,24 +762,20 @@ class ReportGenerator:
                     elif value >= 95.0:
                         return 'Fair (Orta)', colors.HexColor('#f39c12')
                     else:
-                        return 'Below Standard (Standart Altı)', colors.HexColor('#e74c3c')
+                        return 'Below Typical (Tipik Altı)', colors.HexColor('#e74c3c')
                 return 'N/A', colors.grey
             
-            # Calculate approximate values
-            isentropic_eff_approx = actual_poly_eff * 0.96
             mech_eff = float(inputs.get('mech_eff', 98.0))
             
             poly_rating, poly_color = get_benchmark_rating(actual_poly_eff, 'polytropic_eff')
-            isen_rating, isen_color = get_benchmark_rating(isentropic_eff_approx, 'isentropic_eff')
             mech_rating, mech_color = get_benchmark_rating(mech_eff, 'mechanical_eff')
             
             # Benchmarks table
             benchmark_data = [
-                ['Performans Parametresi', 'Tasarım Değeri', 'Endüstri Standardı', 'Değerlendirme', 'Durum'],
-                ['Politropik Verim', f'{actual_poly_eff:.2f}%', 'API 617: 85-88%+', poly_rating, '●'],
-                ['İzentropik Verim', f'{isentropic_eff_approx:.2f}%', 'ISO 2314: 82-85%+', isen_rating, '●'],
-                ['Mekanik Verim', f'{mech_eff:.1f}%', 'API 617: 97.5-99%+', mech_rating, '●'],
-                ['Sıkıştırma Oranı', f"{results['compression_ratio']:.2f}", 'API 617: 1.05-4.5',
+                ['Performans Parametresi', 'Tasarım Değeri', 'Tipik Değer', 'Değerlendirme', 'Durum'],
+                ['Politropik Verim', f'{actual_poly_eff:.2f}%', '85-88%+', poly_rating, '●'],
+                ['Mekanik Verim', f'{mech_eff:.1f}%', '97.5-99%+', mech_rating, '●'],
+                ['Sıkıştırma Oranı', f"{results['compression_ratio']:.2f}", '1.05-4.5',
                  'In Range (Aralıkta)' if 1.05 <= results['compression_ratio'] <= 4.5 else 'Out of Range',
                  '✓' if 1.05 <= results['compression_ratio'] <= 4.5 else '✗']
             ]
@@ -795,9 +793,8 @@ class ReportGenerator:
             ]
             # Color status indicators
             table_style.append(('TEXTCOLOR', (4, 1), (4, 1), poly_color))
-            table_style.append(('TEXTCOLOR', (4, 2), (4, 2), isen_color))
-            table_style.append(('TEXTCOLOR', (4, 3), (4, 3), mech_color))
-            table_style.append(('FONTSIZE', (4, 1), (4, 3), 20))
+            table_style.append(('TEXTCOLOR', (4, 2), (4, 2), mech_color))
+            table_style.append(('FONTSIZE', (4, 1), (4, 2), 20))
             
             benchmark_table.setStyle(TableStyle(table_style))
             story.append(benchmark_table)
@@ -807,13 +804,7 @@ class ReportGenerator:
             performance_summary = f"""
             <b>Performans Özeti:</b><br/>
             • Politropik Verim: {poly_rating}<br/>
-            • İzentropik Verim: {isen_rating}<br/>
             • Mekanik Verim: {mech_rating}<br/><br/>
-            
-            <b>Referans Standartlar:</b><br/>
-            • API 617 (8th Edition): Axial and Centrifugal Compressors and Expander-compressors<br/>
-            • ISO 2314: Gas turbines - Acceptance tests<br/>
-            • API 616: Gas Turbines for Refinery Services<br/><br/>
             
             <b>Not:</b> Yukarıdaki karşılaştırmalar tipik endüstri değerlerine göre yapılmıştır. 
             Özel uygulama gereksinimleriniz için lütfen üretici spesifikasyonlarına danışınız.
@@ -885,7 +876,8 @@ class ReportGenerator:
                 [_L("Seçilen Orifis", "Selected Orifice"), f"{psv.get('Selected_Orifice_Letter') or psv.get('selected_orifice') or '-'} / {_fmt(psv.get('Selected_Orifice_Area_sqin') or psv.get('selected_orifice_area_sqin'))} in²"],
                 [_L("Orifis Yükü", "Orifice Loading"), f"%{_fmt(psv.get('Orifice_Loading_Pct') or psv.get('orifice_loading_pct'), 1)}"],
                 [_L("Akış Tipi", "Flow Type"), str(psv.get('Flow_Type') or psv.get('flow_type') or '-')],
-                [_L("Standart", "Standard"), str((module.get('provenance') or {}).get('standard') if isinstance(module, dict) else '-')],
+                [_L("Tahliye Çıkışı", "Vent Outlet"), f"{_fmt(psv.get('vent_exit_velocity_ms'), 0)} m/s, {_fmt(psv.get('vent_outlet_pressure_bar'), 1)} bar(a)" + (_L(", boğulmuş", ", choked") if psv.get('vent_exit_choked') else "")],
+                [_L("Standart", "Standard"), str((module.get('provenance') or {}).get('standard') or psv.get('standard') or '-')],
             ])
 
         module = modules.get("api5l", {}) if isinstance(modules, dict) else {}
@@ -897,7 +889,8 @@ class ReportGenerator:
                 [_L("Standart / PSL", "Standard / PSL"), f"{api5l.get('standard') or '-'} / {api5l.get('psl_level') or '-'}"],
                 [_L("Gerekli Et Kalınlığı", "Required Thickness"), f"{_fmt(api5l.get('required_thickness_mm'), 2)} mm"],
                 [_L("Seçilen Nominal", "Selected Nominal"), f"{_fmt(api5l.get('selected_nominal_thickness_mm'), 2)} mm"],
-                [_L("BOTAŞ Standart", "BOTAŞ Standard"), f"{_fmt(api5l.get('botas_standard_thickness_mm'), 2)} mm"],
+                [_L("BOTAŞ Standart", "BOTAŞ Standard"), f"{_fmt(api5l.get('botas_standard_thickness_mm'), 2)} mm"
+                 if api5l.get('botas_standard_thickness_mm') else str(api5l.get('botas_standard_label') or '-')],
                 [_L("Uygunluk", "Sufficiency"), _fmt(api5l.get('is_sufficient'))],
             ])
 
@@ -918,7 +911,10 @@ class ReportGenerator:
         if not cooler and station:
             cooler = ((station.get("equipment_sizing") or {}).get("air_coolers") or {}).get("detailed_design") or {}
         if cooler:
+            cooler_status = _L("Yeterli", "Adequate") if cooler.get("design_ok", True) else _L("Başarısız: alan veya gaz ΔP koşulu sağlanmıyor", "Failed: area or gas ΔP requirement not met")
             _add_table("9.4 Fin-Fan Hava Soğutucu (API 661)", [
+                [_L("Durum", "Status"), cooler_status],
+                [_L("Bay Sayısı", "Number of Bays"), str(cooler.get("bay_count") or "-")],
                 [_L("Isıl Yük", "Heat Duty"), f"{_fmt(cooler.get('heat_duty_kw') or cooler.get('Q_kW'), 0)} kW"],
                 [_L("Gerekli / Gerçek Alan", "Required / Actual Area"), f"{_fmt(cooler.get('required_area_m2'), 1)} / {_fmt(cooler.get('actual_area_m2'), 1)} m²"],
                 [_L("Overdesign", "Overdesign"), f"%{_fmt(cooler.get('overdesign_pct'), 1)}"],
@@ -945,16 +941,42 @@ class ReportGenerator:
                 [_L("Açıklık", "Opening"), f"%{_fmt(valve.get('opening_percent'), 1)}"],
                 [_L("Choked", "Choked"), _fmt(valve.get('is_choked'))],
                 [_L("Gürültü", "Noise"), f"{_fmt(valve.get('noise_db'), 1)} dB"],
+                [_L("Aktüatör", "Actuator"), str((valve.get('actuator') or {}).get('model') or '-')],
+                [_L("Varsayılan Katsayılar", "Assumed Coefficients"), ", ".join(f"{k} = {v}" for k, v in (valve.get('assumed_coefficients') or {}).items()) or '-'],
                 [_L("Uyarı", "Warning"), str(valve.get('warning') or '-')],
             ])
 
         if station:
             sm = station.get("station_summary") or {}
-            eq = station.get("equipment_sizing") or {}
+            design_p = (station.get("station_piping") or {}).get("design_pressures")
+            choked_lines = ((station.get("station_piping") or {}).get("spec_4500_compliance") or {}).get("choked_lines")
             rows = [
                 [_L("Toplam Debi", "Total Flow"), f"{_fmt(sm.get('total_mass_flow_kgs'), 2)} kg/s"],
                 [_L("Basınç Oranı", "Pressure Ratio"), f"{_fmt(sm.get('pressure_ratio'), 2)} : 1"],
                 [_L("Toplam Güç", "Total Power"), f"{_fmt(sm.get('total_power_mw'), 2)} MW"],
+                *([[
+                    _L("Güç Hesap Esası", "Power Basis"),
+                    _L(
+                        f"Siklon + filtre kaybı dahil, emiş {_fmt(sm.get('compressor_inlet_pressure_bar'), 2)} bar(a)",
+                        f"Includes cyclone + filter loss, suction {_fmt(sm.get('compressor_inlet_pressure_bar'), 2)} bar(a)",
+                    ) if "dahil" in str(sm["power_basis"]) else str(sm["power_basis"]),
+                ]] if sm.get("power_basis") else []),
+                *([[
+                    _L("Tasarım Sekmesi Gücü (kayıpsız)", "Design Tab Power (no losses)"),
+                    f"{_fmt(sm['design_basis_power_kw'] / 1000.0, 2)} MW",
+                ]] if sm.get("design_basis_power_kw") else []),
+                *([[
+                    _L("Yakıt / Çıkış Debisi", "Fuel / Export Flow"),
+                    f"{_fmt(sm.get('fuel_flow_kgs'), 3)} / {_fmt(sm.get('export_mass_flow_kgs'), 2)} kg/s",
+                ]] if sm.get("export_mass_flow_kgs") is not None else []),
+                *([[
+                    _L("Tasarım Basıncı Emiş / Basma", "Design Pressure Suction / Discharge"),
+                    " / ".join(_fmt(design_p[side].get("value_bar_a"), 1) for side in ("suction", "discharge")) + " bar(a)",
+                ]] if design_p else []),
+                *([[
+                    _L("Boğulan Boru Hatları", "Choked Lines"),
+                    ", ".join(choked_lines) + " " + _L("bu debiyi taşıyamaz (boğulma)", "cannot carry this flow (choked)"),
+                ]] if choked_lines else []),
                 [_L("Soğutucu Isıl Yükü", "Cooler Duty"), f"{_fmt(sm.get('cooler_heat_duty_mw'), 2)} MWth"],
                 [_L("Boru Standardı", "Pipe Standard"), f"{station.get('station_piping', {}).get('pipe_standard', '-')} / {station.get('station_piping', {}).get('psl_level', '-')}"],
             ]
@@ -967,9 +989,16 @@ class ReportGenerator:
                 warnings.extend(module.get("warnings") or [])
         if station:
             warnings.extend(((station.get("equipment_sizing") or {}).get("air_coolers") or {}).get("design_warnings") or [])
+            # First in the list: defaults used, design results not reused, approximate compressor calculation,
+            # then relief, blowdown and control valves.
+            warnings = [
+                w for w in station.get("warnings") or []
+                if str(w).startswith(("Girdi:", "Termodinamik:", "PSV", "ESD", "ASV", "PCV", "TCV", "Tasarım Basıncı", "Flanş"))
+                or "BOTAŞ matrisi" in str(w) or "AIV" in str(w) or "(boğulma)" in str(w)
+            ] + warnings
         if warnings:
             story.append(Paragraph("9.7 Modül Uyarıları", styles['Heading3']))
-            for warning in warnings[:20]:
+            for warning in warnings:
                 story.append(Paragraph(f"• {escape(str(warning))}", styles['Normal']))
 
     def generate_performance_report(self, inputs, results):
@@ -996,10 +1025,12 @@ class ReportGenerator:
             
             # 1. TEST KOŞULLARI
             story.append(Paragraph("1. TEST KOŞULLARI", styles['Heading2']))
-            amb_p_val = _safe_float(inputs.get('ambient_pressure', inputs.get('ambient_press')), 101.325)
-            amb_p_unit = 'kPa' if amb_p_val <= 200.0 else 'mbar'
+            amb_p_val = _used_ambient_pressure_kpa(inputs)
+            amb_p_unit = 'kPa'
             unit_name = inputs.get('unit_name', inputs.get('project_name', 'Performans Testi'))
             fuel_flow_val = inputs.get('fuel_flow', results.get('fuel_cons_kg_h', 0.0))
+            if fuel_flow_val is None:
+                fuel_flow_val = 'Hesaplanamadı'
             fuel_flow_unit = inputs.get('fuel_flow_unit', 'kg/h')
             test_data = [
                 ['Parametre', 'Değer', 'Birim'],
@@ -1009,6 +1040,11 @@ class ReportGenerator:
                 ['Çıkış Basıncı', f"{inputs.get('p_out', 0.0)}", inputs.get('p_out_unit', 'bar(a)')],
                 ['Çıkış Sıcaklığı', f"{inputs.get('t_out', 0.0)}", inputs.get('t_out_unit', '°C')],
                 ['Gaz Debisi', f"{inputs.get('flow', 0.0)}", inputs.get('flow_unit', 'kg/s')],
+                *[
+                    [label, f"{inputs[key]}", 'rpm']
+                    for label, key in (('Test Devri', 'test_speed_rpm'), ('Tasarım Devri', 'design_speed_rpm'))
+                    if inputs.get(key)
+                ],
                 ['Yakıt Tüketimi', f"{fuel_flow_val}", fuel_flow_unit],
                 ['Ortam Sıcaklığı', f"{_safe_float(inputs.get('ambient_temp'), 15.0):.1f}", '°C'],
                 ['Ortam Basıncı', f"{amb_p_val:.2f}", amb_p_unit],
@@ -1053,48 +1089,46 @@ class ReportGenerator:
             v = _safe_float(val, 0.0)
             return v / 100.0 if v > 1.0 else v
 
-        act_poly = _eff_frac(results.get('actual_poly_eff', results.get('poly_eff', 0.0)))
-        des_poly = _eff_frac(results.get('design_poly_eff', results.get('expected_poly_eff', act_poly)))
-        dev_poly = _safe_float(results.get('deviation_poly_eff'), 0.0)
+        def _row(label, actual, expected, deviation, digits, *, judged=True):
+            """Eksik referans '—' olarak yazılır; sıfır sapma gibi gösterilmez."""
+            return [
+                Paragraph(label, styles['Normal']),
+                f"{actual:.{digits}f}" if actual is not None else "Hesaplanamadı",
+                f"{_safe_float(expected):.{digits}f}" if expected is not None else "—",
+                f"{_safe_float(deviation):.2f}" if deviation is not None else "—",
+                self._get_status_icon(_safe_float(deviation)) if judged and deviation is not None else "Bilgi",
+            ]
 
-        act_therm = _eff_frac(results.get('actual_therm_eff', results.get('turb_eff', 0.0)))
-        exp_therm = _eff_frac(results.get('expected_therm_eff', act_therm))
-        dev_therm = _safe_float(results.get('deviation_therm_eff'), 0.0)
+        def _eff_pct(value):
+            return _eff_frac(value) * 100 if value is not None else None
 
-        act_hr = _safe_float(results.get('actual_heat_rate'), 0.0)
-        exp_hr = _safe_float(results.get('expected_heat_rate'), act_hr)
-        dev_hr = _safe_float(results.get('deviation_heat_rate'), 0.0)
+        def _dev_text(value):
+            return f"{_safe_float(value):.2f}%" if value is not None else "—"
 
-        act_pwr = _safe_float(results.get('actual_power', results.get('shaft_power_kw')), 0.0)
-        exp_pwr = _safe_float(results.get('expected_power'), act_pwr)
-        dev_pwr = _safe_float(results.get('deviation_power'), 0.0)
+        dev_poly = results.get('deviation_poly_eff')
+        dev_therm = results.get('deviation_therm_eff')
+        dev_hr = results.get('deviation_heat_rate')
+        dev_pwr = results.get('deviation_power')
 
-        # Performance comparison data
+        # Karar satırları (verdict_rows) ile ham okumalar ayrı gösterilir
         perf_data = [
             ['Parametre', 'Gerçek', 'Tasarım', 'Sapma (%)', 'Durum'],
-            ['Politropik Verim (%)', 
-             f"{act_poly*100:.2f}", 
-             f"{des_poly*100:.2f}",
-             f"{dev_poly:.2f}",
-             self._get_status_icon(dev_poly)],
-            ['Isıl Verim (%)', 
-             f"{act_therm*100:.2f}", 
-             f"{exp_therm*100:.2f}",
-             f"{dev_therm:.2f}",
-             self._get_status_icon(dev_therm)],
-            ['Isı Oranı (kJ/kWh)', 
-             f"{act_hr:.0f}", 
-             f"{exp_hr:.0f}",
-             f"{dev_hr:.2f}",
-             self._get_status_icon(dev_hr)],
-            ['Çıkış Gücü (kW)', 
-             f"{act_pwr:.0f}", 
-             f"{exp_pwr:.0f}",
-             f"{dev_pwr:.2f}",
-             self._get_status_icon(dev_pwr)]
+            _row('Politropik Verim (%)', _eff_pct(results.get('actual_poly_eff', results.get('poly_eff', 0.0))) or 0.0,
+                 _eff_pct(results.get('design_poly_eff')), dev_poly, 2),
+            *[
+                _row(escape(item['name']) + f" ({item['unit']})", item['test_val'], item['design_val'], item['dev_pct'], 1,
+                     judged=item['status'] != 'INFO')
+                for item in (results.get('verdict_rows') or [])[1:]
+            ],
+            _row('Isıl Verim (%)', _eff_pct(results.get('actual_therm_eff', results.get('turb_eff', 0.0))),
+                 _eff_pct(results.get('expected_therm_eff')), dev_therm, 2, judged=False),
+            _row('Isı Oranı (kJ/kWh)', _safe_float(results.get('actual_heat_rate'), None),
+                 results.get('expected_heat_rate'), dev_hr, 0, judged=False),
+            _row('Mil Gücü, ölçülen koşulda (kW)', _safe_float(results.get('actual_power', results.get('shaft_power_kw')), 0.0),
+                 results.get('expected_power'), dev_pwr, 0, judged=False),
         ]
         
-        perf_table = Table(perf_data, colWidths=[120, 80, 80, 60, 60])
+        perf_table = Table(perf_data, colWidths=[150, 75, 75, 60, 70])
         table_style = [
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#27ae60')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -1106,6 +1140,8 @@ class ReportGenerator:
             ('GRID', (0, 0), (-1, -1), 1, colors.black)
         ]
         for i in range(1, len(perf_data)):
+            if perf_data[i][4] == "Bilgi":
+                continue
             deviation = abs(float(perf_data[i][3]))
             if deviation > 5.0:
                 table_style.append(('BACKGROUND', (3, i), (3, i), colors.HexColor('#e74c3c')))
@@ -1125,25 +1161,27 @@ class ReportGenerator:
         story.append(Paragraph("3. PERFORMANS DURUMU", styles['Heading2']))
         
         status = results.get('performance_status') or {
-            'status': 'UYGUN',
-            'color': 'green',
-            'description': 'Performans değerleri beklenen sınırlar içindedir.',
-            'recommendation': 'Rutin izlemeye devam edin.',
+            'status': 'REFERANS YOK',
+            'color': 'gray',
+            'description': 'Tasarım noktasıyla karşılaştırma yapılmadı; uygunluk kararı verilmedi.',
+            'recommendation': 'Saha verisini bir tasarım noktasıyla değerlendirin.',
         }
         status_text = f"""
-        <b>Performans Durumu:</b> <font color="{status.get('color', 'green')}">{status.get('status', 'UYGUN')}</font><br/>
+        <b>Performans Durumu:</b> <font color="{status.get('color', 'gray')}">{status.get('status', '—')}</font><br/>
         <b>Açıklama:</b> {status.get('description', '')}<br/>
         <b>Öneri:</b> {status.get('recommendation', '')}<br/><br/>
         
         <b>Detaylı Analiz:</b><br/>
-        • Politropik Verim Sapması: {dev_poly:.2f}%<br/>
-        • Isıl Verim Sapması: {dev_therm:.2f}%<br/>
-        • Isı Oranı Sapması: {dev_hr:.2f}%<br/>
-        • Güç Sapması: {dev_pwr:.2f}%<br/>
+        • Politropik Verim Sapması: {_dev_text(dev_poly)}<br/>
+        • Isıl Verim Sapması: {_dev_text(dev_therm)}<br/>
+        • Isı Oranı Sapması: {_dev_text(dev_hr)}<br/>
+        • Güç Sapması (ölçülen koşulda, bilgi): {_dev_text(dev_pwr)}<br/>
         """
         
         status_para = Paragraph(status_text, styles['Normal'])
         story.append(status_para)
+        for warning in results.get('warnings') or []:
+            story.append(Paragraph(f"• Uyarı: {escape(str(warning))}", styles['Normal']))
         story.append(Spacer(1, 20))
         
         # 4. TEST KOŞULLARI DETAYI
@@ -1155,7 +1193,7 @@ class ReportGenerator:
         )
         tc = results.get('test_conditions') or {}
         tc_mass_flow = float(tc.get('mass_flow', inputs.get('flow_kgs', inputs.get('flow', 0.0))))
-        tc_fuel_flow = float(tc.get('fuel_flow', results.get('fuel_cons_kg_h', inputs.get('fuel_flow', 0.0))))
+        tc_fuel_flow = tc.get('fuel_flow', results.get('fuel_cons_kg_h', inputs.get('fuel_flow', 0.0)))
         tc_cr = float(
             tc.get(
                 'compression_ratio',
@@ -1163,13 +1201,15 @@ class ReportGenerator:
             )
         )
         tc_head = float(tc.get('head', results.get('poly_head_kj_kg', 0.0)))
+        poly_unc = (results.get('uncertainty') or {}).get('polytropic_efficiency')
         test_details_data = [
             ['Parametre', 'Değer', 'Birim'],
             ['Kütlesel Debi', f"{tc_mass_flow:.3f}", 'kg/s'],
-            ['Yakıt Tüketimi', f"{tc_fuel_flow/3600:.3f}", 'kg/s'],
+            ['Yakıt Tüketimi', "Hesaplanamadı" if tc_fuel_flow is None else f"{float(tc_fuel_flow)/3600:.3f}", 'kg/s'],
             ['Sıkıştırma Oranı', f"{tc_cr:.2f}", ''],
             ['Politropik Head', f"{tc_head:.1f}", 'kJ/kg'],
-            ['İzentropik Verim', f"{float(raw_isen)*100:.2f}", '%']
+            ['İzentropik Verim', f"{float(raw_isen)*100:.2f}", '%'],
+            *([['Politropik Verim Belirsizliği', f"±{poly_unc['expanded_uncertainty'] * 100:.2f}", 'puan (k=2)']] if poly_unc else []),
         ]
         
         test_details_table = Table(test_details_data, colWidths=[120, 100, 80])
@@ -1186,9 +1226,9 @@ class ReportGenerator:
         
         # 5. DÜZELTME FAKTÖRLERİ
         story.append(Spacer(1, 20))
-        story.append(Paragraph("5. DÜZELTME FAKTÖRLERİ", styles['Heading2']))
+        story.append(Paragraph("5. TÜRBİN SAHA DÜZELTME FAKTÖRLERİ", styles['Heading2']))
         
-        factors = results.get('corrected_values', {}).get('correction_factors', {})
+        factors = (results.get('corrected_values') or results).get('correction_factors') or {}
         factor_inputs = factors.get('inputs', {})
         # Uygulanan (applied_*) faktorler gosterilir; ham faktorler degil (P3-16)
         correction_data = [
@@ -1200,11 +1240,15 @@ class ReportGenerator:
             ['Giriş Kaybı', f"{factor_inputs.get('inlet_pressure_loss_kpa', 0.0):.3f} kPa", f"{(factors.get('applied_inlet_loss_factor', 1.0) - 1) * 100:+.1f}%"],
             ['Egzoz Kaybı', f"{factor_inputs.get('exhaust_pressure_loss_kpa', 0.0):.3f} kPa", f"{(factors.get('applied_exhaust_loss_factor', 1.0) - 1) * 100:+.1f}%"],
             ['Toplam Güç Faktörü', f"{factors.get('power_factor', 1.0):.4f}", ''],
-            ['Düzeltilmiş Güç', f"{results.get('corrected_power', 0.0):.0f} kW", 'ISO/PTC'],
-            ['Düzeltilmiş Isı Oranı', f"{results.get('corrected_heat_rate', 0.0):.0f} kJ/kWh", 'ISO/PTC'],
+            ['Kompresör Mil Gücü', f"{_safe_float(results.get('corrected_power', results.get('corrected_power_kw'))):.0f} kW", 'Ortam düzeltmesiz'],
+            *(
+                [['Türbin Gücü (ISO)', f"{_safe_float(results['corrected_driver_power_kw']):.0f} kW", 'ISO/PTC']]
+                if results.get('corrected_driver_power_kw') is not None else []
+            ),
+            ['Düzeltilmiş Isı Oranı', "Hesaplanamadı" if results.get('corrected_heat_rate') is None else f"{results['corrected_heat_rate']:.0f} kJ/kWh", 'ISO/PTC'],
         ]
         
-        correction_table = Table(correction_data, colWidths=[100, 80, 80])
+        correction_table = Table(correction_data, colWidths=[120, 80, 100])
         correction_table.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#e67e22')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -1243,7 +1287,7 @@ class ReportGenerator:
         if results.get('fallback_used'):
             if not any("fallback" in str(warning).lower() for warning in warning_lines):
                 warning_lines.append(
-                    "Termodinamik kutuphane en az bir noktada ideal gaz fallback kullandi."
+                    "Termodinamik kutuphane en az bir noktada yedek (fallback) hesap yolu kullandi."
                 )
             warning_lines.append(f"Fallback durum sayisi: {results.get('fallback_state_count', 0)}")
             if results.get('fallback_stage_numbers'):
@@ -1413,7 +1457,7 @@ class ReportGenerator:
         return {
             'name': name,
             'available_power_kw': float(cls._get_unit_value(unit, 'available_power_kw', default=0.0) or 0.0),
-            'site_heat_rate': float(cls._get_unit_value(unit, 'site_heat_rate', default=0.0) or 0.0),
+            'site_heat_rate': float(cls._get_unit_value(unit, 'site_heat_rate', 'site_heat_rate_kj_kwh', default=0.0) or 0.0),
             'efficiency_rating': cls._get_unit_value(unit, 'efficiency_rating', default='-'),
             'selection_score': float(cls._get_unit_value(unit, 'selection_score', default=0.0) or 0.0),
             'recommendation_level': cls._get_unit_value(unit, 'recommendation_level', default='-'),
@@ -1430,6 +1474,8 @@ class ReportGenerator:
             'neqsim': 'NeqSim (Equinor)',
             'dwsim': 'DWSIM (Standalone)',
             'ccp': 'CCP (Petrobras)',
+            'gerg2008': 'GERG-2008',
+            'ideal_gas': _L('İdeal Gaz', 'Ideal Gas'),
         }
         return names.get(str(eos_method).lower(), str(eos_method))
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 STATION_TAB = Path("kasp/web/src/components/stationTab.js")
+STATION_INPUTS = Path("kasp/web/src/store/stationInputs.js")  # unit menus and defaults
 
 
 def test_station_live_parameters_expose_design_style_unit_selectors():
@@ -20,6 +21,7 @@ def test_station_live_parameters_expose_design_style_unit_selectors():
     ):
         assert f'id="{selector_id}"' in source, f"Eksik birim seçici: {selector_id}"
 
+    source += STATION_INPUTS.read_text(encoding="utf-8")
     for unit in ("kg/s", "Sm³/h", "Nm³/h", "kg/h", "MMSCFD", "MMSCMD"):
         assert f'"{unit}"' in source, f"Debi birimi eksik: {unit}"
     for unit in ("bar(a)", "bar(g)", "kPa", "psi"):
@@ -27,11 +29,10 @@ def test_station_live_parameters_expose_design_style_unit_selectors():
 
 
 def test_station_pout_defaults_to_bar_gauge():
-    source = STATION_TAB.read_text(encoding="utf-8")
+    source = STATION_INPUTS.read_text(encoding="utf-8")
 
     # Station panel defaults P_out to bar(g); a saved non-bar(a) unit still wins.
-    assert "initialPoutUnit" in source
-    assert 'projectPoutUnit !== "bar(a)"' in source
+    assert 'poutUnit !== "bar(a)"' in source
     assert ': "bar(g)"' in source
 
 

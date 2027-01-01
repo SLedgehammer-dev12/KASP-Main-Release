@@ -109,6 +109,13 @@ export function altitudeToAmbientPressureKpa(altitudeM = 0) {
   return 101.325 * Math.pow(Math.max(0.05, 1.0 - 2.25577e-5 * alt), 5.25588);
 }
 
+// Same rule as site_ambient_pressure_pa on the server: the sea-level default yields to the altitude.
+export function siteAmbientPressureKpa(inputs) {
+  const entered = parseFloat(inputs?.ambient_pressure);
+  if (!(entered > 0) || Math.abs(entered - 101.325) < 1e-6) return altitudeToAmbientPressureKpa(inputs?.altitude);
+  return entered;
+}
+
 export function resolveAmbientBarA(ambientPressureKpa = 101.325) {
   const raw = parseFloat(ambientPressureKpa);
   if (!Number.isFinite(raw) || raw <= 0) return 1.01325;
@@ -306,6 +313,7 @@ export const DEFAULT_DESIGN_INPUTS = {
   max_consistency_iter: 20,
   consistency_tolerance: 0.1,
   custom_kij: {},
+  fuel_gas_comp: {},
 };
 
 const LEGACY_EOS_MAP = {
@@ -340,11 +348,36 @@ export function sanitizeActiveGasComp(rawComp, fallbackComp = DEFAULT_DESIGN_INP
   return Object.keys(cleaned).length > 0 ? cleaned : { ...fallbackComp };
 }
 
+const FUEL_ITEM = /\s*([A-Za-z][\w-]*(?: +[A-Za-z][\w-]*)*)(?:\s*[:=]\s*|\s+)(\d+(?:[.,]\d+)?)\s*%?\s*(?:[;,\n]|$)/y;
+
+// Reads "METHANE 95; ETHANE 5". Empty text gives {} (process gas is the fuel), unreadable text gives null.
+export function parseFuelGas(text) {
+  const source = String(text ?? "").trim();
+  const fuel = {};
+  FUEL_ITEM.lastIndex = 0;
+  let position = 0;
+  while (position < source.length) {
+    const item = FUEL_ITEM.exec(source);
+    if (!item) return null;
+    const key = normalizeGasKey(item[1]);
+    if (MOLAR_MASSES[key] === undefined) return null;
+    fuel[key] = (fuel[key] || 0) + parseFloat(item[2].replace(",", "."));
+    position = FUEL_ITEM.lastIndex;
+  }
+  if (source && !Object.values(fuel).some((share) => share > 0)) return null;
+  return fuel;
+}
+
+export function formatFuelGas(fuel) {
+  return Object.entries(fuel || {}).map(([name, share]) => `${name} ${share}`).join("; ");
+}
+
 export function computeInputsSignature(inputs) {
   if (!inputs || typeof inputs !== "object") return "";
   const canonical = {};
   Object.keys(inputs)
-    .filter((k) => k !== "project_name")
+    // Station inputs do not change the design result
+    .filter((k) => k !== "project_name" && k !== "station_inputs")
     .sort()
     .forEach((k) => {
       const val = inputs[k];
@@ -418,7 +451,8 @@ export function hydrateProjectSnapshot(snapshot) {
       ? resObj.warnings
       : [];
 
-  projectStore.setState({
+  projectStore.setState((s) => ({
+    projectEpoch: s.projectEpoch + 1,
     inputs: mergedInputs,
     results: resObj,
     selectedUnits: loadedUnits,
@@ -431,13 +465,14 @@ export function hydrateProjectSnapshot(snapshot) {
     isResultsStale: false,
     hasUnsavedChanges: false,
     error: null,
-  });
+  }));
   recalculateGasTotal();
   recalculateLiveMetrics();
   scheduleRecommendationsRefresh(50);
 }
 
 export const projectStore = createStore({
+  projectEpoch: 0, // increases when another project, a new one or a preset is opened
   inputs: { ...DEFAULT_DESIGN_INPUTS },
   results: null,
   warnings: [],
@@ -478,6 +513,7 @@ export function resetDesignInputs() {
     custom_kij: {},
   };
   projectStore.setState((s) => ({
+    projectEpoch: s.projectEpoch + 1,
     inputs: nextInputs,
     modules: withoutAirCoolerModule(s.modules),
     isResultsStale: deriveStaleState(nextInputs, s),
@@ -589,9 +625,12 @@ export function balanceGasComponent(component) {
     }
     const remaining = Math.max(0, Math.round((100.0 - othersSum) * 100) / 100);
     const nextComp = { ...currentComp, [key]: remaining };
+    const nextInputs = { ...s.inputs, gas_comp: nextComp };
     return {
-      inputs: { ...s.inputs, gas_comp: nextComp },
+      inputs: nextInputs,
       modules: withoutAirCoolerModule(s.modules),
+      isResultsStale: deriveStaleState(nextInputs, s),
+      hasUnsavedChanges: true,
     };
   });
   recalculateGasTotal();
@@ -630,9 +669,12 @@ export function normalizeGasComposition() {
 export function setCustomKijOverride(pair, value) {
   projectStore.setState((s) => {
     const nextKij = { ...s.inputs.custom_kij, [pair]: parseFloat(value) };
+    const nextInputs = { ...s.inputs, custom_kij: nextKij };
     return {
-      inputs: { ...s.inputs, custom_kij: nextKij },
+      inputs: nextInputs,
       modules: withoutAirCoolerModule(s.modules),
+      isResultsStale: deriveStaleState(nextInputs, s),
+      hasUnsavedChanges: true,
     };
   });
 }
@@ -656,7 +698,9 @@ export function recalculateGasTotal() {
 }
 
 export function recalculateLiveMetrics() {
-  const { p_in, p_in_unit, p_out, p_out_unit, ambient_pressure } = projectStore.getState().inputs;
+  const inputs = projectStore.getState().inputs;
+  const { p_in, p_in_unit, p_out, p_out_unit } = inputs;
+  const ambient_pressure = siteAmbientPressureKpa(inputs);
   const pInBar = convertPressureToBarA(p_in, p_in_unit, ambient_pressure);
   const pOutBar = convertPressureToBarA(p_out, p_out_unit, ambient_pressure);
 
@@ -688,8 +732,11 @@ export function applyPreset(presetId) {
       ? sanitizeActiveGasComp(preset.inputs.gas_comp, DEFAULT_DESIGN_INPUTS.gas_comp)
       : undefined;
     projectStore.setState((s) => {
+      // The previous fuel and station entries do not belong to the new case
+      const { station_inputs: _previousStation, ...kept } = s.inputs;
       const nextInputs = {
-        ...s.inputs,
+        ...kept,
+        fuel_gas_comp: {},
         ...preset.inputs,
         ...(cleanGasComp ? { gas_comp: cleanGasComp } : {}),
       };
@@ -698,6 +745,7 @@ export function applyPreset(presetId) {
         modules: withoutAirCoolerModule(s.modules),
         isResultsStale: deriveStaleState(nextInputs, s),
         hasUnsavedChanges: true,
+        projectEpoch: s.projectEpoch + 1, // the open station tab reloads its entries
       };
     });
     recalculateGasTotal();
@@ -796,15 +844,18 @@ export async function runDesignCalculation() {
           : nextUnits[0]
             ? makeKey(nextUnits[0])
             : null;
+      const nextSignature = computeInputsSignature(inputs);
       return {
         results: res.results,
+        // A station sized for other inputs must not be printed next to this design.
+        stationData: nextSignature === s.lastCalculatedSignature ? s.stationData : null,
         warnings: Array.isArray(res.warnings) ? res.warnings : [],
         selectedUnits: nextUnits,
         selectedUnitKey: keepKey,
         charts: res.charts,
         modules: withoutAirCoolerModule(s.modules),
-        lastCalculatedSignature: computeInputsSignature(inputs),
-        isResultsStale: false,
+        lastCalculatedSignature: nextSignature,
+        isResultsStale: deriveStaleState(s.inputs, { results: res.results, lastCalculatedSignature: nextSignature }),
         isCalculating: false,
       };
     });

@@ -26,6 +26,19 @@ def coerce_float(value, default=0.0):
         return default
 
 
+def optional_speed_rpm(value, label):
+    """Parse an optional speed: blank is None, anything but a positive number is an error."""
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        speed = 0.0
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError(f"{label} pozitif bir sayı (rpm) olmalıdır: {value}")
+    return speed
+
+
 def clamp(value, lower, upper):
     return max(lower, min(upper, value))
 

@@ -44,7 +44,7 @@ ENGINEERING_PRESETS = [
         "id": "lng_boiloff",
         "icon": "❄️",
         "title": "LNG Boil-Off / Besleme",
-        "subtitle": "30→80 bar, -20°C Kriyojenik",
+        "subtitle": "30→80 bar, -20°C Kriyojenik, tek kademe",
         "inputs": {
             "p_in": 30.0,
             "p_in_unit": "bar(g)",
@@ -55,9 +55,7 @@ ENGINEERING_PRESETS = [
             "flow": 1200000.0,
             "flow_unit": "Sm³/h",
             "num_units": 2,
-            "num_stages": 3,
-            "intercooler_t": 25.0,
-            "intercooler_dp_pct": 2.0,
+            "num_stages": 1,
             "poly_eff": 78.0,
             "eos_model": "coolprop",
             "calc_method": "Metot 5: Huntington-RK45 Diferansiyel",
@@ -157,11 +155,11 @@ GUIDANCE_TEXTS = {
     },
     "calc_method": {
         "title": "Sıkıştırma Yolu Yöntemi (Path Method)",
-        "desc": "<b>Metot 6 (Schultz 3-Üslü):</b> ASME PTC-10 ve API 617 standartlarına tam uyumlu model.<br><b>Metot 5 (Huntington-RK45):</b> Sayısal Runge-Kutta 4. derece diferansiyel yol entegrasyonu.<br><b>Metot 4 (Doğrudan H-S):</b> Termodinamik durum noktalarından entalpi-entropi doğrudan farkı."
+        "desc": "<b>Metot 6 (Schultz 3-Üslü):</b> ASME PTC-10'da kullanılan Schultz yöntemine dayanır.<br><b>Metot 5 (Huntington-RK45):</b> Sayısal Runge-Kutta 4. derece diferansiyel yol entegrasyonu.<br><b>Metot 4 (Doğrudan H-S):</b> Termodinamik durum noktalarından entalpi-entropi doğrudan farkı."
     },
     "consistency_iteration": {
         "title": "Tutarlılık İterasyonu (Consistency Mode)",
-        "desc": "Kullanılan politropik verim ile kademe çıktılarından hesaplanan verim örtüşene kadar otomatik iterasyon yapar."
+        "desc": "Seçilen yöntemin geri hesapladığı politropik verim, girilen hedef verime eşit olana kadar yönteme verilen verimi çözer. Hedef ve ulaşılan verim uyarılarda gösterilir."
     }
 }
 

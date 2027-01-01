@@ -11,7 +11,7 @@ from kasp.core.thermo_design_support import build_stage_result
 from kasp.core.fallback import EosChainBrokenError
 from kasp.core.exceptions import CalculationCancelled
 from kasp.core.mixture import GasMixtureBuilder
-from kasp.core.vle import perform_vle_flash
+from kasp.core.vle import check_single_phase_gas, perform_vle_flash
 
 
 def _extract_gas_composition(gas_comp, gas_obj):
@@ -179,6 +179,9 @@ class ThermoDesignOrchestrator:
         staged_results = []
         final_t_out_k = t_in_k
         any_invalid_stage = False
+        phase_warnings = []
+        inlet_is_gas = outlet_is_gas = None
+        custom_kij = getattr(eos_chain, "_custom_kij", None)
 
         for stage in range(1, num_stages + 1):
             if is_calculation_cancel_requested():
@@ -240,7 +243,6 @@ class ThermoDesignOrchestrator:
                 continue
 
             # Method hesaplamasi — EosChainBrokenError veya Metot 4 hatasinda yeniden dene
-            retries = 0
             while True:
                 if is_calculation_cancel_requested():
                     raise CalculationCancelled("Kullanıcı hesaplamayı iptal etti.")
@@ -259,13 +261,8 @@ class ThermoDesignOrchestrator:
                                     f"Metot 4 yakınsamadı: {history.get('termination_reason', 'bilinmeyen')}"
                                 )
                         except (RuntimeError, EosChainBrokenError) as exc:
-                            if isinstance(exc, EosChainBrokenError) and retries < 2:
-                                retries += 1
-                                self.logger.warning(
-                                    f"⚠ EosChain lock-in kirildi (stage {stage}): {exc}. Yeniden baslatiliyor... (deneme {retries})"
-                                )
-                                eos_chain.reset_lock()
-                                continue
+                            if eos_chain is not None and eos_chain.lock_broken():
+                                raise
                             self.logger.warning(
                                 f"⚠ Metot 4 basarisiz, Metot 1'e donuluyor: {exc}"
                             )
@@ -276,57 +273,71 @@ class ThermoDesignOrchestrator:
                             history["fallback_from_method"] = "direct_hs"
                             history["fallback_to_method"] = "average"
                             history["fallback_reason"] = str(exc)
-                            break
                     else:
-                        try:
-                            t_out_k, poly_head, z_avg, history = method_callback(
-                                curr_p_in, curr_t_in, curr_p_out, poly_eff_tgt, curr_gas_obj, eos, max_iter, tolerance
-                            )
-                        except EosChainBrokenError:
-                            raise
-                        except RuntimeError as exc:
-                            # CoolProp No density / stationary point hatası EosChain ile maskelenmiş olabilir
-                            msg = str(exc)
-                            if eos_chain is not None and retries < 2 and ("No density" in msg or "stationary" in msg.lower() or "Çıkış özellikleri" in msg):
-                                raise EosChainBrokenError(msg) from exc
-                            raise
+                        t_out_k, poly_head, z_avg, history = method_callback(
+                            curr_p_in, curr_t_in, curr_p_out, poly_eff_tgt, curr_gas_obj, eos, max_iter, tolerance
+                        )
+                    state_in = self.thermo_solver.get_properties(curr_p_in, curr_t_in, curr_gas_obj, eos)
+                    state_out = self.thermo_solver.get_properties(curr_p_out, t_out_k, curr_gas_obj, eos)
+
+                    r_specific = R_UNIVERSAL_J_MOL_K / (state_in.MW / 1000.0)
+
+                    # Schultz Düzeltme Katsayısı (ASME PTC 10)
+                    # direct_hs, huntington_rk45, schultz_3exp ve incremental_pressure zaten gerçek gaz
+                    # integrali / türevleri (X, Y, n_v) kullandığı için f_t=1.0 uygulanır (çift düzeltme önlenir).
+                    if method_key in ("direct_hs", "huntington_rk45", "schultz_3exp", "incremental", "incremental_pressure"):
+                        f_t = 1.0
+                    else:
+                        f_t = CompressorAerodynamics.calculate_schultz_factor(
+                            state_in,
+                            state_out,
+                            curr_p_out,
+                            self.thermo_solver,
+                            curr_gas_obj,
+                            eos,
+                            r_specific,
+                        )
+                    actual_poly_eff = CompressorAerodynamics.calculate_polytropic_efficiency(
+                        state_in,
+                        state_out,
+                        r_specific,
+                        thermo_solver=self.thermo_solver,
+                        gas_obj=curr_gas_obj,
+                        eos=eos,
+                    )
+                    # The helpers above swallow EOS errors; do not mix states of two EOS in one stage.
+                    if eos_chain is not None and eos_chain.lock_broken():
+                        raise EosChainBrokenError(self.thermo_solver._fallback_tracker.eos_broken_reason(eos_chain._locked_eos))
                     break
-                except EosChainBrokenError as exc:
-                    retries += 1
-                    if retries >= 2:
+                except (EosChainBrokenError, RuntimeError) as exc:
+                    # Methods wrap a broken EOS lock in RuntimeError
+                    if eos_chain is None or not eos_chain.lock_broken():
                         raise
                     self.logger.warning(
-                        f"⚠ EosChain lock-in kirildi (stage {stage}): {exc}. Yeniden baslatiliyor... (deneme {retries})"
+                        f"⚠ EosChain lock-in kirildi (stage {stage}): {exc}. Siradaki EOS ile yeniden baslatiliyor..."
                     )
-                    if eos_chain is not None:
-                        eos_chain.reset_lock()
-                    # Fallback EOS denensin diye bekle - bir sonraki iterasyonda zincir alternatif dener
+                    # Every restart leaves one more EOS marked broken, so this ends at the ideal gas at the latest.
+                    eos_chain.restart()
 
-            state_in = self.thermo_solver.get_properties(curr_p_in, curr_t_in, curr_gas_obj, eos)
-            state_out = self.thermo_solver.get_properties(curr_p_out, t_out_k, curr_gas_obj, eos)
+            stage_eos = (eos_chain._locked_eos or "ideal_gas") if eos_chain is not None else eos
             fallback_sources = []
             if state_in.raw_props.get("fallback", False):
                 fallback_sources.append("stage_inlet")
             if state_out.raw_props.get("fallback", False):
                 fallback_sources.append("stage_outlet")
 
-            r_specific = R_UNIVERSAL_J_MOL_K / (state_in.MW / 1000.0)
-
-            # Schultz Düzeltme Katsayısı (ASME PTC 10)
-            # direct_hs, huntington_rk45, schultz_3exp ve incremental_pressure zaten gerçek gaz
-            # integrali / türevleri (X, Y, n_v) kullandığı için f_t=1.0 uygulanır (çift düzeltme önlenir).
-            if method_key in ("direct_hs", "huntington_rk45", "schultz_3exp", "incremental", "incremental_pressure"):
-                f_t = 1.0
-            else:
-                f_t = CompressorAerodynamics.calculate_schultz_factor(
-                    state_in,
-                    state_out,
-                    curr_p_out,
-                    self.thermo_solver,
-                    curr_gas_obj,
-                    eos,
-                    r_specific,
+            if stage == 1:
+                inlet_is_gas, phase_warning = check_single_phase_gas(
+                    "Kompresör emişi", curr_p_in, curr_t_in, curr_gas_comp, state_in, custom_kij
                 )
+                if phase_warning:
+                    phase_warnings.append(phase_warning)
+            outlet_is_gas, phase_warning = check_single_phase_gas(
+                f"Kademe {stage} çıkışı", curr_p_out, t_out_k, curr_gas_comp, state_out, custom_kij
+            )
+            if phase_warning:
+                phase_warnings.append(phase_warning)
+
             poly_head = f_t * poly_head
 
             stage_delta_h_kj = (state_out.H - state_in.H) / 1000.0
@@ -354,14 +365,6 @@ class ThermoDesignOrchestrator:
                 else 0.0
             )
             power_consistency_check_kw = raw_pcons
-            actual_poly_eff = CompressorAerodynamics.calculate_polytropic_efficiency(
-                state_in,
-                state_out,
-                r_specific,
-                thermo_solver=self.thermo_solver,
-                gas_obj=curr_gas_obj,
-                eos=eos,
-            )
             # Ağır C6+ / düşük verim / düşük Z için seçilebilirlik kontrolü
             selection_warnings = []
             analysis_scope = "IN_SCOPE"
@@ -404,21 +407,37 @@ class ThermoDesignOrchestrator:
                 final_t_out_k = t_out_k
 
             stage_liquid_knockout = 0.0
+            knockout_method = None
             if stage < num_stages:
                 curr_p_in = curr_p_out * (1.0 - intercooler_dp)
-                # Ara-soğutucu gerçekten soğutmalı: ic_t < deşarj sıcaklığı olmalı.
-                # Aksi halde gizlice ısıtıcı gibi davranır — uyar.
-                if ic_t_k >= t_out_k:
-                    self.logger.warning(
-                        f"⚠️ Kademe {stage}: Ara-soğutucu sıcaklığı ({ic_t_k-273.15:.1f}°C) "
-                        f"deşarj sıcaklığından ({t_out_k-273.15:.1f}°C) yüksek — ısıtıcı gibi davranıyor."
+                # Hava/su soğutucusu gazı ısıtamaz; deşarj hedeften soğuksa sıcaklık değişmez.
+                if ic_t_k > t_out_k:
+                    message = (
+                        f"Kademe {stage}: ara soğutucu hedef sıcaklığı ({ic_t_k - 273.15:.1f}°C) deşarj "
+                        f"sıcaklığından ({t_out_k - 273.15:.1f}°C) yüksek; gaz ısıtılmadı, sonraki kademe "
+                        "deşarj sıcaklığıyla hesaplandı."
                     )
-                curr_t_in = ic_t_k
+                    self.logger.warning(message)
+                    phase_warnings.append(message)
+                curr_t_in = min(t_out_k, ic_t_k)
 
                 # VLE Flash & Liquid Knockout Drum
                 if curr_gas_comp:
                     try:
-                        vle_res = perform_vle_flash(curr_p_in, curr_t_in, curr_gas_comp, curr_mass_flow)
+                        vle_res = perform_vle_flash(
+                            curr_p_in,
+                            curr_t_in,
+                            curr_gas_comp,
+                            curr_mass_flow,
+                            use_eos_fugacity=True,
+                            custom_kij=custom_kij,
+                        )
+                        knockout_method = vle_res["k_value_method"]
+                        if knockout_method != "pr_fugacity":
+                            phase_warnings.append(
+                                f"Kademe {stage} ara soğutucusu: Peng-Robinson flash çözülemedi; sıvı miktarı "
+                                "yüksek basınçta geçerli olmayan Wilson bağıntısıyla hesaplandı."
+                            )
                         if vle_res.get("is_two_phase") and vle_res.get("liquid_knockout_kg_h", 0.0) > 0.001:
                             stage_liquid_knockout = vle_res["liquid_knockout_kg_h"]
                             total_liquid_knockout_kg_h += stage_liquid_knockout
@@ -436,18 +455,13 @@ class ThermoDesignOrchestrator:
                                 )
                             else:
                                 # Sonraki kademeler icin curr_gas_obj'yi yeni gaz kompozisyonu ile guncelle
-                                custom_kij_curr = (
-                                    curr_gas_obj.get("custom_kij")
-                                    if isinstance(curr_gas_obj, dict)
-                                    else (getattr(eos_chain, "_custom_kij", None) if eos_chain is not None else None)
-                                )
                                 if eos == "coolprop":
                                     curr_gas_obj = GasMixtureBuilder.build_coolprop_string(curr_gas_comp)
                                 elif eos == "neqsim":
                                     curr_gas_obj = GasMixtureBuilder.build_neqsim_input(curr_gas_comp)
                                 else:
                                     curr_gas_obj = GasMixtureBuilder.build_thermo_data(
-                                        curr_gas_comp, custom_kij=custom_kij_curr
+                                        curr_gas_comp, custom_kij=custom_kij
                                     )
 
                                 if eos_chain is not None:
@@ -459,6 +473,9 @@ class ThermoDesignOrchestrator:
                                 )
                     except Exception as exc:
                         self.logger.warning(f"Ara-soğutucu VLE flash hesaplama hatası: {exc}")
+                        phase_warnings.append(
+                            f"Kademe {stage} ara soğutucusu: sıvı ayrışması hesaplanamadı ({exc}); sonuçta sıvı yok sayıldı."
+                        )
 
             staged_results.append(
                 build_stage_result(
@@ -484,9 +501,11 @@ class ThermoDesignOrchestrator:
                     delta_h_source=delta_h_source,
                     invalid_stage_power=invalid_stage_power,
                     liquid_knockout_kg_h=stage_liquid_knockout,
+                    knockout_method=knockout_method,
                     mass_flow_kgs=stage_mass_flow,
                 )
             )
+            staged_results[-1]["eos"] = stage_eos
 
         return {
             "final_t_out_k": final_t_out_k,
@@ -494,6 +513,9 @@ class ThermoDesignOrchestrator:
             "total_poly_head_kj_kg": total_poly_head_kj_kg,
             "total_liquid_knockout_kg_h": total_liquid_knockout_kg_h,
             "any_invalid_stage": any_invalid_stage,
+            "phase_warnings": phase_warnings,
+            "inlet_is_gas": inlet_is_gas,
+            "outlet_is_gas": outlet_is_gas,
             "staged_results": staged_results,
             "final_gas_obj": curr_gas_obj if curr_mass_flow > 0 else gas_obj,
             "final_gas_comp": curr_gas_comp if (curr_mass_flow > 0 and curr_gas_comp) else gas_comp,

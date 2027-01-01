@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from kasp.core.constants import normalize_component
+from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.integrations.base import ModuleManifest, module_response
 
 _VENDOR_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "vendor"))
@@ -101,6 +102,9 @@ def _cooler_composition(composition: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     return result
 
 
+MAX_BAY_COUNT = 16  # largest cooler group of the station model
+
+
 class AirCoolerAdapter:
     manifest = ModuleManifest(
         id="air_cooler",
@@ -115,7 +119,10 @@ class AirCoolerAdapter:
     def input_schema(self) -> Dict[str, Any]:
         return {
             "composition": "KASP gas composition, mol%",
-            "mass_flow_kgs": "Gas mass flow, kg/s",
+            "mass_flow_kgs": "Total gas mass flow of all bays, kg/s",
+            "bay_count": "Parallel bays that share the flow (default 1); geometry and detail are per bay",
+            "ambient_pressure": "Site air pressure, kPa (default from altitude, else sea level)",
+            "altitude": "Site altitude, m (default 0)",
             "p_in_bar": "Cooler inlet pressure, bar(a)",
             "p_out_bar": "Cooler outlet pressure, bar(a) (default p_in - 0.4)",
             "t_in_c": "Gas inlet temperature, °C",
@@ -128,24 +135,37 @@ class AirCoolerAdapter:
             "geometry": "Optional dict overriding DEFAULT_GEOMETRY",
         }
 
-    def _run_once(self, composition, payload, geometry):
-        cooler_comp = _cooler_composition(composition)
+    @staticmethod
+    def build_cooler(payload: Dict[str, Any]) -> AirFinnedGasCooler:
+        """Gas model of a payload. It caches gas properties, so reuse it (in one thread) to compare geometries."""
+        cooler_comp = _cooler_composition(payload.get("composition") or {})
         if not cooler_comp:
             raise ValueError("Air cooler için geçerli gaz kompozisyonu gerekli.")
-        cooler = AirFinnedGasCooler(
+        return AirFinnedGasCooler(
             cooler_comp,
             engine=str(payload.get("engine", "CoolProp")),
             eos=str(payload.get("eos", "HEOS")),
             raw_p_unit=str(payload.get("p_unit", "bar(a)")),
         )
+
+    def _run_once(self, cooler, payload, geometry, bay_count, p_atm_pa):
         p_in = _f(payload.get("p_in_bar"), 60.0)
         p_out = _f(payload.get("p_out_bar"), max(0.1, p_in - 0.4))
         t_in = _f(payload.get("t_in_c"), 84.4)
         t_out = _f(payload.get("t_out_c"), 45.0)
         air_in = _f(payload.get("air_in_c"), 15.0)
         air_out = _f(payload.get("air_out_c"), air_in + 20.0)
+        if air_out <= air_in:
+            raise ValueError(
+                f"Hava çıkış sıcaklığı ({air_out:g} °C) hava giriş sıcaklığından ({air_in:g} °C) yüksek olmalıdır."
+            )
+        if cooler._h_at_pt(p_in * 1e5, t_in + 273.15) <= cooler._h_at_pt(p_out * 1e5, t_out + 273.15):
+            raise ValueError(
+                f"Soğutucuda gazdan ısı çekilmiyor: {p_out:g} bar ve {t_out:g} °C çıkışta gaz entalpisi girişteki "
+                "değerin altına inmiyor. Çıkış basıncını (basınç kaybını, bay sayısını) ve çıkış sıcaklığını kontrol edin."
+            )
         result = cooler.hesapla_detayli_dizayn(
-            _f(payload.get("mass_flow_kgs"), 12.0),
+            _f(payload.get("mass_flow_kgs"), 12.0) / bay_count,
             "kg/s",
             _Q(p_in, "bar"),
             _Q(p_out, "bar"),
@@ -154,14 +174,20 @@ class AirCoolerAdapter:
             _Q(air_in, "degC"),
             _Q(air_out, "degC"),
             geometry,
+            p_atm_pa=p_atm_pa,
         )
         return result
 
-    def calculate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        composition = payload.get("composition") or {}
+    def calculate(self, payload: Dict[str, Any], cooler: Optional[AirFinnedGasCooler] = None) -> Dict[str, Any]:
+        cooler = cooler or self.build_cooler(payload)
         geometry = dict(DEFAULT_GEOMETRY)
         geometry.update(payload.get("geometry") or {})
         warnings: List[str] = []
+        bay_count = _f(payload.get("bay_count", 1))
+        if bay_count is None or bay_count < 1 or bay_count != int(bay_count):
+            raise ValueError("Hava soğutucu bay sayısı (bay_count) 1 veya daha büyük bir tam sayı olmalıdır.")
+        bay_count = int(bay_count)
+        p_atm_pa = site_ambient_pressure_pa(payload)
 
         auto_size = bool(payload.get("auto_size", True))
         min_overdesign = _f(payload.get("min_overdesign_pct"), 5.0)
@@ -172,7 +198,7 @@ class AirCoolerAdapter:
 
         while True:
             attempts += 1
-            result = self._run_once(composition, payload, geometry)
+            result = self._run_once(cooler, payload, geometry, bay_count, p_atm_pa)
             result["_geometry"] = dict(geometry)
             best = result
             overdesign = float(result.get("overdesign_pct") or 0.0)
@@ -201,20 +227,45 @@ class AirCoolerAdapter:
         if fan_tip > 61.0:
             warnings.append(f"Fan uç hızı API 661 sınırı üzerinde: {fan_tip:.1f} m/s (> 61 m/s).")
 
+        design_ok = overdesign >= min_overdesign and gas_dp <= max_dp
+        if not design_ok:
+            remedy = (
+                "Bay veya tüp sırası sayısını artırın."
+                if bay_count < MAX_BAY_COUNT
+                else "Paralel ikinci bir soğutucu grubu ekleyin veya izin verilen çıkış sıcaklığını yükseltin."
+            )
+            warnings.insert(
+                0,
+                f"Detaylı hava soğutucu tasarımı başarısız: {bay_count} bay ile yüzey alanı veya gaz tarafı ΔP "
+                f"koşulu sağlanamadı. {remedy}",
+            )
+
+        def total(key):
+            value = best.get(key)
+            return None if value is None else value * bay_count
+
         normalized = {
-            "heat_duty_kw": best.get("Q_kW"),
+            "design_ok": design_ok,
+            "bay_count": bay_count,
+            "mass_flow_per_bay_kgs": _f(payload.get("mass_flow_kgs"), 12.0) / bay_count,
+            "gas_inlet_pressure_bar": _f(payload.get("p_in_bar"), 60.0),
+            "gas_inlet_temp_c": _f(payload.get("t_in_c")),
+            "gas_outlet_temp_c": _f(payload.get("t_out_c")),
+            "air_inlet_temp_c": _f(payload.get("air_in_c")),
+            "site_air_pressure_kpa": p_atm_pa / 1000.0,
+            "heat_duty_kw": total("Q_kW"),
             "u_value_w_m2k": best.get("U_W_m2K"),
             "lmtd_k": best.get("lmtd_K"),
             "ft_correction": best.get("Ft"),
-            "required_area_m2": best.get("required_area_m2"),
-            "actual_area_m2": best.get("actual_area_m2"),
+            "required_area_m2": total("required_area_m2"),
+            "actual_area_m2": total("actual_area_m2"),
             "overdesign_pct": best.get("overdesign_pct"),
             "gas_pressure_drop_bar": best.get("gas_dP_bar"),
             "gas_velocity_ms": best.get("gas_velocity_m_s"),
             "gas_reynolds": best.get("gas_Re"),
-            "air_mass_flow_kgs": best.get("m_dot_air_kg_s"),
-            "air_volume_m3h": best.get("V_air_m3_h"),
-            "fan_power_kw": best.get("fan_power_kW"),
+            "air_mass_flow_kgs": total("m_dot_air_kg_s"),
+            "air_volume_m3h": total("V_air_m3_h"),
+            "fan_power_kw": total("fan_power_kW"),
             "fan_tip_speed_ms": best.get("fan_tip_speed_m_s"),
             "fan_sound_power_db": best.get("fan_sound_power_dB"),
             "condensation_applied": best.get("condensation_applied"),
@@ -223,7 +274,7 @@ class AirCoolerAdapter:
             "auto_size_iterations": attempts,
             "detail": {k: v for k, v in best.items() if k != "_geometry"},
         }
-        return module_response(
+        response = module_response(
             self,
             normalized,
             warnings=warnings,
@@ -233,3 +284,5 @@ class AirCoolerAdapter:
                 "gas_properties": "CoolProp HEOS / SRK / PR",
             },
         )
+        response["success"] = design_ok
+        return response

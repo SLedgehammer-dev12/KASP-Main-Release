@@ -8,6 +8,7 @@ dicts with a `schema_version`, `warnings`, and `provenance` block.
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Protocol
 
@@ -39,6 +40,20 @@ def to_jsonable(obj: Any) -> Any:
         except Exception:
             pass
     return str(obj)
+
+
+def read_number(payload: Dict[str, Any], key: str, default: Any = None) -> Any:
+    """Read a number from a module payload; only a missing value gives the default, a bad one is an error."""
+    value = payload.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValueError(f"{key} geçerli bir sayı olmalıdır (ondalık ayırıcı nokta); girilen: {value}.")
+    return number
 
 
 @dataclass(frozen=True)

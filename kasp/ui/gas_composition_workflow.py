@@ -96,7 +96,11 @@ def get_smart_eos_recommendation(gas_comp: dict) -> str:
         if water_pct > 0.05 or h2s_pct > 0.5:
             return "💡 <b>Polar / Asit Gazı:</b> Su/H₂S içeren akışkanlar için <b>Equinor NeqSim (SRK-CPA)</b> önerilir."
         else:
-            return f"💡 <b>Yüksek CO₂ (%{co2_pct:.1f}):</b> Asit gazı dengesi için <b>NeqSim (CPA)</b> veya <b>SINTEF thermopack</b> önerilir."
+            return f"💡 <b>Yüksek CO₂ (%{co2_pct:.1f}):</b> En düşük Z sapmasını <b>GERG-2008</b> verir."
+
+    h2_pct = norm_comp.get("HYDROGEN", 0.0) + norm_comp.get("H2", 0.0)
+    if h2_pct > 5.0:
+        return f"💡 <b>Hidrojen Karışımı (%{h2_pct:.1f} H₂):</b> En düşük Z sapmasını <b>GERG-2008</b> verir."
 
     # 3. Zengin Hidrokarbon / Ağır Fraksiyon kontrolü (C6+ > 0.25% veya C3+ > 10% veya Methane < 85%)
     heavy_c6 = (
@@ -113,7 +117,7 @@ def get_smart_eos_recommendation(gas_comp: dict) -> str:
     methane_pct = norm_comp.get("METHANE", 0.0)
 
     if heavy_c6 > 0.25 or c3_plus > 10.0 or methane_pct < 85.0:
-        return "💡 <b>Zengin Gaz (C1–C6+):</b> VLE kararlılığı ve hız için <b>SINTEF thermopack</b> veya <b>Peng-Robinson</b> önerilir."
+        return "💡 <b>Zengin Gaz (C1–C6+):</b> Tek fazlı gazda en düşük Z sapmasını <b>GERG-2008</b> verir."
 
     # 4. Kuru Boru Hattı Satış Gazı (Methane >= 85%, C6+ <= 0.25%)
     return "💡 <b>Kuru Satış Gazı:</b> <b>SINTEF thermopack (PR)</b>, <b>CoolProp</b> veya <b>AGA8-DC92</b> uygundur."

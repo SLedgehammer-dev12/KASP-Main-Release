@@ -126,21 +126,26 @@ def build_performance_tab(window, *, thermo_loaded):
         window.perf_flow_edit, get_performance_flow_units(), "Sm³/h"
     )
 
-    window.perf_rpm_edit = QLineEdit("10000")
+    window.perf_rpm_edit = QLineEdit("")
+    window.perf_design_rpm_edit = QLineEdit("")
     window.perf_mech_eff_edit = QLineEdit("98.0")
 
     field_layout.addRow("Giriş Basıncı (P1):", window.perf_p1_layout)
     field_layout.addRow("Giriş Sıcaklığı (T1):", window.perf_t1_layout)
     field_layout.addRow("Çıkış Basıncı (P2):", window.perf_p2_layout)
     field_layout.addRow("Çıkış Sıcaklığı (T2):", window.perf_t2_layout)
-    field_layout.addRow("Devir [RPM] (Opsiyonel):", window.perf_rpm_edit)
-    field_layout.addRow("Debi:", window.perf_flow_layout)
+    speed_tooltip = "Yük ve gücün karara katılması için iki devir de girilmelidir; boşsa karar yalnızca verime dayanır."
+    window.perf_rpm_edit.setToolTip(speed_tooltip)
+    window.perf_design_rpm_edit.setToolTip(speed_tooltip)
+    field_layout.addRow("Test Devri [rpm] (Opsiyonel):", window.perf_rpm_edit)
+    field_layout.addRow("Tasarım (Garanti) Devri [rpm] (Opsiyonel):", window.perf_design_rpm_edit)
+    field_layout.addRow("Debi (Tek Ünite):", window.perf_flow_layout)
     field_layout.addRow("Mekanik Verim [%]:", window.perf_mech_eff_edit)
 
     field_group.setLayout(field_layout)
     input_layout.addWidget(field_group)
 
-    correction_group = QGroupBox("Saha Duzeltme Faktorleri (ISO 2314 / ASME PTC 22)")
+    correction_group = QGroupBox("Saha Duzeltme Faktorleri (KASP genel faktorleri)")
     correction_layout = QFormLayout()
 
     window.perf_ambient_temp_edit = QLineEdit("15.0")
@@ -240,6 +245,7 @@ def build_performance_tab(window, *, thermo_loaded):
     result_panel = QGroupBox("📊 Değerlendirme Sonuçları")
     result_layout = QFormLayout()
 
+    window.perf_res_status = QLabel("-")
     window.perf_res_poly_eff = QLabel("-")
     window.perf_res_isen_eff = QLabel("-")
     window.perf_res_head = QLabel("-")
@@ -249,6 +255,7 @@ def build_performance_tab(window, *, thermo_loaded):
     window.perf_res_fuel_or_eff = QLabel("-")
 
     for label in [
+        window.perf_res_status,
         window.perf_res_poly_eff,
         window.perf_res_isen_eff,
         window.perf_res_power_gas,
@@ -259,12 +266,13 @@ def build_performance_tab(window, *, thermo_loaded):
     ]:
         label.setProperty("resultLabel", "true")
 
+    result_layout.addRow("Performans Durumu:", window.perf_res_status)
     result_layout.addRow("Politropik Verim (ηp):", window.perf_res_poly_eff)
     result_layout.addRow("İzentropik Verim (ηs):", window.perf_res_isen_eff)
     result_layout.addRow("Politropik Head (Hp) [kJ/kg]:", window.perf_res_head)
     result_layout.addRow("Gaz Gücü (kW):", window.perf_res_power_gas)
     result_layout.addRow("Şaft Gücü (kW):", window.perf_res_power_shaft)
-    result_layout.addRow("ISO'ya Duzeltilmis:", window.perf_res_corrected)
+    result_layout.addRow("Düzeltilmiş Güç / Isı Oranı:", window.perf_res_corrected)
 
     window.perf_res_fuel_lbl = QLabel("Yakıt Tüketimi / Verim:")
     result_layout.addRow(window.perf_res_fuel_lbl, window.perf_res_fuel_or_eff)

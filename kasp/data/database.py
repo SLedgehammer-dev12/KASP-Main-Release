@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import copy
+import hashlib
 
 
 # JSON şema doğrulama — her kayıt yüklenmeden önce kontrol edilir (P4-5).
@@ -156,7 +157,7 @@ def validate_sample_data(filepath: str, validator_fn) -> tuple[list[dict], list[
 
 # PRAGMA user_version damgası. Hazır katalog değişip mevcut kurulumlara da
 # eklenmesi gerektiğinde artırılır.
-CATALOG_VERSION = 2
+CATALOG_VERSION = 3
 
 # Eski katalogda türbin diye duran Dresser-Rand kompresörleri: (model, güç, ısı oranı).
 # Yalnızca bu hazır değerleri taşıyan satırlar silinir; kullanıcının düzenlediği satır kalır.
@@ -166,6 +167,30 @@ _COMPRESSORS_SEEDED_AS_TURBINES = (
     ("DATUM M", 15000, 9600),
     ("RC2B36", 25000, 9200),
 )
+
+# Hazır katalogda yayımlanmış hatalı düzeltme eğrileri (rakım etkisi yok denecek kadar düz, ısı oranı
+# 15 °C'de 1,0 yerine 0,97). Yalnızca içeriği birebir aynı kalan satırlar düzeltilir.
+_FAULTY_CORRECTION_HASHES = frozenset({
+    "0a31af893e7c6c1ad170d9edd6c4095ce80160bde4906ba033b493bfbe774427",
+    "205208aaec8616f27dc91cef4344d49eddf19e9226e8aeedb696071cfacca17f",
+    "22ff3067a7996edb9cde74a1dbf2093de6898cdf1d0b54bab0d952dda43660f0",
+    "43336d163ec9db488adc7f43d7e99e16d430024d64ee8e255df5f8e1219252d5",
+    "5794500617b76ddd28a80ce13a73a3342eb55776a41495439012c2872c814f59",
+    "586023d451c017fa60a5baf580fef9a3edc590f3ce51d22ba9dec691d34467f4",
+    "6501a4948c0f3ecb480b81dbc3921265272af1e8d5a14642f43cd7f38a1346de",
+    "6fa5732da3625f8c441aa35b8bd03d54e3ffcd1d6f717ffcdd7eba0fed17fd6e",
+    "9834ee335bfffa9758e2f7d1bc2f583836afa5e62aca1bba213496025b9a19d1",
+    "ad3bd43e6875d530226cea2b6e1b28dc0721b6c582a08b70fc53276514d705d5",
+    "b77bf968c0b7bf7dd89c8b45cf435115de3d840a3c1f3b659c0610f6d710796e",
+    "d2b7796650c2c39cbcb3635a21b7e8b78c9e9bac97759d0c691d53445f333675",
+    "d83da31f41de76a2fa529bae28723b08cadbcea78a25cf7784509479ec219ebd",
+})
+
+
+def _correction_hash(data):
+    canonical = json.dumps(json.loads(json.dumps(data), parse_int=float), sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
 
 _OBSOLETE_SEED_TURBINES = (
     ("Solar Turbines", "SoLoNOx"),
@@ -264,11 +289,29 @@ class UnitDatabase:
             "AND iso_power_kw=? AND iso_heat_rate_kj_kwh=?",
             _COMPRESSORS_SEEDED_AS_TURBINES,
         )
+        self._fix_faulty_correction_curves(conn)
         if version == 0 and self._needs_sample_data_sync():
             self.insert_sample_data()
         else:
             conn.execute(f"PRAGMA user_version = {CATALOG_VERSION}")
             conn.commit()
+
+    @staticmethod
+    def _fix_faulty_correction_curves(conn):
+        """Yayımlanan hatalı eğrileri düzeltir; diğer sütunlara ve düzenlenmiş eğrilere dokunmaz."""
+        for row in conn.execute("SELECT id, performance_correction_data FROM Turbines").fetchall():
+            try:
+                data = json.loads(row["performance_correction_data"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if _correction_hash(data) not in _FAULTY_CORRECTION_HASHES:
+                continue
+            del data["altitude_correction"]
+            curve = data["temperature_correction"]
+            curve["hr_factor"] = [round(value / 0.97, 4) for value in curve["hr_factor"]]
+            conn.execute(
+                "UPDATE Turbines SET performance_correction_data=? WHERE id=?", (json.dumps(data), row["id"])
+            )
 
     def _needs_sample_data_sync(self):
         """Check if an unstamped database is missing curated OEM updates or newer models (< 162)."""

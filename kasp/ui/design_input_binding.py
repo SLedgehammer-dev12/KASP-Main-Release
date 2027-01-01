@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
+from kasp.core.constants import normalize_component
 from kasp.core.contracts import get_design_input_defaults, normalize_design_inputs
+from kasp.services.validation_service import fuel_gas_errors
 
 
 def eos_method_from_ui_text(selected_text):
@@ -46,6 +50,33 @@ def eos_method_from_ui_text(selected_text):
     if normalized in {"coolprop", "pr", "srk", "thermopack", "ccp", "dwsim", "neqsim", "aga8", "gerg2008"}:
         return normalized, None
     return normalized, f"EOS Hatası: Bilinmeyen veya yanlış eşleşen EOS metodu: {selected_text}"
+
+
+_FUEL_ITEM = re.compile(
+    r"\s*([A-Za-z][\w-]*(?: +[A-Za-z][\w-]*)*)(?:\s*[:=]\s*|\s+)(-?\d+(?:[.,]\d+)?)\s*%?\s*(?:[;,\n]|$)"
+)
+
+
+def parse_fuel_gas(text):
+    """Read 'METHANE 95; ETHANE 5' into a composition; an empty text means the process gas."""
+    text = (text or "").strip()
+    fuel = {}
+    position = 0
+    while position < len(text):
+        item = _FUEL_ITEM.match(text, position)
+        if not item:
+            raise ValueError(f"Yakıt gazı bileşimi okunamadı: '{text[position:].strip()}'. Örnek: METHANE 95; ETHANE 5")
+        name = normalize_component(item.group(1))
+        fuel[name] = fuel.get(name, 0.0) + float(item.group(2).replace(",", "."))
+        position = item.end()
+    errors = fuel_gas_errors({"fuel_gas_comp": fuel})
+    if errors:
+        raise ValueError(" ".join(errors))
+    return fuel
+
+
+def format_fuel_gas(fuel):
+    return "; ".join(f"{name} {float(share):.15g}" for name, share in (fuel or {}).items())
 
 
 def solver_method_from_ui_text(selected_text):
@@ -147,6 +178,13 @@ class DesignInputBinder:
             errors.append("Gaz kompozisyonu tanımlanmalıdır.")
         inputs["gas_comp"] = gas_comp
 
+        fuel_gas_edit = getattr(window, "fuel_gas_edit", None)
+        if fuel_gas_edit is not None:
+            try:
+                inputs["fuel_gas_comp"] = parse_fuel_gas(fuel_gas_edit.text())
+            except ValueError as fuel_err:
+                errors.append(str(fuel_err))
+
         # Saha kosullari ayri bir sozlesmedir (P1-6). Ozel ortam alani varsa onu kullan;
         # yoksa standart ISO ortam sicakligi (15.0 °C) varsay.
         from kasp.core.units import UnitSystem
@@ -215,6 +253,9 @@ class DesignInputBinder:
         window.consistency_tolerance.setValue(normalized.get("consistency_tolerance", 0.1))
 
         self._apply_gas_composition(normalized.get("gas_comp", {}))
+        fuel_gas_edit = getattr(window, "fuel_gas_edit", None)
+        if fuel_gas_edit is not None:
+            fuel_gas_edit.setText(format_fuel_gas(normalized.get("fuel_gas_comp")))
         return normalized
 
     def reset_to_defaults(self):

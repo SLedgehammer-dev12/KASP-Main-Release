@@ -5,6 +5,8 @@ AGA8 docstring/aralık, compliance stub dürüstlüğü, INVALID kademe tutarlı
 """
 
 import math
+import types
+import sys
 import pytest
 
 
@@ -289,7 +291,7 @@ def test_invalid_stage_zeros_both_head_and_power():
     assert res["energy_balance_ok"] is False
 
 
-def test_neqsim_not_solved_sets_critical_health(monkeypatch):
+def _solver_with_fake_neqsim(monkeypatch, steps, flash):
     from kasp.core.properties import ThermodynamicSolver
     solver = ThermodynamicSolver()
 
@@ -302,23 +304,50 @@ def test_neqsim_not_solved_sets_critical_health(monkeypatch):
         def getCv(self): return 25.0
         def getDensity(self): return 1.2
         def getZ(self): return 0.95
-        def getSoundSpeed(self): return 400.0
+        def getSoundSpeed(self): return 412.0
         def getViscosity(self): return 1e-5
 
     class FakeSystem:
         def addComponent(self, name, frac): pass
         def setMixingRule(self, rule): pass
-        def init(self, level): pass
+        def init(self, level): steps.append(level)
         def isSolved(self): return False  # Yakınsamadı!
         def getNumberOfPhases(self): return 1
         def getPhase(self, i): return FakePhase()
+        def initPhysicalProperties(self): steps.append("physical")
 
     monkeypatch.setattr(solver, "_neqsim_loaded", True, raising=False)
     monkeypatch.setattr(solver, "_neqsim_SystemSrkCPA", lambda t, p: FakeSystem(), raising=False)
 
+    operations = types.SimpleNamespace(TPflash=flash)
+    monkeypatch.setitem(sys.modules, "jpype", types.SimpleNamespace(
+        isJVMStarted=lambda: False, JClass=lambda name: lambda system: operations))
+    return solver
+
+
+def test_neqsim_not_solved_sets_critical_health(monkeypatch):
+    steps = []
+    solver = _solver_with_fake_neqsim(monkeypatch, steps, lambda: steps.append("flash"))
     state = solver._solve_neqsim(101325.0, 300.0, {"methane": 1.0})
     assert state.raw_props.get("thermo_health") == "CRITICAL"
     assert "neqsim_tp_flash_not_solved" in state.raw_props.get("health_reasons", [])
+    # NeqSim reports Cp, Cv, H and S without their real-gas part until level 3
+    assert steps == [0, "flash", 3, "physical"]
+    assert state.speed_of_sound == 412.0
+
+
+def test_failed_neqsim_flash_is_not_a_result(monkeypatch):
+    def flash():
+        raise RuntimeError("flash failed")
+    solver = _solver_with_fake_neqsim(monkeypatch, [], flash)
+    with pytest.raises(RuntimeError, match="flash failed"):
+        solver._solve_neqsim(101325.0, 300.0, {"methane": 1.0})
+
+
+def test_neqsim_refuses_neon(monkeypatch):
+    solver = _solver_with_fake_neqsim(monkeypatch, [], lambda: None)
+    with pytest.raises(RuntimeError, match="neon"):
+        solver._solve_neqsim(101325.0, 300.0, {"methane": 0.95, "neon": 0.05})
 
 
 def test_poly_eff_coercion_and_boundary_safety():
@@ -468,7 +497,6 @@ def test_thermo_design_support_edge_cases_safety():
         optimize_stage_pressure_ratios,
         calculate_total_actual_poly_efficiency,
         build_design_results_payload,
-        build_uncertainty_measurements,
     )
 
     # 1. compute_stage_pressure_ratio: dp >= 1.0 or percentage
@@ -532,11 +560,6 @@ def test_thermo_design_support_edge_cases_safety():
         method="average",
     )
     assert payload["compression_ratio"] == 1.0
-
-    # 5. build_uncertainty_measurements: None / empty input
-    meas = build_uncertainty_measurements(None)
-    assert meas["p_in"] == 101325.0
-    assert meas["flow"] == 10.0
 
 
 

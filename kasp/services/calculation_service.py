@@ -10,11 +10,13 @@ from __future__ import annotations
 import logging
 import datetime
 import math
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
 from kasp.core.contracts import normalize_design_inputs
+from kasp.core.mixture import GasMixtureBuilder
 from kasp.core.performance_corrections import site_ambient_pressure_pa
 from kasp.core.thermo import ThermoEngine
+from kasp.core.units import UnitSystem
 from kasp.data.database import UnitDatabase
 from kasp.services.validation_service import validate_design_inputs
 
@@ -71,6 +73,82 @@ def resolve_supported_method(raw_method: Any) -> str:
     )
 
 
+# (key, label, relative tolerance, absolute tolerance). The web station tab converts the design inputs to
+# kg/s with ideal gas density and rounds pressure and temperature, hence the non-zero tolerances.
+_SIGNATURE_NUMBERS = (
+    ("p_in_bar", "emiş basıncı", 0.0, 1e-3),
+    ("p_out_bar", "basma basıncı", 0.0, 1e-3),
+    ("t_in_c", "emiş sıcaklığı", 0.0, 0.06),
+    ("mass_flow_kgs", "debi", 0.01, 0.0),
+    ("poly_eff", "politropik verim", 0.0, 1e-6),
+    ("mech_eff", "mekanik verim", 0.0, 1e-6),
+    ("therm_eff", "ısıl verim", 0.0, 1e-6),
+    ("num_units", "ünite sayısı", 0.0, 0.0),
+    ("num_stages", "kademe sayısı", 0.0, 0.0),
+    ("intercooler_t_c", "ara soğutucu sıcaklığı", 0.0, 0.06),
+    ("intercooler_dp_pct", "ara soğutucu basınç kaybı", 0.0, 1e-6),
+    ("ambient_temp_c", "ortam sıcaklığı", 0.0, 1e-6),
+    ("ambient_pressure_kpa", "ortam basıncı", 5e-3, 0.0),
+)
+
+
+def build_input_signature(inputs: Dict[str, Any], *, eos: str, **resolved: Any) -> Dict[str, Any]:
+    """Describe the inputs behind a result in fixed units; an input that was not given is None."""
+
+    def _number(key):
+        value = inputs.get(key)
+        return float(value) if value not in (None, "") else None
+
+    method = inputs.get("method") or inputs.get("calc_method")
+    intercooler_t = _number("intercooler_t")
+    if intercooler_t is not None:
+        intercooler_t = UnitSystem.convert_temperature(
+            intercooler_t, inputs.get("intercooler_t_unit") or "°C", "°C"
+        )
+    consistency = inputs.get("use_consistency_iteration", inputs.get("consistency_check"))
+    fuel_gas = inputs.get("fuel_gas_comp")
+    return {
+        "gas_comp": GasMixtureBuilder.validate_and_normalize(inputs["gas_comp"]),
+        # An empty fuel gas means that the process gas is burned
+        "fuel_gas_comp": GasMixtureBuilder.validate_and_normalize(fuel_gas) if fuel_gas else {},
+        "eos": eos,
+        "method": resolve_supported_method(method) if method else None,
+        "custom_kij": dict(inputs.get("custom_kij") or {}),
+        "consistency": None if consistency is None else bool(consistency),
+        "poly_eff": _number("poly_eff"),
+        "mech_eff": _number("mech_eff"),
+        "therm_eff": _number("therm_eff"),
+        "num_stages": _number("num_stages"),
+        "intercooler_t_c": intercooler_t,
+        "intercooler_dp_pct": _number("intercooler_dp_pct"),
+        **resolved,
+    }
+
+
+def input_signature_differences(stored: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
+    """Name the inputs in which `current` differs from `stored`; inputs absent from `current` are skipped."""
+    differences = []
+    for key, label in (("gas_comp", "gaz bileşimi"), ("fuel_gas_comp", "yakıt gazı bileşimi")):
+        old_gas, new_gas = stored.get(key) or {}, current.get(key) or {}
+        if any(abs(old_gas.get(g, 0.0) - new_gas.get(g, 0.0)) > 1e-5 for g in {*old_gas, *new_gas}):
+            differences.append(label)
+    for key, label in (
+        ("eos", "EOS modeli"),
+        ("method", "hesap yöntemi"),
+        ("custom_kij", "k_ij değerleri"),
+        ("consistency", "tutarlılık iterasyonu"),
+    ):
+        if current.get(key) is not None and (current[key] or None) != (stored.get(key) or None):
+            differences.append(label)
+    for key, label, rel, abs_tol in _SIGNATURE_NUMBERS:
+        if current.get(key) is None:
+            continue
+        old = _safe_opt_float(stored.get(key))
+        if old is None or not math.isclose(old, current[key], rel_tol=rel, abs_tol=abs_tol):
+            differences.append(label)
+    return differences
+
+
 def _safe_float(val, default=0.0):
     if val is None:
         return default
@@ -108,19 +186,10 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         d["power_margin_pct"] = round(margin_pct, 1)
         d["power_margin"] = round(margin_pct / 100.0, 4)
 
-        surge_raw = d.get("surge_margin_percent")
-        if surge_raw is None:
-            surge_raw = d.get("surge_margin_pct")
-        surge_opt = _safe_opt_float(surge_raw)
-        d["surge_margin_pct"] = round(surge_opt, 1) if surge_opt is not None else None
-
-        stonewall_raw = d.get("stonewall_margin_percent")
-        if stonewall_raw is None:
-            stonewall_raw = d.get("stonewall_margin_pct", d.get("choke_margin_pct"))
-        stonewall_opt = _safe_opt_float(stonewall_raw)
-        d["stonewall_margin_pct"] = round(stonewall_opt, 1) if stonewall_opt is not None else None
-        if "meets_api617_surge" not in d and surge_opt is not None:
-            d["meets_api617_surge"] = bool(surge_opt >= 10.0)
+        # No input carries a compressor map: a margin saved in a unit came from turbine catalogue flows
+        for key in ("surge_margin_percent", "stonewall_margin_percent", "choke_margin_pct"):
+            d.pop(key, None)
+        d["surge_margin_pct"] = d["stonewall_margin_pct"] = d["meets_api617_surge"] = None
         iso_hr_d = _safe_float(d.get("iso_heat_rate_kj_kwh") or d.get("iso_heat_rate"))
         site_hr_d = _safe_float(d.get("site_heat_rate_kj_kwh") or d.get("site_heat_rate"))
         if "iso_thermal_efficiency_pct" not in d or d["iso_thermal_efficiency_pct"] is None:
@@ -153,8 +222,8 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
     stonewall_opt = _safe_opt_float(stonewall_val)
     stonewall_pct = round(stonewall_opt, 1) if stonewall_opt is not None else None
 
-    meets_surge_raw = getattr(rec, "meets_api617_surge", None)
-    meets_surge = bool(meets_surge_raw) if meets_surge_raw is not None else (bool(surge_pct >= 10.0) if surge_pct is not None else True)
+    # Catalogue turbine flows are not compressor map limits: without a supplied margin this stays unknown
+    meets_surge = bool(surge_pct >= 10.0) if surge_pct is not None else None
 
     iso_hr_val = getattr(rec, "iso_heat_rate", None) or getattr(rec, "iso_heat_rate_kj_kwh", None)
     iso_hr = round(_safe_float(iso_hr_val), 1)
@@ -162,8 +231,6 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
     site_hr_val = getattr(rec, "site_heat_rate", None) or getattr(rec, "site_heat_rate_kj_kwh", None)
     site_hr = round(_safe_float(site_hr_val), 1)
 
-    surge_kgs_opt = _safe_opt_float(getattr(rec, "surge_flow_kgs", None))
-    stonewall_kgs_opt = _safe_opt_float(getattr(rec, "stonewall_flow_kgs", None))
     max_pr_opt = _safe_opt_float(getattr(rec, "max_pressure_ratio", None))
 
     name = getattr(rec, "turbine_name", None) or getattr(rec, "name", "")
@@ -181,6 +248,7 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         "available_power_kw": avail_power,
         "site_power_kw": avail_power,
         "iso_heat_rate_kj_kwh": iso_hr,
+        "performance_correction_data": getattr(rec, "performance_correction_data", None) or {},
         "site_heat_rate_kj_kwh": site_hr,
         "iso_thermal_efficiency_pct": round(360000.0 / iso_hr, 2) if iso_hr > 0 else None,
         "site_thermal_efficiency_pct": round(360000.0 / site_hr, 2) if site_hr > 0 else None,
@@ -188,8 +256,6 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         "power_margin": round(margin_pct / 100.0, 4),
         "surge_margin_pct": surge_pct,
         "stonewall_margin_pct": stonewall_pct,
-        "surge_flow_kgs": round(surge_kgs_opt, 2) if surge_kgs_opt is not None else None,
-        "stonewall_flow_kgs": round(stonewall_kgs_opt, 2) if stonewall_kgs_opt is not None else None,
         "max_pressure_ratio": round(max_pr_opt, 2) if max_pr_opt is not None else None,
         "meets_api617_surge": meets_surge,
         "efficiency_rating": str(getattr(rec, "efficiency_rating", "İyi")),
@@ -197,6 +263,18 @@ def serialize_turbine_recommendation(rec: Any, required_power_kw: float = 0.0) -
         "recommendation_level": str(getattr(rec, "recommendation_level", "Önerilen")),
         "status": "Uygun" if margin_pct >= 0 else "Yetersiz",
     }
+
+
+def add_turbine_correction_warnings(results: Dict[str, Any], recommendations: List[Any]) -> None:
+    """Copy each distinct correction-curve warning of the listed turbines into the result."""
+    warnings = results.setdefault("warnings", [])
+    for rec in recommendations:
+        for text in getattr(rec, "correction_warnings", None) or []:
+            if text not in warnings:
+                warnings.append(text)
+
+
+EMPTY_CATALOGUE_WARNING = "Türbin kataloğu okunamadı veya boş; türbin seçimi yapılmadı."
 
 
 def execute_design_calculation(
@@ -226,6 +304,8 @@ def execute_design_calculation(
     # 2. Normalization
     norm_inputs = normalize_design_inputs(inputs)
     requested_eos, target_eos, eos_aliased = resolve_supported_eos(norm_inputs.get("eos_method"))
+    if target_eos not in SUPPORTED_CORE_EOS:
+        raise ValueError(f"Desteklenmeyen EOS modeli: {requested_eos}")
     norm_inputs["eos_method"] = target_eos
     if "eos_model" in norm_inputs:
         norm_inputs["eos_model"] = target_eos
@@ -275,9 +355,11 @@ def execute_design_calculation(
         all_turbines = []
 
     num_units = max(1, int(results.get("num_units", norm_inputs.get("num_units", 1))))
-    in_props_pre = results.get("inlet_properties") or {}
-    rho_in_sel = _safe_float(results.get("rho_in") if results.get("rho_in") is not None else in_props_pre.get("rho"), 0.0)
     selected_units = []
+    # Lets the views tell "no turbine fits" from "the selection did not run"
+    results["turbine_selection_failed"] = not all_turbines
+    if not all_turbines:
+        results.setdefault("warnings", []).append(EMPTY_CATALOGUE_WARNING)
     if all_turbines and required_power_per_unit_kw > 0:
         try:
             recs = engine.select_units(
@@ -286,6 +368,7 @@ def execute_design_calculation(
                 all_turbines,
                 limit=25
             )
+            add_turbine_correction_warnings(results, recs)
             for r in recs:
                 unit_dict = serialize_turbine_recommendation(r, required_power_per_unit_kw)
                 unit_dict["required_power_per_unit_kw"] = round(required_power_per_unit_kw, 1)
@@ -296,14 +379,6 @@ def execute_design_calculation(
                 avail_kw = float(unit_dict.get("available_power_kw") or unit_dict.get("iso_power_kw", 0.0))
                 unit_dict["station_total_power_kw"] = round(avail_kw * num_units, 1)
                 unit_dict["recommendation_basis"] = f"Tek Ünite Başına Sürücü ({num_units} Çalışan + 1 Yedek = {num_units + 1} Tren)"
-                if rho_in_sel > 0:
-                    sf_kgs = unit_dict.get("surge_flow_kgs")
-                    sw_kgs = unit_dict.get("stonewall_flow_kgs")
-                    unit_dict["surge_flow_acmh"] = round(sf_kgs / rho_in_sel * 3600.0, 1) if sf_kgs is not None and sf_kgs > 0 else None
-                    unit_dict["stonewall_flow_acmh"] = round(sw_kgs / rho_in_sel * 3600.0, 1) if sw_kgs is not None and sw_kgs > 0 else None
-                else:
-                    unit_dict["surge_flow_acmh"] = None
-                    unit_dict["stonewall_flow_acmh"] = None
                 selected_units.append(unit_dict)
         except Exception as exc:
             logger.warning("Turbine selection failed: %s", exc)
@@ -311,6 +386,8 @@ def execute_design_calculation(
                 "Türbin seçimi hata verdi; listenin boş olması uygun türbin olmadığı anlamına gelmez. Ayrıntı sistem kayıtlarında."
             )
             selected_units = []
+            results["turbine_selection_failed"] = True
+            results.setdefault("warnings", []).append(f"Türbin seçimi yapılamadı: {exc}")
 
     results["selected_units"] = selected_units
 
@@ -359,6 +436,18 @@ def execute_design_calculation(
     results["p_out_bar"] = round(p_out_bar_abs, 3)
     results["t_in_c"] = round(t_in_c_val, 2)
     results["t_out_c"] = round(t_out_val, 2)
+
+    results["input_signature"] = build_input_signature(
+        norm_inputs,
+        eos=target_eos,
+        p_in_bar=p_in_bar_abs,
+        p_out_bar=p_out_bar_abs,
+        t_in_c=t_in_c_val,
+        mass_flow_kgs=results.get("mass_flow_total_kgs"),
+        num_units=num_units,
+        ambient_temp_c=site_conditions["ambient_temp"],
+        ambient_pressure_kpa=ambient_pressure_pa / 1000.0,
+    )
 
     results["z_in"] = round(float(in_props.get("Z", 0.0)), 4) if in_props.get("Z") is not None else 0.0
     results["z_out"] = round(float(out_props.get("Z", 0.0)), 4) if out_props.get("Z") is not None else 0.0

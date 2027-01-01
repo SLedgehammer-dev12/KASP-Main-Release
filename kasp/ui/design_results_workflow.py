@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, is_dataclass
 
+from kasp.i18n import set_tr_text, tr
+
 
 GRAPH_KEY_BY_LABEL = {
     "T-s Diyagramı": "ts_diagram",
@@ -27,6 +29,16 @@ GRAPH_KEY_BY_LABEL = {
 }
 
 
+def _fallback_sentence(results):
+    """What replaced the chosen EOS; the ideal gas is only the last resort."""
+    used = results.get("effective_eos")
+    if used == "ideal_gas":
+        return "Hiçbir hal denklemi çalışmadığı için ideal gaz yaklaşımı kullanıldı."
+    if used and used != results.get("requested_eos"):
+        return f"İstenen hal denklemi kullanılamadı; hesaplamada kullanılan: {used}."
+    return "Termodinamik kütüphane bazı noktalarda yedek hesap yolu kullandı."
+
+
 def build_consistency_info_html(results):
     if not results or not results.get("consistency_mode", False):
         return None
@@ -41,16 +53,16 @@ def build_consistency_info_html(results):
     info_text = (
         f"<b>Mod:</b> Tutarlı (Self-Consistent) {converged_icon}<br>"
         f"<b>Hedef Verim:</b> {eff_tgt:.2f}%<br>"
-        f"<b>Yakınsanan Verim:</b> {eff_conv:.2f}%<br>"
+        f"<b>Yönteme Verilen Verim:</b> {eff_conv:.2f}%<br>"
         f"<b>Hesaplanan Verim:</b> {act_eff:.2f}%<br>"
         f"<b>İterasyon:</b> {iters}<br>"
         f"<b>Final Residual:</b> {residual:.4f}%"
     )
 
     if not results.get("consistency_converged", False):
-        info_text += "<br><span style='color:orange;'>⚠️ Maksimum iter aşıldı!</span>"
+        info_text += "<br><span style='color:orange;'>⚠️ Yakınsamadı; sonuç hedef verimi karşılamıyor!</span>"
     if results.get("fallback_used", False):
-        info_text += "<br><span style='color:#b45309;'><b>Fallback:</b> Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı.</span>"
+        info_text += "<br><span style='color:#b45309;'><b>Fallback:</b> " + _fallback_sentence(results) + "</span>"
     return info_text
 
 
@@ -58,7 +70,7 @@ def build_fallback_summary_lines(results):
     if not results.get("fallback_used", False):
         return []
 
-    lines = ["Fallback Uyarısı: Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı."]
+    lines = ["Fallback Uyarısı: " + _fallback_sentence(results)]
     if results.get("fallback_stage_numbers"):
         stage_text = ", ".join(str(stage) for stage in results["fallback_stage_numbers"])
         lines.append(f"Etkilenen Kademeler: {stage_text}")
@@ -92,7 +104,7 @@ def build_fallback_info_html(results):
         return None
 
     html_lines = [
-        "<b>Fallback Uyarısı:</b> Termodinamik kütüphane bazı noktalarda ideal gaz fallback kullandı."
+        "<b>Fallback Uyarısı:</b> " + _fallback_sentence(results)
     ]
     if results.get("fallback_stage_numbers"):
         stage_text = ", ".join(str(stage) for stage in results["fallback_stage_numbers"])
@@ -126,7 +138,7 @@ def build_design_summary_text(summary, results):
     num_u = int(basic.get("num_units", 1) or 1)
 
     if results.get("consistency_mode", False):
-        converged_text = "✓ Yakınsadı" if results.get("consistency_converged") else "⚠️ Max iter aşıldı"
+        converged_text = "✓ Yakınsadı" if results.get("consistency_converged") else "⚠️ Yakınsamadı"
         eff_tgt = float(results.get("poly_eff_target", 0.0) or 0.0)
         eff_conv = float(results.get("poly_eff_converged", 0.0) or 0.0)
         iters = int(results.get("consistency_iterations", 0) or 0)
@@ -176,14 +188,6 @@ def get_selected_unit_value(unit, *keys, default=None):
     return default
 
 
-def format_margin_percent(value):
-    """Surge/stonewall marji None ise 'hesaplanamadi' gosterir (P1-7)."""
-    try:
-        return f"{float(value):.1f}%"
-    except (TypeError, ValueError):
-        return "— (hesaplanamadı)"
-
-
 def describe_selected_turbine(unit):
     return {
         "turbine_name": get_selected_unit_value(unit, "turbine_name", "turbine", default="Bilinmiyor"),
@@ -192,7 +196,6 @@ def describe_selected_turbine(unit):
         "site_heat_rate": get_selected_unit_value(unit, "site_heat_rate", default=0.0),
         "efficiency_rating": get_selected_unit_value(unit, "efficiency_rating", default="-"),
         "power_margin": get_selected_unit_value(unit, "power_margin_percent", default=0.0),
-        "surge_margin": get_selected_unit_value(unit, "surge_margin_percent", "surge_margin", default=None),
         "recommendation": get_selected_unit_value(unit, "recommendation_level", default="-"),
     }
 
@@ -202,7 +205,7 @@ def build_selected_turbine_labels(details):
         "turbine_name": str(details["turbine_name"]),
         "power": f"{details['available_power']:.0f} kW (ISO: {details['iso_power']:.0f} kW)",
         "efficiency": f"Isi Orani: {details['site_heat_rate']:.0f} kJ/kWh ({details['efficiency_rating']})",
-        "margin": f"Guc: {details['power_margin']:.1f}%, Surge: {format_margin_percent(details['surge_margin'])}",
+        "margin": f"Guc: {details['power_margin']:.1f}%",
         "recommendation": str(details["recommendation"]),
     }
 
@@ -255,7 +258,7 @@ class DesignResultsPresenter:
         consistency_html = build_consistency_info_html(results)
         if consistency_html:
             self.window.consistency_info_group.setVisible(True)
-            self.window.consistency_info_label.setText(consistency_html)
+            set_tr_text(self.window.consistency_info_label, consistency_html)
         else:
             self.window.consistency_info_group.setVisible(False)
 
@@ -265,9 +268,17 @@ class DesignResultsPresenter:
         if fallback_group is not None and fallback_label is not None:
             if fallback_html:
                 fallback_group.setVisible(True)
-                fallback_label.setText(fallback_html)
+                set_tr_text(fallback_label, fallback_html)
             else:
                 fallback_group.setVisible(False)
+
+        warnings_group = getattr(self.window, "warnings_info_group", None)
+        if warnings_group is not None:
+            warnings_text = "\n".join(f"• {warning}" for warning in results.get("warnings") or [])
+            self.window.warnings_info_label.setText(warnings_text)
+            # Dil yenilemesi etiketi bu özellikten yeniden yazar; boş kalırsa uyarılar silinir
+            self.window.warnings_info_label.setProperty("tr_text", warnings_text)
+            warnings_group.setVisible(bool(warnings_text))
 
         for key, label in self.window.result_labels.items():
             if key not in results:
@@ -300,7 +311,7 @@ class DesignResultsPresenter:
         if hasattr(self.window, "summary_text") and self.window.summary_text is not None:
             self.window.summary_text.clear()
 
-        for group_attr in ("consistency_info_group", "fallback_info_group"):
+        for group_attr in ("consistency_info_group", "fallback_info_group", "warnings_info_group"):
             group = getattr(self.window, group_attr, None)
             if group is not None and hasattr(group, "setVisible"):
                 group.setVisible(False)
@@ -434,8 +445,12 @@ class DesignResultsPresenter:
             return
 
         if key in ["fuel_total_kgh", "fuel_unit_kgh"]:
+            if value is None:
+                self.window.result_labels[key].setText("-")
+                return
             try:
-                gas_comp = (self.window.last_design_inputs or {}).get("gas_comp")
+                inputs = self.window.last_design_inputs or {}
+                gas_comp = inputs.get("fuel_gas_comp") or inputs.get("gas_comp")
                 eos_method = (self.window.last_design_inputs or {}).get("eos_method")
                 fuel_gas_obj = None
                 if gas_comp and eos_method:
@@ -471,9 +486,8 @@ class DesignResultsPresenter:
             self.window.turbine_table.setItem(row, 2, QTableWidgetItem(f"{details['available_power']:.0f}"))
             self.window.turbine_table.setItem(row, 3, QTableWidgetItem(f"{details['site_heat_rate']:.0f}"))
             self.window.turbine_table.setItem(row, 4, QTableWidgetItem(str(details["efficiency_rating"])))
-            self.window.turbine_table.setItem(row, 5, QTableWidgetItem(format_margin_percent(details['surge_margin'])))
-            self.window.turbine_table.setItem(row, 6, QTableWidgetItem(f"{score:.1f}"))
-            self.window.turbine_table.setItem(row, 7, QTableWidgetItem(str(details["recommendation"])))
+            self.window.turbine_table.setItem(row, 5, QTableWidgetItem(f"{score:.1f}"))
+            self.window.turbine_table.setItem(row, 6, QTableWidgetItem(str(details["recommendation"])))
 
     def populate_detailed_tables(self, results):
         QTableWidgetItem = self._qt_table_widget_item()
@@ -571,15 +585,17 @@ class DesignResultsPresenter:
 
         if dimless:
             dim_data = [
-                ("ψ (Kademe Basınç katsayısı)", str(dimless["psi"])),
-                ("φ (Debi katsayısı)", str(dimless["phi"])),
+                (tr("ψ (Basınç katsayısı, varsayım)"), str(dimless["psi"])),
+                (tr("φ (Debi katsayısı, varsayım)"), str(dimless["phi"])),
                 ("Re (Reynolds sayısı)", str(dimless["Re"])),
                 ("Ma (Çark ucu Mach)", str(dimless["Ma"])),
+                (tr("Çark sayısı (tahmin)"), str(dimless["estimated_impellers"])),
+                (tr("H_çark (kJ/kg)"), str(dimless["head_per_impeller_kj_kg"])),
                 ("U_tahmini (m/s)", str(dimless["U_est_m_s"])),
                 ("RPM_tahmini", str(dimless["RPM_est"])),
                 ("D_ref (m)", str(dimless.get("D_ref_m", "-"))),
-                ("Ns (Balje Özgül Hız, rad)", str(dimless.get("Ns", "-"))),
-                ("Ds (Balje Özgül Çap)", str(dimless.get("Ds", "-"))),
+                (tr("Ns (Balje Özgül Hız, ψ ve φ varsayımından)"), str(dimless.get("Ns", "-"))),
+                (tr("Ds (Balje Özgül Çap, ψ ve φ varsayımından)"), str(dimless.get("Ds", "-"))),
                 ("H_kademe (kJ/kg)", str(dimless.get("head_stage_kj_kg", "-"))),
             ]
         else:
@@ -602,7 +618,8 @@ class DesignResultsPresenter:
             for param, pct in sorted(breakdown.items(), key=lambda x: -x[1]):
                 unc_data.append((f"  ↳ {param} katkısı", f"{pct:.1f}%"))
         else:
-            unc_data = [("Belirsizlik", "Hesaplanmadı (enable_uncertainty=False veya modül yok)")]
+            reason = results.get("uncertainty_unavailable_reason") or "sonuçta belirsizlik değeri yok"
+            unc_data = [("Belirsizlik", f"Hesaplanmadı: {reason}")]
 
         self.window.uncertainty_table.setRowCount(len(unc_data))
         for idx, (label, value) in enumerate(unc_data):
@@ -704,8 +721,8 @@ class DesignResultsPresenter:
                 "Comparative bar charts of P, T, η_poly, Head values for each stage."
             ),
             "Türbin Radarı": (
-                "5 eksenli radar grafik: Güç uygunluğu, Isıl verim, Surge marjı, Stonewall marjı, Tip skoru.",
-                "5-axis radar chart: Power fitness, Thermal efficiency, Surge margin, Stonewall margin, Type score."
+                "3 eksenli radar grafik: Güç uygunluğu, Isıl verim, Tip skoru.",
+                "3-axis radar chart: Power fitness, Thermal efficiency, Type score."
             ),
             "Yakınsama Dashboard": (
                 "3 panelli: η yakınsaması, T çıkış sıcaklığı, logaritmik kalıntı (residual).",

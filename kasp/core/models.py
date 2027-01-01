@@ -63,16 +63,14 @@ class TurbineRecommendation:
     available_power_kw: float   # Site koşullarına göre düzeltilmiş gerçek kullanım gücü
     site_heat_rate: float       # Düzeltilmiş site özgül ısı tüketimi
     power_margin_percent: float # Mevcut fazlalık/eksiklik gücü yüzdesi
-    surge_margin_percent: float # Surge mesafesi
-    stonewall_margin_percent: float # Stonewall mesafesi
-    meets_api617_surge: bool    # >%10 mu?
     selection_score: float      # 0-100 ağırlıklı final skoru
     efficiency_rating: str      # 'Çok Yüksek', 'Yüksek' vb.
     recommendation_level: str   # 5 Yıldızlı metin
     correction_source: str = "generic_formula"  # 'oem_curve' veya 'generic_formula'
-    surge_flow_kgs: Optional[float] = None
-    stonewall_flow_kgs: Optional[float] = None
     max_pressure_ratio: Optional[float] = None
+    iso_heat_rate_kj_kwh: float = 0.0
+    performance_correction_data: Dict[str, Any] = field(default_factory=dict)
+    correction_warnings: list[str] = field(default_factory=list)  # eğri aralığı dışı koşullar
 
 @dataclass
 class SelectionResult:
