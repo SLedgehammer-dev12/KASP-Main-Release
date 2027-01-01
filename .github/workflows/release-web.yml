@@ -51,6 +51,10 @@ jobs:
         run: |
           python -c "from release_metadata import WEB_SPEC_FILENAME; import subprocess; subprocess.run(['pyinstaller', '--clean', WEB_SPEC_FILENAME], check=True)"
 
+      # Paket acilip hesap yapamiyorsa yayimlanmaz.
+      - name: Smoke Test Packaged App
+        run: python smoke_web_package.py (Get-ChildItem dist/*.exe).FullName
+
       - name: Identify Asset & Tag
         shell: bash
         run: |
@@ -100,6 +104,10 @@ jobs:
         run: |
           SPEC=$(python3 -c "from release_metadata import WEB_MAC_SPEC_FILENAME; print(WEB_MAC_SPEC_FILENAME)")
           pyinstaller --clean "${SPEC}"
+
+      # Paket acilip hesap yapamiyorsa yayimlanmaz.
+      - name: Smoke Test Packaged App
+        run: python3 smoke_web_package.py dist/*.app/Contents/MacOS/KASP-Web-launcher
 
       - name: Package Web .dmg
         run: |
