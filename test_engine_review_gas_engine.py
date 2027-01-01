@@ -3,7 +3,6 @@
 import json
 import subprocess
 import sys
-import warnings
 
 import pytest
 
@@ -69,12 +68,11 @@ def test_components_unknown_to_thermopack_do_not_kill_the_process():
     for gas in ("NEON", "KRYPTON", "XENON"):
         for eos in ("thermopack", "gerg2008"):
             used, power = out[f"{gas}/{eos}"]
-            assert used in ("pr", "neqsim")  # NeqSim comes first where Java is installed
-            # SRK is already 2.4 % above PR here; this catches a dropped component, not model differences
-            assert power == pytest.approx(out[f"{gas}/pr"][1], rel=0.10), out
+            assert used == "pr", out
+            assert power == pytest.approx(out[f"{gas}/pr"][1]), out
     if out["NITROGEN/neqsim"][0] == "neqsim":
-        powers = {key: round(power) for key, (_, power) in out.items() if key.split("/")[1] in ("pr", "srk", "neqsim")}
-        warnings.warn(f"NeqSim against PR and SRK, kW: {powers}")
+        # SRK-CPA is SRK for gases that do not associate; it was 2.9 % high
+        assert out["NITROGEN/neqsim"][1] == pytest.approx(out["NITROGEN/srk"][1], rel=0.01), out
     # Air is a mixture every engine can solve
     assert out["AIR/thermopack"][0] == "thermopack"
     assert out["AIR/gerg2008"][0] == "gerg2008"

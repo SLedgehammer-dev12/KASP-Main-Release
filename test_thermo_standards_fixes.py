@@ -344,6 +344,12 @@ def test_failed_neqsim_flash_is_not_a_result(monkeypatch):
         solver._solve_neqsim(101325.0, 300.0, {"methane": 1.0})
 
 
+def test_neqsim_refuses_neon(monkeypatch):
+    solver = _solver_with_fake_neqsim(monkeypatch, [], lambda: None)
+    with pytest.raises(RuntimeError, match="neon"):
+        solver._solve_neqsim(101325.0, 300.0, {"methane": 0.95, "neon": 0.05})
+
+
 def test_poly_eff_coercion_and_boundary_safety():
     """Verify ThermoMethodSuite._coerce_poly_eff handles percentages, zeros, negatives, and invalid values safely."""
     from kasp.core.thermo_methods import ThermoMethodSuite

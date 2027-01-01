@@ -2047,6 +2047,9 @@ class ThermodynamicSolver:
         else:
             neqsim_comp = GasMixtureBuilder.build_neqsim_input(gas_data)
 
+        if neqsim_comp.get("neon"):
+            raise RuntimeError("NeqSim veritabanında neon için ideal gaz ısı kapasitesi yok (sıfır); başka bir EOS kullanın.")
+
         # EOS seçimi: varsayılan SRK-CPA (polar bileşenler için), PR/SRK opsiyonel
         eos_class = self._neqsim_SystemSrkCPA
 
