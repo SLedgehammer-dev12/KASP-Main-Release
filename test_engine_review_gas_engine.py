@@ -54,6 +54,7 @@ for gas in ("NEON", "KRYPTON", "XENON", "AIR"):
     for eos in ("thermopack", "gerg2008"):
         result = design({"METHANE": 95, gas: 5}, eos)
         out[f"{gas}/{eos}"] = [result["effective_eos"], result["power_gas_per_unit_kw"]]
+    out[f"{gas}/pr"] = design({"METHANE": 95, gas: 5}, "pr")["power_gas_per_unit_kw"]
 print("\\nRESULT" + json.dumps(out), flush=True)
 """
 
@@ -63,7 +64,10 @@ def test_components_unknown_to_thermopack_do_not_kill_the_process():
     assert run.returncode == 0, run.stdout[-300:] + run.stderr[-300:]
     out = json.loads(run.stdout.split("RESULT")[1].splitlines()[0])
     for gas in ("NEON", "KRYPTON", "XENON"):
-        assert out[f"{gas}/thermopack"][0] == out[f"{gas}/gerg2008"][0] == "pr"
+        for eos in ("thermopack", "gerg2008"):
+            used, power = out[f"{gas}/{eos}"]
+            assert used in ("pr", "neqsim")  # NeqSim comes first where Java is installed
+            assert power == pytest.approx(out[f"{gas}/pr"], rel=0.03)
     # Air is a mixture every engine can solve
     assert out["AIR/thermopack"][0] == "thermopack"
     assert out["AIR/gerg2008"][0] == "gerg2008"

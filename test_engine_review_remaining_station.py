@@ -395,7 +395,7 @@ def run_node(script):
     out = subprocess.run(
         ["node", "--input-type=module", "-e",
          "globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };" + script],
-        cwd=ROOT, capture_output=True, text=True, timeout=30)
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -426,7 +426,7 @@ def test_pid_draws_a_spec_break_only_where_the_classes_differ():
     """
     results = [station(), station(p_in=60.0, p_out=100.0)]
     out = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps(results, default=str),
-                         cwd=ROOT, capture_output=True, text=True, timeout=30)
+                         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert out.returncode == 0, out.stderr
     same, different = json.loads(out.stdout.strip().splitlines()[-1])
     assert same == []
@@ -662,7 +662,7 @@ def test_choked_line_is_named_on_the_station_card_and_3d_panel(choked_station, b
       const v = await import('./kasp/web/src/components/station3dView.js');
       const out = {{}};
       for (const name of ['choked', 'base']) {{
-        const data = JSON.parse(fs.readFileSync('{tmp_path}/' + name));
+        const data = JSON.parse(fs.readFileSync('{tmp_path.as_posix()}/' + name));
         globalThis.fetch = async () => reply(data);
         renderStationTab(container);
         await wait(100);

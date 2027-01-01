@@ -16,6 +16,7 @@ pint>=0.25,<1
 ht>=1.1,<2
 fluids>=1.2,<2
 pytest>=8.3,<10
+pypdf>=6,<7
 pyinstaller>=6.0,<7
 ccp-performance>=0.3.0
 thermopack>=2.2.0

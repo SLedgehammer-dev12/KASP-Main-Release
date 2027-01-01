@@ -1275,8 +1275,8 @@ class ThermodynamicSolver:
                 engine.calc_density()
             engine.calc_properties()
         except BaseException as exc:
-            # pyo3 PanicException derives from BaseException, so no fallback would see it.
-            if type(exc).__name__ != "PanicException":
+            # pyaga8 0.1 panics with a BaseException that no fallback would see; 0.2 raises RuntimeError.
+            if not isinstance(exc, RuntimeError) and type(exc).__name__ != "PanicException":
                 raise
             raise ValueError(
                 f"{method_label} bu noktada çözüm bulamadı: P={P_pa / 1e5:.2f} bar, T={T_k - 273.15:.1f} °C."

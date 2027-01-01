@@ -118,7 +118,7 @@ def test_web_store_and_station_tab_do_not_send_stale_results():
     """
     out = subprocess.run(
         ["node", "--input-type=module", "-e", "globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }; globalThis.fetch = async () => { throw new Error('offline'); };" + script],
-        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
     assert out.stdout.strip().endswith("[true,true]"), out.stderr
     tab = (ROOT / "kasp/web/src/components/stationTab.js").read_text(encoding="utf-8")
@@ -155,7 +155,7 @@ def test_default_ambient_pressure_yields_to_altitude_in_the_web():
     """
     out = subprocess.run(
         ["node", "--input-type=module", "-e", "globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };" + script],
-        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
     assert out.returncode == 0, out.stderr
     web = json.loads(out.stdout.strip().splitlines()[-1])

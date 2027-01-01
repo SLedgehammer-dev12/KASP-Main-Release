@@ -30,7 +30,7 @@ DESIGN = {
 
 def node(script):
     storage = "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
-    done = subprocess.run(["node", "--input-type=module", "-e", storage + script], cwd=ROOT, capture_output=True, text=True)
+    done = subprocess.run(["node", "--input-type=module", "-e", storage + script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
